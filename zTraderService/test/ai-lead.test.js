@@ -190,8 +190,11 @@ function fakeAuto(overrides = {}, tick = { bid: 4001, ask: 4001.2, at: Date.now(
     const atr = series.xauusd_5m[series.xauusd_5m.length - 1].atr14;
     t(`SL แคบกว่า 0.3×ATR (${atr.toFixed(2)}) → ทิ้งไม้`,
         a.applyProposal(P({ sl: 3995 - atr * 0.1, tp1: 3995 + atr * 5 }), 1.5, null, XAUUSD_PROFILE, series, 'scalp').order_type === 'NO_TRADE');
-    t('SL กว้างเกิน 3×ATR → ทิ้งไม้',
-        a.applyProposal(P({ sl: 3995 - atr * 5, tp1: 3995 + atr * 20 }), 1.5, null, XAUUSD_PROFILE, series, 'scalp').order_type === 'NO_TRADE');
+    // scalp: the range-break stop is 4×ATR(5m) beyond the edge, so the ceiling is 6×ATR (swing/position: 3×)
+    t('SL กว้างเกิน 6×ATR (scalp) → ทิ้งไม้',
+        a.applyProposal(P({ sl: 3995 - atr * 7, tp1: 3995 + atr * 20 }), 1.5, null, XAUUSD_PROFILE, series, 'scalp').order_type === 'NO_TRADE');
+    t('SL 4.5×ATR (scalp) = ระยะของ range break → ผ่านด่าน SL',
+        !/wide SL/.test(a.applyProposal(P({ sl: 3995 - atr * 4.5, tp1: 3995 + atr * 20 }), 1.5, null, XAUUSD_PROFILE, series, 'scalp').reason));
 
     // entry เทียบราคาตลาด (bid 4001 / ask 4001.2)
     t('BUY_LIMIT ที่สูงกว่าราคาตลาด → ทิ้งไม้',
@@ -288,6 +291,7 @@ function fakeAuto(overrides = {}, tick = { bid: 4001, ask: 4001.2, at: Date.now(
         }
         const NOT_NEAR = [
             'No qualifying sweep/break-retest setup this round — NO-TRADE per scalp discipline',
+            'No range-break setup this round — NO-TRADE per scalp discipline',
             'Asian range for today is not complete yet (before 14:00 BKK) — wait for London (intraday #1)',
             'Price has already run far from the range edge — the 1.5×range target is nearly used up, not chasing',
             'Price fell back deep into the range after breaking out (fake breakout) — setup cancelled per discipline',

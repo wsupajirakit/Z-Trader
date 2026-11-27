@@ -175,12 +175,11 @@ export function isInstrumentKey(v: string | undefined | null): v is InstrumentKe
 
 // ---------------- XAUUSD — ค่าเดิมทั้งหมด ห้ามแก้ตัวเลข ----------------
 
-// Windows (New York time) measured on 60 trading days of 5m bars: the Asian-range break paid
-// only at London open (02:00–05:00 ET: EURUSD +0.45R, GBPUSD +0.26R per trade with live spreads)
-// and lost on every instrument during the NY overlap (08:00–12:00 ET: −0.27 / +0.05 / −0.28 R).
-// 02:00 ET (Frankfurt) is the most active hour of the European morning on the real feed.
-// Intraday breakouts after 09:00 ET failed the same way, so new intraday entries stop at 07:00 ET;
-// open positions are managed all day regardless.
+// Windows (New York time). Replay of the TA engine over 13 months of broker bars (docs/ta-tuning.md):
+// extending the scalp window past 05:00 ET or the intraday window past 07:00 ET added trades and
+// no profit on every instrument (scalp to 07:00 ET +41% trades, same result per trade · intraday
+// to 11:00 ET +46% trades, total unchanged), and the NY overlap alone (08:00–11:00 ET) lost.
+// New entries therefore stay at the London open; open positions are managed all day regardless.
 const XAU_SESSION: SessionSpec = {
     scalpWindows: [[2 * 60, 5 * 60]], // London open 02-05 ET
     intradayWindow: [150, 7 * 60], // 02:30–07:00 ET
@@ -294,9 +293,10 @@ export const XAUUSD_PROFILE: InstrumentProfile = {
     quoteCcy: 'USD',
     maxLot: 0.1, // ดูที่มาในคอมเมนต์ maxLot ของ interface — คุมด้วยความผันผวน ไม่ใช่ notional
     // SL ของ swing/position กว้างเกินกว่าที่ไม้ต่ำสุด 0.01 lot จะคุมงบได้ (ดู tradableModes)
-    // scalp is off for gold: in the 60-day 5m replay no variant of the Asian-range break paid on
-    // gold (TP 30–42%, −0.1…+0.15R) while the same rules paid on EUR/GBP. Gold's edge is in the
-    // trend modes. Re-enable with GOLD_MODES_XAUUSD=scalp,intraday once a gold setup is validated.
+    // scalp is off for gold: over 13 months of broker 5m bars the Asian-range break made
+    // −0.03…+0.07R per trade on gold whatever the stop width (83 trades) — nothing after costs.
+    // Gold's measured edge is the 15m break (intraday #2: +0.38R, 70 trades). Re-enable with
+    // GOLD_MODES_XAUUSD=scalp,intraday once a gold scalp setup is validated (docs/ta-tuning.md).
     tradableModes: ['intraday'],
     round: { step: 50, buffer: 1.6, tpBuffer: 2.0, label_th: '$50/$100' },
     scalp: { min: 2.0, max: 4.5, breakCap: 4.0 },
@@ -333,11 +333,9 @@ const FX_SESSION_GBP: SessionSpec = {
 };
 
 const FX_SESSION_JPY: SessionSpec = {
-    // Tokyo open 19:00–21:00 ET (ช่วงเยนมีชีวิต) + London open
-    scalpWindows: [
-        [19 * 60, 21 * 60],
-        [2 * 60, 5 * 60],
-    ],
+    // London open only. The Tokyo window (19:00–21:00 ET) existed for the sweep setup, which is
+    // no longer traded (TA_TUNING.scalpSweep) — no setup can fire there.
+    scalpWindows: [[2 * 60, 5 * 60]],
     intradayWindow: [150, 7 * 60],
     blackouts: [{ from: 8 * 60, to: 9 * 60, label_th: 'news blackout 08:00-09:00 ET (US data 08:30)' }],
     fridayCutoff: 12 * 60,

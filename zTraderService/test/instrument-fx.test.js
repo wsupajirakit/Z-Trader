@@ -2,7 +2,7 @@
  * Unit tests สำหรับโปรไฟล์คู่เงิน (EURUSD / GBPUSD / USDJPY) — ต้อง build ก่อน (node dist)
  *   - lot sizing / risk budget ใช้มูลค่าต่อจุดของแต่ละคู่ถูกต้อง
  *   - ชั่วโมงตลาด forex (24/5 ไม่มีพักรายวัน) vs โลหะ
- *   - session guard ต่อคู่ (USDJPY มีหน้าต่าง Tokyo)
+ *   - session guard ต่อคู่ (ทุกคู่เทรด scalp เฉพาะ London open)
  *   - TA engine ให้ราคาทศนิยมถูกต้อง, หลบเลขกลม 00/50, เป้า scalp เป็น pips
  *   - helper: usdPerUnitMovePerLot / roundPrice / toPips
  * วิธีรัน: node test/instrument-fx.test.js
@@ -80,7 +80,9 @@ function withTime(ts, fn) {
 }
 const tueET = (hh, mm) => et(2026, 7, 18, hh, mm).getTime();
 t('XAU scalp 20:00 ET blocked', withTime(tueET(20, 0), () => fakeAuto(XAU).sessionGuard('scalp')) !== null);
-t('USDJPY scalp 20:00 ET allowed (Tokyo window)', withTime(tueET(20, 0), () => fakeAuto(JPY).sessionGuard('scalp')) === null);
+// the Tokyo window existed for the sweep setup, which is no longer traded
+t('USDJPY scalp 20:00 ET blocked (London open only)', withTime(tueET(20, 0), () => fakeAuto(JPY).sessionGuard('scalp')) !== null);
+t('USDJPY scalp 03:00 ET allowed (London open)', withTime(tueET(3, 0), () => fakeAuto(JPY).sessionGuard('scalp')) === null);
 t('EURUSD scalp 20:00 ET blocked', withTime(tueET(20, 0), () => fakeAuto(EUR).sessionGuard('scalp')) !== null);
 t('GBPUSD intraday 02:10 ET blocked (UK data)', withTime(tueET(2, 10), () => fakeAuto(GBP).sessionGuard('intraday')) !== null);
 t('EURUSD intraday 02:40 ET allowed', withTime(tueET(2, 40), () => fakeAuto(EUR).sessionGuard('intraday')) === null);
@@ -152,6 +154,7 @@ const isRoundish = (p, v) => { const m = v / p.round.step; return Math.abs(m - M
 const RR = { scalp: 1.5, intraday: 1.8, swing: 2.0, position: 2.5 };
 for (const [p, base, vol] of [[EUR, 1.08, 0.0012], [GBP, 1.27, 0.0016], [JPY, 150, 0.12]]) {
     let trades = 0, badDecimals = 0, roundHits = 0, badRR = 0, scalpTpBad = 0, breakBad = 0, breaks = 0, runs = 0, errors = 0;
+    let sweeps = 0, swings = 0;
     for (let seed = 1; seed <= 80; seed++) {
         for (const mode of ['scalp', 'intraday', 'swing', 'position']) {
             for (const nowTs of [Date.UTC(2026, 7, 18, 8, 40), Date.UTC(2026, 7, 18, 13, 5)]) {
@@ -170,6 +173,8 @@ for (const [p, base, vol] of [[EUR, 1.08, 0.0012], [GBP, 1.27, 0.0016], [JPY, 15
                 if (isRoundish(p, d.entry) || (mode !== 'position' && isRoundish(p, d.sl))) roundHits++;
                 const risk = Math.abs(d.entry - d.sl), reward = Math.abs(d.tp1 - d.entry);
                 if (reward / risk < RR[mode] * 0.9) badRR++;
+                if (mode === 'swing') swings++;
+                if (d.playbook_ref === 'scalp #1') sweeps++;
                 if (mode === 'scalp' && d.playbook_ref === 'scalp #1') {
                     const tpDist = Math.abs(d.tp1 - d.entry);
                     // เป้า sweep scalp ต้องอยู่ในช่วง [min, max] ของโปรไฟล์ (บวก tolerance จาก capBeforeRound)
@@ -191,6 +196,9 @@ for (const [p, base, vol] of [[EUR, 1.08, 0.0012], [GBP, 1.27, 0.0016], [JPY, 15
     t(`${p.key} R:R ≥ mode minimum`, badRR === 0, `${badRR}`);
     t(`${p.key} sweep-scalp TP within profile pips range`, scalpTpBad === 0, `${scalpTpBad}`);
     t(`${p.key} range breaks are STOP entries (${breaks})`, breakBad === 0, `${breakBad}`);
+    // TA_TUNING (docs/ta-tuning.md): the sweep setup is off; swing is no longer blocked by its own target cap
+    t(`${p.key} sweep setup (scalp #1) is not traded`, sweeps === 0, `${sweeps}`);
+    t(`${p.key} swing produces trades (${swings})`, swings > 0, `${swings}`);
 }
 
 console.log(`\n${fail === 0 ? '✅ FX ผ่านหมด' : '❌ FX พัง'} ${pass}/${pass + fail}`);

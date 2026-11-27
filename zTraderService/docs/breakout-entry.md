@@ -5,6 +5,11 @@ bar that closed outside the range (sent at market if price is already through it
 resting LIMIT back at the range edge. This page records why, what changed, and how to re-run the
 measurement.
 
+> **27 November 2026:** the profit figures on this page (+0.26…+0.45R per trade over 60 days of free
+> 5-minute data) were not confirmed by the replay of the real engine over 13 months of broker bars:
+> with the 1.4×ATR stop the 5m break lost 0.08R per trade, and the stop is now 4×ATR. The finding
+> that a LIMIT at the edge does not work stands. Current numbers: [ta-tuning.md](ta-tuning.md).
+
 ## What happened on DEMO (30 Oct – 9 Nov 2026)
 
 | Step | Count |

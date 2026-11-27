@@ -91,11 +91,11 @@ export const GOLD_MODES: Record<GoldMode, GoldModeSpec> = {
         horizon: 'In and out within 1–4 hours',
         tfRoles: '5m = execution TF (entry/SL) · 15m = context TF (direction/liquidity pools)',
         slGuide:
-            'SL above/below the sweep point + spread buffer · or 0.5–0.8 × ATR14(5m) · never place exactly on a $50/$100 round number (swept most often)',
+            'SL 4 × ATR14(5m) beyond the broken range edge + spread (a tighter scalp stop pays ~0.15R of every trade in spread and commission) · never place exactly on a $50/$100 round number (swept most often)',
         playbook: [
-            'Main setup A — Liquidity Sweep: price spikes clearly through a high/low or a round number ($xx50/$xx00) then snaps straight back into the range (sweep+displacement) → enter on the retest of the freshly broken level/FVG · target = the opposite-side pool · SL just beyond the sweep',
-            'Main setup B — Asian range Break: at London open (02:00–05:00 ET / 14:00–17:00 BKK) a 5m bar CLOSES beyond the Asian range with the 15m trend in the same direction → enter WITH the break: BUY STOP / SELL STOP just past that close (market if price is already through) · SL 1.4×ATR14(5m) beyond the broken edge · TP = 1.5R · never a resting LIMIT at the range edge — measured over 60 trading days a LIMIT at the edge reached its target only 0–9% of the time (breakouts that run never retest; the ones that retest are failing)',
-            'Money-making window for this mode: London open only, 02:00–05:00 ET (14:00–17:00 BKK) — the same break setup during the London–NY overlap (08:00–12:00 ET) lost money on every instrument in the 60-day replay, and outside these hours spreads are wide and signals unreliable = NO-TRADE',
+            'Liquidity sweeps are context, NOT a setup: price spikes through a prior high/low or a round level and closes back inside. Entering on the retest lost 0.69R per trade after costs over 13 months of broker data (112 trades, every pair, both halves of the sample) — the system does not trade it and you must not propose it; read a sweep only as a warning that a break in that direction may fail',
+            'Main setup B — Asian range Break: at London open (02:00–05:00 ET / 14:00–17:00 BKK) a 5m bar CLOSES beyond the Asian range with the 15m trend in the same direction → enter WITH the break: BUY STOP / SELL STOP just past that close (market if price is already through) · SL 4×ATR14(5m) beyond the broken edge · TP = 1.5R · never a resting LIMIT at the range edge — measured over 60 trading days a LIMIT at the edge reached its target only 0–9% of the time (breakouts that run never retest; the ones that retest are failing)',
+            'Money-making window for this mode: London open only, 02:00–05:00 ET (14:00–17:00 BKK) — over 13 months of broker data the 5m break did not pay on gold at any stop width (−0.03…+0.07R per trade) and lost during the London–NY overlap (08:00–11:00 ET); outside these hours spreads are wide and signals unreliable = NO-TRADE',
             'Round numbers: gold systematically stalls/bounces/reverses at $50 and $100 levels — do not set the first TP beyond the next round number · for entries near a round number wait for the sweep first, do not front-run',
             "Realistic target per trade: 1.5× the SL distance, not a fixed dollar figure — gold's ATR14(5m) is ≈ $4.5 in 2026, so a $2 target sits inside noise · news at 19:30 BKK (08:30 ET: NFP/CPI/jobless) = NO-TRADE ±30 minutes — news minutes are the most volatile timestamps of the week, spreads widen and slippage is heavy",
         ],
@@ -237,7 +237,7 @@ export const SESSION_MAP: Array<[string, string]> = [
     ['London open', '14:00 BKK (03:00 ET) — first real move of the day, often breaks/rejects the Asian range'],
     [
         'London–NY overlap',
-        '19:00–23:00 BKK (08:00–12:00 ET) — highest volume+volatility of the day · manage and hold trades here; new breakout entries are taken at London open only (the same break during the overlap lost in the 60-day replay)',
+        '19:00–23:00 BKK (08:00–12:00 ET) — highest volume+volatility of the day · manage and hold trades here; new breakout entries are taken at London open only (over 13 months the same break during the overlap added trades and no profit)',
     ],
     [
         'US data',

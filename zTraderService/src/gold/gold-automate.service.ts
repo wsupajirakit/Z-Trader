@@ -754,9 +754,12 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                     `AI placed a tight SL ${fmtPrice(p, risk)} (< 0.3×ATR ${fmtPrice(p, atr)}) — wicks will surely tag it, trade dropped`,
                 );
             }
-            if (risk > atr * 3) {
+            // the widest stop the playbook itself asks for, plus headroom, in ATRs of the execution TF:
+            // scalp #2 = 4×ATR(5m) beyond the edge · intraday #2 = 1.5×ATR(1h) ≈ 3×ATR(15m)
+            const maxAtr = mode === 'scalp' ? 6 : mode === 'intraday' ? 4.5 : 3;
+            if (risk > atr * maxAtr) {
                 return no(
-                    `AI placed a wide SL ${fmtPrice(p, risk)} (> 3×ATR ${fmtPrice(p, atr)}) — not worth the risk, trade dropped`,
+                    `AI placed a wide SL ${fmtPrice(p, risk)} (> ${maxAtr}×ATR ${fmtPrice(p, atr)}) — not worth the risk, trade dropped`,
                 );
             }
         }

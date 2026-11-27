@@ -20,6 +20,7 @@ export class KlinesController {
         @Query('symbol') symbol: string,
         @Query('period') period: string = 'M5',
         @Query('limit') limit: number = 100,
+        @Query('to') to?: string,
     ) {
         if (!symbol) {
             throw new HttpException('Symbol is required', HttpStatus.BAD_REQUEST);
@@ -52,14 +53,18 @@ export class KlinesController {
             const symbolId = Number(symbolInfo.symbolId);
             const digits = symbolInfo.digits || (symbol.includes('XAU') ? 2 : 5);
 
-            // 2. Ensure real-time subscription is active for this symbol
-            await this.liveDataService.subscribeSymbol(symbolId, symbol);
+            // 2. Ensure real-time subscription is active for this symbol. Subscribing also puts the
+            // symbol under the legacy strategy engine (STRATEGY_MODE, SONIC by default), which trades
+            // it — so a history request (`to` given) must never subscribe.
+            if (!to) await this.liveDataService.subscribeSymbol(symbolId, symbol);
 
             // 3. Map period to TrendbarPeriod
             const trendbarPeriod = this.mapPeriod(period);
 
             // 4. Get Trendbars
-            const toTimestamp = Date.now();
+            // `to` (epoch ms) pages back through history: the broker caps one answer at ~14,000 bars
+            const toMs = Number(to);
+            const toTimestamp = Number.isFinite(toMs) && toMs > 0 ? Math.min(toMs, Date.now()) : Date.now();
             const fromTimestamp = toTimestamp - limit * this.getPeriodMs(period);
 
             this.logger.debug(

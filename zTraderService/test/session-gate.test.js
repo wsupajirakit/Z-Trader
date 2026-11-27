@@ -49,8 +49,8 @@ test('Friday cutoff waits through the weekend for an open market and a session w
     assert.match(xau.reason, /Friday afternoon/);
     assert.equal(xau.resumesAt.toISOString(), '2026-11-16T07:00:00.000Z'); // Mon 02:00 ET
     const jpy = g('scalp', JPY, fri);
-    assert.equal(jpy.resumesAt.toISOString(), '2026-11-16T00:00:00.000Z'); // Sun 19:00 ET, Tokyo window
-    assert.match(gate.fmtResume(jpy.resumesAt, at(fri)), /^Mon 07:00 BKK \/ Sun 19:00 ET \(in 2 d 6 h\)$/);
+    assert.equal(jpy.resumesAt.toISOString(), '2026-11-16T07:00:00.000Z'); // Mon 02:00 ET: London open (no Tokyo window any more)
+    assert.match(gate.fmtResume(jpy.resumesAt, at(fri)), /^Mon 14:00 BKK \/ Mon 02:00 ET \(in 2 d 13 h\)$/);
 });
 
 test('swing and position are never gated; an open window is null', () => {

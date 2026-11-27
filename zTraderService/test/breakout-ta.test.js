@@ -11,7 +11,7 @@ const assert = require('node:assert/strict');
 const path = require('path');
 
 const DIST = path.join(__dirname, '..', 'dist');
-const { GoldTaService } = require(path.join(DIST, 'gold/analysis/gold-ta.service'));
+const { GoldTaService, TA_TUNING } = require(path.join(DIST, 'gold/analysis/gold-ta.service'));
 const { enrich } = require(path.join(DIST, 'gold/domain/indicators'));
 const { INSTRUMENTS } = require(path.join(DIST, 'gold/domain/instruments'));
 
@@ -87,7 +87,8 @@ test('scalp #2: a 5m close just past the Asian high with the 15m trend up → BU
     assert.equal(d.playbook_ref, 'scalp #2');
     assert.ok(d.entry > lastClose, `STOP ${d.entry} must sit past the close ${lastClose}`);
     assert.ok(d.sl < rH, `SL ${d.sl} must sit beyond the broken edge ${rH}`);
-    assert.ok(Math.abs(rH - d.sl - 1.4 * m5[m5.length - 1].atr14) < 0.05, 'SL = edge − 1.4×ATR(5m)');
+    assert.ok(Math.abs(rH - d.sl - TA_TUNING.scalpBreakSlAtr * m5[m5.length - 1].atr14) < 0.05, 'SL = edge − scalpBreakSlAtr × ATR(5m)');
+    assert.equal(TA_TUNING.scalpBreakSlAtr, 4, 'the wide stop measured in docs/ta-tuning.md');
     assert.ok(d.rr_tp1 >= 1.5);
     assert.match(d.reason, /BUY STOP with the break \(scalp #2\)/);
     assert.ok(Math.abs(Date.parse(d.valid_until_utc) - (NOW + 2 * 3_600_000)) < 1000, 'valid for the London window');
@@ -141,3 +142,37 @@ test('intraday #2: a 15m close outside the Asian range → STOP with the break; 
     assert.equal(b.confidence, a.confidence + 1, 'RVOL ≥ 1.2 on the break bar adds one point');
     assert.match(b.reason, /RVOL ≥ 1\.2 confirms/);
 });
+
+test('intraday #2: a break against the 1h EMA20/50 is traded at half size; with the filter on it is refused', () => {
+    const base = intradaySeries(100);
+    // 1h: a long rise, then 60 bars drifting down — EMA20 < EMA50 while price is still above EMA200
+    const h1 = series(3_600_000, 400, (ts, i) => (i < 340 ? 3800 + 0.6 * i : 4004 - 0.3 * (i - 340)));
+    const last = h1[h1.length - 1];
+    assert.ok(last.ema20 < last.ema50 && last.close > last.ema200, 'fixture: 1h EMAs down, price above EMA200');
+    const against = { ...base, xauusd_1h: h1 };
+
+    assert.equal(TA_TUNING.intradayTrendFilter, false, 'the 1h EMA filter is off (docs/ta-tuning.md)');
+    const d = withNow(() => ta().analyze('intraday', against, { rrMin: 1.8, sizeCap: null, profile: XAU }));
+    assert.equal(d.order_type, 'BUY_STOP', d.reason);
+    assert.equal(d.size, 'half');
+    assert.match(d.reason, /1H EMA20\/50 points the other way \(half size\)/);
+    const withTrend = withNow(() => ta().analyze('intraday', base, { rrMin: 1.8, sizeCap: null, profile: XAU }));
+    assert.equal(withTrend.size, 'full', 'a break with the 1h EMAs keeps the full size');
+
+    TA_TUNING.intradayTrendFilter = true;
+    try {
+        const refused = withNow(() => ta().analyze('intraday', against, { rrMin: 1.8, sizeCap: null, profile: XAU }));
+        assert.equal(refused.order_type, 'NO_TRADE');
+        assert.match(refused.reason, /1H direction conflicts/);
+    } finally {
+        TA_TUNING.intradayTrendFilter = false;
+    }
+});
+
+test('the measured rule values are the defaults', () => {
+    assert.equal(TA_TUNING.scalpSweep, false, 'the sweep setup lost 0.69R per trade');
+    assert.equal(TA_TUNING.scalpBreakSlAtr, 4);
+    assert.equal(TA_TUNING.intradayEma200Filter, true, 'the EMA200(1h) side still counts');
+    assert.equal(TA_TUNING.swingCapAtLeg, false, 'swing aims through the leg extreme');
+});
+

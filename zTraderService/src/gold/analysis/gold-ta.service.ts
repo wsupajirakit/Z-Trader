@@ -126,6 +126,75 @@ export function classifyNoTrade(reason: string): { near_miss: boolean; near_miss
     return { near_miss: false, near_miss_rule: null };
 }
 
+/**
+ * Every threshold of the entry rules that has been measured, in one place. The values are the
+ * live rules; tools/replay/ta_replay.js overrides single fields (--tune) to measure what a
+ * change would have done on broker history before it is made here.
+ *
+ * The values marked "Nov 2026" come from the replay of this engine over the broker's own bars
+ * (cTrader, Oct 2025 – Nov 2026 on 5m; Dec 2023 – Nov 2026 on 1h), costs included (spread +
+ * 0.006% commission per round trip). Numbers and method: docs/ta-tuning.md.
+ */
+export const TA_TUNING = {
+    // ---- scalp #1: liquidity sweep ----
+    /**
+     * Trade the sweep-and-reclaim setup. Off since Nov 2026: 112 filled trades on EURUSD / GBPUSD /
+     * USDJPY lost 0.69R each (t = −4.7), negative on every pair and in both halves of the sample.
+     * Its stop is ~1×ATR(5m) wide, so the commission alone is ~0.3R per trade.
+     */
+    scalpSweep: false,
+    // ---- scalp #2: Asian-range break on 5m ----
+    /** the breaking 5m close may be at most this many ATR14(5m) beyond the edge */
+    scalpBreakMaxBeyondAtr: 0.75,
+    /** the 15m EMA20/EMA50 must point the way of the break */
+    scalpBreakTrendFilter: true,
+    /**
+     * Stop this many ATR14(5m) beyond the broken edge. 4 since Nov 2026 (was 1.4): with the tight
+     * stop the same 326 entries lost 0.08R each — spread and commission were ~0.15R of every
+     * trade and 5m noise took the stop. Measured per stop width: 1.4 → −0.08R · 2 → −0.08R ·
+     * 3 → +0.03R · 4 → +0.06R · 5 → +0.08R · 6 → +0.02R.
+     */
+    scalpBreakSlAtr: 4,
+    // ---- intraday #2: Asian-range break on 15m ----
+    /**
+     * Require the 1h EMA20/EMA50 to point the way of the break. Off since Nov 2026: with it 321
+     * trades made +0.11R each, without it 409 trades made +0.10R each — it removed a quarter of
+     * the trades and no losses. A break against the 1h EMAs is now traded at half size.
+     */
+    intradayTrendFilter: false,
+    /** price must be on the break's side of EMA200(1h) */
+    intradayEma200Filter: true,
+    /** Asian range narrower than this many ATR14(1h): no trade */
+    intradayMinRangeAtr: 0.5,
+    /** Asian range wider than this many ATR14(1h): no trade (Infinity = no limit; 3–6 measured, no gain) */
+    intradayMaxRangeAtr: Infinity,
+    /** price further than this many ATR14(1h) past the edge: not chased */
+    intradayMaxRunAtr: 1.2,
+    /** stop distance beyond the edge: the range width, kept inside these ATR14(1h) bounds */
+    intradaySlMinAtr: 1.0,
+    intradaySlMaxAtr: 1.5,
+    /** target: this many range widths (or the minimum R:R, whichever is further) */
+    intradayTpRange: 1.5,
+    // ---- swing: 4h pullback ----
+    /** the 4h trend must agree with the side of EMA200(1d) */
+    swingRegimeFilter: true,
+    /**
+     * Cut TP1 just in front of the leg's own high/low. Off since Nov 2026: with entry at the
+     * 38–50% retracement and the stop beyond 78.6%, the leg's extreme is only ~1.2R away, so the
+     * minimum R:R of 2 rejected half of all rounds and swing placed 31 trades in three years on
+     * four instruments. Aiming through the extreme: 232 trades, +0.08R each (t = 1.1).
+     */
+    swingCapAtLeg: false,
+    /** a setup whose structural stop is wider than this many ATR14(1d) is skipped */
+    swingMaxSlAtr: 1.8,
+    /** inside the pullback zone, wait for a hammer/engulfing bar before entering */
+    swingZoneNeedsConfirm: true,
+    // ---- position: weekly pullback ----
+    /** as swingCapAtLeg; left on — without it position still found only 9 trades in three years */
+    positionCapAtLeg: true,
+};
+const T = TA_TUNING;
+
 @Injectable()
 export class GoldTaService {
     private readonly logger = new Logger(GoldTaService.name);
@@ -219,7 +288,7 @@ export class GoldTaService {
         // regime filter (research: 200-day MA เป็น regime filter ที่มีหลักฐานแน่นสุด
         // สำหรับ pullback trading) — 4H trend ต้องไม่ขัดกับฝั่งของราคาเทียบ EMA200(1d)
         const regimeBull = LD.close > LD.ema200;
-        if (regimeBull !== bull) {
+        if (T.swingRegimeFilter && regimeBull !== bull) {
             return this.noTrade(
                 `4H direction (${bull ? 'up' : 'down'}) conflicts with the 1d regime (price ${regimeBull ? 'above' : 'below'} EMA200(1d) ${this.f(ctx, LD.ema200)}) — transition phase, no trade`,
             );
@@ -258,7 +327,7 @@ export class GoldTaService {
             }
         } else if (distToZone > -0.6 * atrD) {
             // already inside the zone — need confirmation, enter on break of confirm bar
-            if (!confirm)
+            if (!confirm && T.swingZoneNeedsConfirm)
                 return this.noTrade(
                     'Price is in the pullback zone but no reversal bar has confirmed yet (swing #2) — wait',
                 );
@@ -266,7 +335,11 @@ export class GoldTaService {
             orderType = bull ? 'BUY_STOP' : 'SELL_STOP';
             entry = this.avoidRound(ctx, bull ? c.high + 0.1 * c.atr14 : c.low - 0.1 * c.atr14, dir);
             playbook = 'swing #2';
-            ctx.notes.push(`Confirmation bar (${confirm}) in the zone → ${orderType} above/below the confirmation bar`);
+            ctx.notes.push(
+                confirm
+                    ? `Confirmation bar (${confirm}) in the zone → ${orderType} above/below the confirmation bar`
+                    : `Price is in the pullback zone → ${orderType} above/below the last 1h bar`,
+            );
         } else {
             return this.noTrade(
                 `Price already past the pullback zone by ${this.f(ctx, Math.abs(distToZone))} (${(Math.abs(distToZone) / atrD).toFixed(1)}×ATR) — structure broken, wait for a new leg`,
@@ -280,13 +353,13 @@ export class GoldTaService {
         let sl = this.avoidRound(ctx, structSl, -dir);
         let risk = dir * (entry - sl);
         if (risk < 0.6 * atrD) {
-            sl = entry - dir * atrD;
-            risk = atrD;
+            sl = this.avoidRound(ctx, entry - dir * atrD, -dir);
+            risk = dir * (entry - sl);
             ctx.notes.push('Structural SL too tight → widened to 1.0×ATR(1d)');
         }
-        if (risk > 1.8 * atrD)
+        if (risk > T.swingMaxSlAtr * atrD)
             return this.noTrade(
-                `Structural SL too wide ${(risk / atrD).toFixed(1)}×ATR(1d), above the 1.5 limit — risk not worth it on this trade`,
+                `Structural SL too wide ${(risk / atrD).toFixed(1)}×ATR(1d), above the ${T.swingMaxSlAtr} limit — risk not worth it on this trade`,
             );
 
         return this.buildLevels(ctx, {
@@ -296,7 +369,7 @@ export class GoldTaService {
             dir,
             playbook,
             sizeBase,
-            magnets: [legHi, legLo],
+            magnets: T.swingCapAtLeg ? [legHi, legLo] : [],
             validHours: 24,
             confBase:
                 5 +
@@ -346,7 +419,7 @@ export class GoldTaService {
                 dir,
                 playbook: 'position #2',
                 sizeBase: 'half',
-                magnets: [leg.hi.price, leg.lo.price],
+                magnets: T.positionCapAtLeg ? [leg.hi.price, leg.lo.price] : [],
                 validHours: 120,
                 confBase: 5 + 1 + (this.emaTrendAligned(d1, bull) ? 1 : 0),
             });
@@ -369,7 +442,7 @@ export class GoldTaService {
             dir,
             playbook: 'position #2',
             sizeBase: 'half', // ทยอยไม้ตาม playbook #2 — ไม้แรกครึ่งเดียว
-            magnets: [leg.hi.price, leg.lo.price],
+            magnets: T.positionCapAtLeg ? [leg.hi.price, leg.lo.price] : [],
             validHours: 120,
             confBase: 5 + (this.emaTrendAligned(d1, bull) ? 1 : 0) + (this.leadConfirms(ctx, bull) ? 1 : 0),
         });
@@ -397,15 +470,19 @@ export class GoldTaService {
             `Asian range ${this.f(ctx, rL)}–${this.f(ctx, rH)} (width ${this.f(ctx, width)}) · 1H EMA20 ${this.f(ctx, L1.ema20)} vs EMA50 ${this.f(ctx, L1.ema50)}`,
         );
 
-        if (width < 0.5 * atrH)
+        if (width < T.intradayMinRangeAtr * atrH)
             return this.noTrade(
-                `Asian range abnormally narrow (${this.f(ctx, width)} < 0.5×ATR1h) — breakout unreliable`,
+                `Asian range abnormally narrow (${this.f(ctx, width)} < ${T.intradayMinRangeAtr}×ATR1h) — breakout unreliable`,
+            );
+        if (width > T.intradayMaxRangeAtr * atrH)
+            return this.noTrade(
+                `Asian range already wide (${this.f(ctx, width)} > ${T.intradayMaxRangeAtr}×ATR1h) — little room left for a break to run`,
             );
         const bull = L1.ema20 > L1.ema50;
 
         // SL: post-mortem 2026-08-04 โดนกวาดที่ 1.2×ATR — งานอ้างอิงส่วนใหญ่ให้วาง
         // ฝั่งตรงข้ามกรอบ/1.0-1.5×ATR แล้วคุมเงินด้วย position size แทนการบีบ SL
-        const slDist = Math.min(Math.max(width, 1.0 * atrH), 1.5 * atrH);
+        const slDist = Math.min(Math.max(width, T.intradaySlMinAtr * atrH), T.intradaySlMaxAtr * atrH);
 
         // no blind STOP ahead of the break: a 15m bar must CLOSE outside the range first.
         // RVOL on that bar is not a veto any more: the ORB evidence (Zarattini/Barbon/Aziz, US
@@ -427,24 +504,25 @@ export class GoldTaService {
         const bDir = brokeUp ? 1 : -1;
         const rvolOk = (brokeUp ? confirmBarUp : confirmBarDn)!.rvol20 >= 1.2;
 
-        if ((brokeUp && !bull) || (!brokeUp && bull)) {
+        const againstH1 = brokeUp !== bull;
+        if (T.intradayTrendFilter && againstH1) {
             return this.noTrade(
                 `A bar closed through the ${brokeUp ? 'upper' : 'lower'} side but the 1H direction conflicts (EMA20 ${bull ? '>' : '<'} EMA50) — not chasing (intraday #5)`,
             );
         }
         // EMA200(1h) macro filter — research: ช่วยตัด false breakout ได้มาก
-        if (!this.ema200Ready(h1)) {
+        if (T.intradayEma200Filter && !this.ema200Ready(h1)) {
             return this.noTrade(
                 `1h data has only ${h1.length} bars, not enough to warm up EMA200 (need >= 250) — cannot check the macro filter, no trade this round`,
             );
         }
-        if ((brokeUp && L1.close < L1.ema200) || (!brokeUp && L1.close > L1.ema200)) {
+        if (T.intradayEma200Filter && ((brokeUp && L1.close < L1.ema200) || (!brokeUp && L1.close > L1.ema200))) {
             return this.noTrade(
                 `break on the ${brokeUp ? 'upper' : 'lower'} side but price is ${brokeUp ? 'below' : 'above'} EMA200(1h) ${this.f(ctx, L1.ema200)} — against the macro filter`,
             );
         }
         const edge = brokeUp ? rH : rL;
-        if (bDir * (price - edge) > 1.2 * atrH)
+        if (bDir * (price - edge) > T.intradayMaxRunAtr * atrH)
             return this.noTrade(
                 'Price has already run far from the range edge — the 1.5×range target is nearly used up, not chasing',
             );
@@ -461,7 +539,7 @@ export class GoldTaService {
         const sl = this.avoidRound(ctx, edge - bDir * slDist, -bDir); // beyond the broken edge, 1.0–1.5×ATR(1h)
         const risk = bDir * (entry - sl);
         ctx.notes.push(
-            `15m bar closed through the range at ${this.f(ctx, lastClose)} + 1H/EMA200 direction supports → ${brokeUp ? 'BUY STOP' : 'SELL STOP'} with the break (intraday #2)${rvolOk ? ' · RVOL ≥ 1.2 confirms' : ''}`,
+            `15m bar closed through the range at ${this.f(ctx, lastClose)} + ${againstH1 ? 'EMA200(1h) side supports, 1H EMA20/50 points the other way (half size)' : '1H/EMA200 direction supports'} → ${brokeUp ? 'BUY STOP' : 'SELL STOP'} with the break (intraday #2)${rvolOk ? ' · RVOL ≥ 1.2 confirms' : ''}`,
         );
         return this.buildLevels(ctx, {
             orderType: brokeUp ? 'BUY_STOP' : 'SELL_STOP',
@@ -469,11 +547,15 @@ export class GoldTaService {
             sl,
             dir: bDir,
             playbook: 'intraday #2',
-            sizeBase: 'full',
+            sizeBase: againstH1 ? 'half' : 'full',
             magnets: [],
             validHours: 2, // re-issued by the next rounds while the setup holds; a stale STOP must not linger
             confBase: 6 + (this.emaTrendAligned(h1, brokeUp) ? 1 : 0) + (rvolOk ? 1 : 0),
-            tpOverride: this.avoidRound(ctx, entry + bDir * Math.max(1.5 * width, ctx.rrMin * risk), bDir),
+            tpOverride: this.avoidRound(
+                ctx,
+                entry + bDir * Math.max(T.intradayTpRange * width, ctx.rrMin * risk),
+                bDir,
+            ),
         });
     }
 
@@ -489,7 +571,7 @@ export class GoldTaService {
 
         // Setup A — liquidity sweep within the last 6 closed 5m bars (scalp #1)
         const look = 60;
-        for (let j = m5.length - 1; j >= m5.length - 6 && j > look; j--) {
+        for (let j = m5.length - 1; T.scalpSweep && j >= m5.length - 6 && j > look; j--) {
             const bar = m5[j];
             const priorHi = Math.max(...m5.slice(j - look, j).map((b) => b.high));
             const priorLo = Math.min(...m5.slice(j - look, j).map((b) => b.low));
@@ -554,12 +636,11 @@ export class GoldTaService {
         }
 
         // Setup B — Asian-range break on 5m (scalp #2): go WITH the first close beyond the edge.
-        // Replay of 60 trading days (5m bars, London 02:00–05:00 ET, live spreads): a resting LIMIT
-        // at the edge reached its target 0–9% of the time — breakouts that run never come back and
-        // the ones that come back are failing (adverse selection). A STOP just past the confirming
-        // close hit TP on 52% (EURUSD) / 59% (GBPUSD) / 45% (USDJPY) of entries at 1.5R with the
-        // breakeven step at +1R. Only the first close just past the edge counts (< 0.75×ATR beyond
-        // it); anything further is chasing. Real fills on DEMO before the change: 0 of 5 setups won.
+        // A resting LIMIT at the edge reached its target 0–9% of the time (60-day replay, Nov 2026):
+        // breakouts that run never come back and the ones that come back are failing. Entry is a
+        // STOP just past the confirming close; only the first close just past the edge counts
+        // (< scalpBreakMaxBeyondAtr × ATR beyond it), anything further is chasing. The stop sits
+        // scalpBreakSlAtr × ATR14(5m) beyond the broken edge — see TA_TUNING for why it is wide.
         const range = this.asianRange(m5, Date.now());
         if (range) {
             const { hi: rH, lo: rL } = range;
@@ -567,13 +648,13 @@ export class GoldTaService {
             const price = last.close;
             const brokeUp = price > rH + 0.1 * atr5;
             const brokeDn = price < rL - 0.1 * atr5;
-            if ((brokeUp && bull15) || (brokeDn && !bull15)) {
+            if (T.scalpBreakTrendFilter ? (brokeUp && bull15) || (brokeDn && !bull15) : brokeUp || brokeDn) {
                 const dir = brokeUp ? 1 : -1;
                 const edge = brokeUp ? rH : rL;
                 const beyond = dir * (price - edge);
-                if (beyond < 0.75 * atr5) {
+                if (beyond < T.scalpBreakMaxBeyondAtr * atr5) {
                     const entry = this.avoidRound(ctx, price + dir * 0.1 * atr5, dir); // STOP just past the close
-                    const sl = this.avoidRound(ctx, edge - dir * 1.4 * atr5, -dir); // beyond the broken edge
+                    const sl = this.avoidRound(ctx, edge - dir * T.scalpBreakSlAtr * atr5, -dir); // beyond the broken edge
                     const risk = dir * (entry - sl);
                     const tp1 = this.capBeforeRound(
                         ctx,
@@ -608,7 +689,11 @@ export class GoldTaService {
             }
         }
 
-        return this.noTrade('No qualifying sweep/break-retest setup this round — NO-TRADE per scalp discipline');
+        return this.noTrade(
+            T.scalpSweep
+                ? 'No qualifying sweep/break-retest setup this round — NO-TRADE per scalp discipline'
+                : 'No range-break setup this round — NO-TRADE per scalp discipline',
+        );
     }
 
     // ================= shared level building =================

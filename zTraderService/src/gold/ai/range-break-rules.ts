@@ -64,7 +64,7 @@ export const RANGE_BREAK_REVIEWER_RULES = [
 export const RANGE_BREAK_ANALYST_RULES = [
     HEADER,
     '- A range break is the first 5m (scalp) / 15m (intraday) close beyond the Asian range (23:00–07:00 UTC) during the London window — one trade per side per day.',
-    '- Enter with the break: BUY_STOP / SELL_STOP just past that close. SL beyond the broken edge (1.4×ATR14 of the 5m for scalp, 1.0–1.5×ATR14 of the 1h for intraday). TP1 = 1.5R for scalp; the larger of 1.5× the Asian range and the mode minimum R:R for intraday.',
+    '- Enter with the break: BUY_STOP / SELL_STOP just past that close. SL beyond the broken edge (4×ATR14 of the 5m for scalp, 1.0–1.5×ATR14 of the 1h for intraday). TP1 = 1.5R for scalp; the larger of 1.5× the Asian range and the mode minimum R:R for intraday.',
     `- Do not cut TP1 in front of a round number, a figure or the previous day's high/low, and do not reject a break for that reason: ${EVIDENCE}.`,
     '- Price already far past the edge, or a break signalled earlier today, is not a range break any more — no range-break trade then.',
 ].join('\n');

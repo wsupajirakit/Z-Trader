@@ -112,10 +112,10 @@ describe('trade ledger', () => {
             positions: [],
             deals: [],
             getPositions() {
-                return { position: this.positions };
+                return Promise.resolve({ position: this.positions });
             },
             getDealList() {
-                return { deal: this.deals };
+                return Promise.resolve({ deal: this.deals });
             },
         };
         ledger = new TradesService(trades, conn.model('Order', OrderSchema), ctrader, {
