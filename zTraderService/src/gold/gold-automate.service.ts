@@ -363,6 +363,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
 
     onModuleInit() {
         this.restoreOverrides();
+        this.restoreDayState();
         this.logger.log(
             this.isEnabled()
                 ? `Gold automate enabled for modes: ${this.enabledModes().join(', ')}`
@@ -856,6 +857,77 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
         } catch (e) {
             this.logger.error(`Failed to save settings (${errorMessage(e)}) — they will be lost on restart`);
         }
+    }
+
+    /**
+     * Today's trade memory: first range-break signals, breakouts placed and scalps counted. These decide
+     * whether a signal may trade, and they used to live in memory only: a restart during the London
+     * session forgot them, and the next round could enter the same break a second time. They are
+     * written next to the settings file on every change and read back at start-up (entries of an
+     * earlier UTC day are dropped). A file, not Mongo, for the same reason as the settings.
+     */
+    private get dayStateFile(): string {
+        return path.join(path.dirname(this.settingsFile), 'day-state.json');
+    }
+
+    /** set once the start-up restore has run: a service built outside the app (unit tests) never writes */
+    private dayStateLoaded = false;
+
+    private persistDayState() {
+        if (!this.dayStateLoaded || demoContext.active) return;
+        try {
+            const f = this.dayStateFile;
+            fs.mkdirSync(path.dirname(f), { recursive: true });
+            fs.writeFileSync(
+                f,
+                JSON.stringify(
+                    {
+                        breakout_signalled: Object.fromEntries(this.breakoutSignalled),
+                        breakout_done: Object.fromEntries(this.breakoutDone),
+                        scalp_count: Object.fromEntries(this.scalpCount),
+                    },
+                    null,
+                    2,
+                ),
+            );
+        } catch (e) {
+            this.logger.error(
+                `Failed to save today's trade memory (${errorMessage(e)}) — a restart today may repeat a breakout entry`,
+            );
+        }
+    }
+
+    private restoreDayState() {
+        try {
+            const f = this.dayStateFile;
+            if (fs.existsSync(f)) {
+                const raw = JSON.parse(fs.readFileSync(f, 'utf8')) as Record<string, unknown> | null;
+                const today = new Date().toISOString().slice(0, 10);
+                const entries = (v: unknown): Array<[string, unknown]> =>
+                    v && typeof v === 'object' && !Array.isArray(v) ? Object.entries(v) : [];
+                for (const [k, v] of entries(raw?.breakout_signalled)) {
+                    const e = v as { day?: unknown; at?: unknown } | null;
+                    if (e?.day === today && typeof e.at === 'string' && /^\d{2}:\d{2}$/.test(e.at))
+                        this.breakoutSignalled.set(k, { day: today, at: e.at });
+                }
+                for (const [k, v] of entries(raw?.breakout_done)) {
+                    if (v === today) this.breakoutDone.set(k, today);
+                }
+                for (const [k, v] of entries(raw?.scalp_count)) {
+                    const e = v as { day?: unknown; count?: unknown } | null;
+                    if (e?.day === today && typeof e.count === 'number' && Number.isInteger(e.count) && e.count >= 0)
+                        this.scalpCount.set(k, { day: today, count: e.count });
+                }
+                if (this.breakoutSignalled.size || this.breakoutDone.size || this.scalpCount.size) {
+                    this.logger.log(
+                        `Restored today's trade memory: ${this.breakoutSignalled.size} first-break signals, ${this.breakoutDone.size} breakouts placed, scalps counted on ${this.scalpCount.size} instruments`,
+                    );
+                }
+            }
+        } catch (e) {
+            this.logger.warn(`Could not read today's trade memory (${errorMessage(e)}) — starting with an empty one`);
+        }
+        this.dayStateLoaded = true;
     }
 
     private restoreOverrides() {
@@ -2270,7 +2342,10 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                 near_miss_rule: undefined,
             };
         }
-        if (record) this.breakoutSignalled.set(key, { day, at: now.toISOString().slice(11, 16) });
+        if (record) {
+            this.breakoutSignalled.set(key, { day, at: now.toISOString().slice(11, 16) });
+            this.persistDayState();
+        }
         return d;
     }
 
@@ -2897,6 +2972,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
         if (mode === 'scalp') {
             const n = this.scalpsToday(p);
             this.scalpCount.set(p.key, { day: new Date().toISOString().slice(0, 10), count: n + 1 });
+            this.persistDayState();
         }
 
         const orderParams: any = {
@@ -2958,7 +3034,10 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
         }
 
         await this.executionService.executeOrder(orderParams);
-        if (breakoutKey) this.breakoutDone.set(breakoutKey, today);
+        if (breakoutKey) {
+            this.breakoutDone.set(breakoutKey, today);
+            this.persistDayState();
+        }
         return uuid;
     }
 
