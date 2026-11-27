@@ -3,6 +3,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import type { NextFunction, Request, Response } from 'express';
 import { existsSync, readFileSync, statSync } from 'fs';
 import { join, resolve } from 'path';
+import { stampBuild } from '../build-info';
 import { CSP_NONCE_PLACEHOLDER, cspNonce } from './security';
 
 /** Paths that belong to the API, so the single-page-app fallback must never answer them. */
@@ -13,6 +14,8 @@ const API_PREFIXES = ['/api/', '/gold', '/orders', '/history', '/health', '/sock
  * cached, so a deploy is picked up on the next reload. Any other GET that is not an API path gets
  * index.html, so deep links into the client router work. index.html is templated per request: the
  * build leaves CSP_NONCE_PLACEHOLDER on its tags and meta, replaced here by this response's CSP nonce.
+ * The version of this build is stamped into its <meta name="app-*"> tags, so every screen (the login
+ * page included) can show which build it is without asking the API.
  */
 export function serveWebApp(app: NestExpressApplication, distDir: string) {
     const root = resolve(distDir);
@@ -40,10 +43,13 @@ export function serveWebApp(app: NestExpressApplication, distDir: string) {
     });
 }
 
-/** index.html, re-read only when the file changes (a rebuild while running must not serve stale asset names) */
+/**
+ * index.html with the build stamped in, re-read only when the file changes (a rebuild while running
+ * must not serve stale asset names)
+ */
 let cached: { mtimeMs: number; html: string } | null = null;
 function readIndex(path: string): string {
     const { mtimeMs } = statSync(path);
-    if (!cached || cached.mtimeMs !== mtimeMs) cached = { mtimeMs, html: readFileSync(path, 'utf8') };
+    if (!cached || cached.mtimeMs !== mtimeMs) cached = { mtimeMs, html: stampBuild(readFileSync(path, 'utf8')) };
     return cached.html;
 }

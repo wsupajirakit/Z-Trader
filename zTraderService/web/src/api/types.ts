@@ -5,6 +5,8 @@
  * maps from its own instrument table, and the UI must not break when one is added.
  */
 
+import type { AppBuild } from '../lib/appVersion';
+
 // ───────────────────────────── auth / users / audit ─────────────────────────────
 
 /** `demo` passes every role check, but the server simulates every write it makes (no orders, no AI calls). */
@@ -204,6 +206,8 @@ export interface BotStatus {
   engine: string;
   ai_assist: boolean;
   instrument: InstrumentInfo;
+  /** the build answering now (absent from servers older than 1.1.0) */
+  app?: AppBuild;
   ctraderAuthorized: boolean;
   market: MarketStatus;
   markets: Record<string, MarketStatus>;

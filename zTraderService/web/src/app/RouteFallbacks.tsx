@@ -3,6 +3,7 @@ import Button from '@mui/material/Button';
 import Paper from '@mui/material/Paper';
 import { Link, type ErrorComponentProps } from '@tanstack/react-router';
 import { describeError } from '../api/client';
+import { VersionTag } from '../components/VersionTag';
 
 function Card({
   title,
@@ -15,12 +16,17 @@ function Card({
     <Box
       sx={{ p: 6, display: 'grid', placeItems: 'center', minHeight: '60vh' }}
     >
-      <Paper sx={{ p: 5, maxWidth: 480, width: '100%' }}>
-        <Box component="h2" sx={{ m: 0, mb: 2, fontSize: 15 }}>
-          {title}
+      <Box sx={{ maxWidth: 480, width: '100%' }}>
+        <Paper sx={{ p: 5 }}>
+          <Box component="h2" sx={{ m: 0, mb: 2, fontSize: 15 }}>
+            {title}
+          </Box>
+          {children}
+        </Paper>
+        <Box sx={{ mt: 2, textAlign: 'center' }}>
+          <VersionTag brand />
         </Box>
-        {children}
-      </Paper>
+      </Box>
     </Box>
   );
 }

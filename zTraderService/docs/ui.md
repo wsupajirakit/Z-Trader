@@ -44,6 +44,9 @@ Every screen and component is new code. The bot-specific parts don't exist in Op
   - Pick the data source per instrument: the cTrader account broker, or one of several TradingView exchanges.
   - History comes over REST, live bars over Server-Sent Events.
   - Open positions (entry/SL/TP) and parked decisions are drawn as price lines.
+- **Build version on every screen** (`components/VersionTag.tsx`, `lib/appVersion.ts`)
+  - Sign-in and password pages, error pages, status bar, user menu and the account page.
+  - A tab older than the server is flagged in the status bar with a click to reload.
 - **Execution control** (`features/bot/`)
   - Start/stop the automated loop with a choice of instruments and modes; a LIVE account needs the word typed to confirm.
   - Manual Run / Analyze.

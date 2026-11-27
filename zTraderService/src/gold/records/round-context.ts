@@ -1,6 +1,5 @@
 import { createHash } from 'crypto';
-import { readFileSync } from 'fs';
-import { join } from 'path';
+import { buildInfo } from '../../common/build-info';
 
 /**
  * What every analysis round records about the configuration it ran under, so any trade can be traced
@@ -128,20 +127,8 @@ export function newTrace(config: ConfigSnapshot): RoundTrace {
     };
 }
 
-let cachedVersion: { version: string; commit: string | null } | null = null;
-
-/** package version and, when the image was built with it, the git commit (APP_COMMIT) */
+/** package version and git commit of the running build (see common/build-info.ts) */
 export function appVersion(): { version: string; commit: string | null } {
-    if (!cachedVersion) {
-        let version = 'unknown';
-        try {
-            version =
-                (JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf8')) as { version?: string })
-                    .version ?? 'unknown';
-        } catch {
-            /* running from an unusual cwd: version stays unknown */
-        }
-        cachedVersion = { version, commit: process.env.APP_COMMIT?.trim() || null };
-    }
-    return cachedVersion;
+    const { version, commit } = buildInfo();
+    return { version, commit };
 }

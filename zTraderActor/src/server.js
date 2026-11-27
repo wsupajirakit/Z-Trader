@@ -1,4 +1,5 @@
 import { createActor } from './actor.js';
+import { buildInfo } from './config/build.js';
 import { ConfigError, loadConfig } from './config/env.js';
 import { log, setLogLevel } from './logging/logger.js';
 import { IndicatorService } from './services/IndicatorService.js';
@@ -32,7 +33,7 @@ const engine = new TradingEngine({ strategy, marketFeed: new MarketFeed(config.s
 const actor = createActor({ config, engine, api });
 
 const { port } = await actor.listen();
-log.info(`zTraderActor listening on port ${port} (trust proxy hops: ${config.trustProxy})`);
+log.info(`zTraderActor ${buildInfo().label} listening on port ${port} (trust proxy hops: ${config.trustProxy})`);
 engine.init();
 
 let shuttingDown = false;

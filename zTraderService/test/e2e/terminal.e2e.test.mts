@@ -18,7 +18,7 @@ const webDir = mkdtempSync(join(tmpdir(), 'zt-web-'));
 mkdirSync(join(webDir, 'assets'));
 writeFileSync(
     join(webDir, 'index.html'),
-    '<!doctype html><html><head><meta property="csp-nonce" nonce="__CSP_NONCE__"><script type="module" nonce="__CSP_NONCE__" src="/assets/app.js"></script></head><body></body></html>',
+    '<!doctype html><html><head><meta property="csp-nonce" nonce="__CSP_NONCE__"><meta name="app-version" content="__APP_VERSION__"><meta name="app-commit" content="__APP_COMMIT__"><meta name="app-built" content="__APP_BUILT__"><script type="module" nonce="__CSP_NONCE__" src="/assets/app.js"></script></head><body></body></html>',
 );
 
 let t: TestApp;
@@ -73,6 +73,65 @@ describe('CSP style nonce', () => {
         const a = await nonceOf();
         const b = await nonceOf();
         assert.notEqual(a, b);
+    });
+});
+
+describe('build version', () => {
+    const pkg = require(resolve(import.meta.dirname, '../../package.json')) as { version: string };
+
+    it('is stamped into index.html, so the sign-in page can show it without a session', async () => {
+        const res = await request(t.server).get('/login').set('Accept', 'text/html').expect(200);
+        assert.equal(/name="app-version" content="([^"]*)"/.exec(res.text)?.[1], pkg.version);
+        const commit = /name="app-commit" content="([^"]*)"/.exec(res.text)?.[1];
+        assert.match(String(commit), /^([0-9a-f]{7}(-dirty)?)?$/, 'a short commit, or empty when unknown');
+        const built = /name="app-built" content="([^"]*)"/.exec(res.text)?.[1];
+        assert.ok(built && !Number.isNaN(Date.parse(built)), `build time must be a date: ${built}`);
+        assert.ok(!res.text.includes('__APP_'), 'every placeholder is replaced');
+    });
+
+    it('the status answer reports the same build to a signed-in user, and nothing to anyone else', async () => {
+        await request(t.server).get('/api/dashboard/status').expect(401);
+        const { agent } = await admin();
+        const res = await agent.get('/api/dashboard/status').expect(200);
+        assert.equal(res.body.app.version, pkg.version);
+        assert.ok(String(res.body.app.label).startsWith(`v${pkg.version}`));
+        assert.ok(!Number.isNaN(Date.parse(res.body.app.started_at)));
+        const html = (await request(t.server).get('/').set('Accept', 'text/html').expect(200)).text;
+        assert.equal(/name="app-commit" content="([^"]*)"/.exec(html)?.[1], res.body.app.commit ?? '');
+    });
+
+    it('APP_COMMIT from the image wins and is shortened; anything that is not a plain id is dropped', () => {
+        const fresh = (commit: string | undefined) => {
+            const path = require.resolve(join(DIST, 'common/build-info.js'));
+            delete require.cache[path];
+            const old = process.env.APP_COMMIT;
+            if (commit === undefined) delete process.env.APP_COMMIT;
+            else process.env.APP_COMMIT = commit;
+            try {
+                return (require(path) as { buildInfo(): { commit: string | null; label: string } }).buildInfo();
+            } finally {
+                if (old === undefined) delete process.env.APP_COMMIT;
+                else process.env.APP_COMMIT = old;
+                delete require.cache[path];
+            }
+        };
+        const full = fresh('0123456789ABCDEF0123456789abcdef01234567');
+        assert.equal(full.commit, '0123456');
+        assert.equal(full.label, `v${pkg.version} · 0123456`);
+        assert.equal(fresh('"><script>alert(1)</script>').commit, null);
+        assert.equal(fresh('release-7').commit, 'release-7');
+    });
+
+    it('stamped values are escaped', () => {
+        const mod = require(join(DIST, 'common/build-info.js')) as {
+            stampBuild: (html: string, info: object) => string;
+        };
+        const out = mod.stampBuild('<meta content="__APP_VERSION__"><meta content="__APP_COMMIT__">', {
+            version: '1"><b>',
+            commit: null,
+            built_at: null,
+        });
+        assert.equal(out, '<meta content="1&#34;&#62;&#60;b&#62;"><meta content="">');
     });
 });
 

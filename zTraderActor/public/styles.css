@@ -324,6 +324,11 @@ td.sell {
 .note {
     margin-top: 6px;
 }
+.app-version {
+    padding: 12px;
+    text-align: center;
+    font-size: 11px;
+}
 .log-card {
     padding: 0;
     overflow: hidden;

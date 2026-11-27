@@ -444,6 +444,37 @@ export class CtraderService implements OnModuleInit, OnModuleDestroy {
     }
 
     /**
+     * Close the listed open positions at market, whole volume, and leave every other position and
+     * order alone. An id that is not open is reported in `failed`, never thrown, so one bad id does
+     * not stop the rest.
+     */
+    public async closePositions(ids: number[]): Promise<{ closed: number[]; failed: string[] }> {
+        if (!this.isAccountAuthorized) throw new Error('Account not authorized');
+        const toNum = (v: unknown) =>
+            typeof v === 'number' ? v : Number((v as { toString(): string } | null)?.toString?.() ?? 0);
+        const res = await this.getPositions();
+        const open = new Map<number, number>();
+        for (const p of (res?.position ?? []) as any[]) open.set(toNum(p.positionId), toNum(p.tradeData?.volume));
+        const closed: number[] = [];
+        const failed: string[] = [];
+        for (const id of ids) {
+            const volume = open.get(id);
+            if (!volume) {
+                failed.push(`position ${id}: not open on this account`);
+                continue;
+            }
+            try {
+                await this.closePosition(id, volume);
+                closed.push(id);
+            } catch (e) {
+                failed.push(`position ${id}: ${errorMessage(e)}`);
+            }
+        }
+        this.logger.warn(`closePositions: closed ${closed.length} of ${ids.length}, ${failed.length} failed`);
+        return { closed, failed };
+    }
+
+    /**
      * Flatten the account: close every open position at market and cancel every pending limit/stop
      * order (closing SL/TP orders go with their positions). Each failure is reported, never thrown,
      * so one refusal does not leave the rest open.

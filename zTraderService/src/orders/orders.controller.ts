@@ -13,6 +13,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { ApiKeyAuth } from '../common/auth/auth.decorators';
 import { MachineAudited } from '../gold/http/machine-audit';
+import { ClosePositionsDto } from './dto/close-positions.dto';
 import { CreateOrderDto } from './dto/create-order.dto';
 import { ExecutionService } from '../execution/execution.service';
 import { OrdersService } from './orders.service';
@@ -180,6 +181,14 @@ export class OrdersController {
     @MachineAudited('order.close_all')
     async closeAll() {
         return this.ctraderService.closeAll();
+    }
+
+    /** close only the listed positions at market; everything else on the account stays as it is */
+    @Post('orders/close-positions')
+    @HttpCode(HttpStatus.OK)
+    @MachineAudited('order.close_positions')
+    async closePositions(@Body() body: ClosePositionsDto) {
+        return this.ctraderService.closePositions(body.positionIds);
     }
 
     @Post('orders')

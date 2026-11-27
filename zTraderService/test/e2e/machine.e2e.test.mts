@@ -155,6 +155,84 @@ describe('POST /orders', () => {
     });
 });
 
+describe('POST /orders/close-positions', () => {
+    const key = { 'x-api-key': API_KEY };
+    const ctrader = () => t.get<any>('ctrader/ctrader.service.js#CtraderService');
+
+    it('needs the key and a strict body', async () => {
+        await request(t.server)
+            .post('/orders/close-positions')
+            .send({ positionIds: [1] })
+            .expect(401);
+        const bad: object[] = [
+            {},
+            { positionIds: [] },
+            { positionIds: 'all' },
+            { positionIds: [1, 1] },
+            { positionIds: [1.5] },
+            { positionIds: [0] },
+            { positionIds: ['7'] },
+            { positionIds: Array.from({ length: 21 }, (_, i) => i + 1) },
+            { positionIds: [1], closeAll: true },
+        ];
+        for (const body of bad) {
+            await request(t.server).post('/orders/close-positions').set(key).send(body).expect(400);
+        }
+    });
+
+    it('closes only the listed positions, whole volume, and reports an id that is not open', async () => {
+        const svc = ctrader();
+        const sent: Array<[number, number]> = [];
+        const saved = {
+            auth: svc.isAccountAuthorized,
+            getPositions: svc.getPositions,
+            closePosition: svc.closePosition,
+        };
+        svc.isAccountAuthorized = true;
+        svc.getPositions = () =>
+            Promise.resolve({
+                position: [
+                    { positionId: '101', tradeData: { volume: '2000' } },
+                    { positionId: '102', tradeData: { volume: '200000' } },
+                    { positionId: '103', tradeData: { volume: '600' } },
+                ],
+                order: [{ orderId: '900' }],
+            });
+        svc.closePosition = (id: number, volume: number) => {
+            sent.push([id, volume]);
+            return id === 103 ? Promise.reject(new Error('market closed')) : Promise.resolve();
+        };
+        try {
+            const res = await request(t.server)
+                .post('/orders/close-positions')
+                .set(key)
+                .send({ positionIds: [101, 103, 555] })
+                .expect(200);
+            assert.deepEqual(res.body.closed, [101]);
+            assert.deepEqual(res.body.failed, [
+                'position 103: market closed',
+                'position 555: not open on this account',
+            ]);
+            // position 102 and the pending order were never touched
+            assert.deepEqual(sent, [
+                [101, 2000],
+                [103, 600],
+            ]);
+        } finally {
+            svc.isAccountAuthorized = saved.auth;
+            svc.getPositions = saved.getPositions;
+            svc.closePosition = saved.closePosition;
+        }
+        const audit = (await t.get<any>('audit/audit.service.js#AuditService').list(50)).items as Array<
+            Record<string, any>
+        >;
+        assert.ok(
+            audit.find((e) => e.action === 'order.close_positions' && e.success === true),
+            'the close is audited',
+        );
+    });
+});
+
 describe('GET /history', () => {
     const key = { 'x-api-key': API_KEY };
 

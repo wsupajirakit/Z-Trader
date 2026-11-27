@@ -1,14 +1,30 @@
 import express from 'express';
 import helmet from 'helmet';
+import { readFileSync, statSync } from 'node:fs';
 import { STATUS_CODES } from 'node:http';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadSession, originGuard } from '../auth/middleware.js';
+import { buildInfo, stampBuild } from '../config/build.js';
 import { log } from '../logging/logger.js';
 import { authRoutes } from './routes/auth.js';
 import { goldRoutes } from './routes/gold.js';
 import { machineRoutes } from './routes/machine.js';
 
 const PUBLIC_DIR = fileURLToPath(new URL('../../public/', import.meta.url));
+const INDEX_HTML = join(PUBLIC_DIR, 'index.html');
+
+/** index.html with the running build written in; re-read only when the file changes */
+function indexPage(build) {
+    /** @type {{ mtimeMs: number, html: string } | null} */
+    let cached = null;
+    return () => {
+        const { mtimeMs } = statSync(INDEX_HTML);
+        if (!cached || cached.mtimeMs !== mtimeMs)
+            cached = { mtimeMs, html: stampBuild(readFileSync(INDEX_HTML, 'utf8'), build) };
+        return cached.html;
+    };
+}
 
 /**
  * Builds the Express app. No side effects beyond the returned app.
@@ -63,7 +79,13 @@ export function createApp({
 
     app.get('/health', (req, res) => res.json({ status: 'ok' }));
 
-    app.use(express.static(PUBLIC_DIR, { index: 'index.html', dotfiles: 'ignore' }));
+    // the page carries the version of the running build, on the sign-in view and after it
+    const page = indexPage(buildInfo());
+    app.get(['/', '/index.html'], (req, res) => {
+        res.set('Cache-Control', 'no-cache');
+        res.type('html').send(page());
+    });
+    app.use(express.static(PUBLIC_DIR, { index: false, dotfiles: 'ignore' }));
 
     // Everything below is dynamic and per-user.
     app.use((req, res, next) => {

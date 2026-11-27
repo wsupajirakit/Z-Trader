@@ -3,7 +3,14 @@ import Tooltip from '@mui/material/Tooltip';
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { StatusDot } from '../components/StatusDot';
+import { VersionTag } from '../components/VersionTag';
 import { accountQuery, settingsQuery, statusQuery } from '../data/queries';
+import {
+  type AppBuild,
+  isStale,
+  pageBuild,
+  versionLabel,
+} from '../lib/appVersion';
 import { fmtHM, money, usd } from '../lib/format';
 
 const CLOCKS = [
@@ -26,7 +33,39 @@ function useNow(ms = 1000) {
   return now;
 }
 
-/** bottom bar: clocks · market sessions and loop · connection, balance, daily P&L, AI quota */
+/**
+ * The build the server is running now. A tab left open across a deploy still runs the old page:
+ * that is flagged here, with a click to reload.
+ */
+function BuildStatus({ server }: { server: AppBuild | undefined }) {
+  const page = pageBuild();
+  if (!isStale(page, server))
+    return <VersionTag build={server ?? page} inherit />;
+  return (
+    <Tooltip
+      title={`The server now runs ${versionLabel(server)}; this page is still ${versionLabel(page)}. Click to reload.`}
+    >
+      <Box
+        component="button"
+        type="button"
+        data-testid="app-version"
+        onClick={() => {
+          window.location.reload();
+        }}
+        sx={{
+          all: 'unset',
+          cursor: 'pointer',
+          color: 'warning.main',
+          whiteSpace: 'nowrap',
+        }}
+      >
+        {versionLabel(server)} · reload
+      </Box>
+    </Tooltip>
+  );
+}
+
+/** bottom bar: clocks · market sessions and loop · connection, balance, daily P&L, AI quota, build */
 export function StatusBar() {
   const now = useNow();
   const { data: status } = useQuery(statusQuery);
@@ -135,6 +174,7 @@ export function StatusBar() {
           />
           cTrader
         </Box>
+        <BuildStatus server={status?.app} />
       </Box>
     </Box>
   );

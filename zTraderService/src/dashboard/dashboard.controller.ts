@@ -4,6 +4,7 @@ import { AccountService } from '../account/account.service';
 import { AuditService } from '../audit/audit.service';
 import { CurrentSession, RequireRole } from '../common/auth/auth.decorators';
 import type { SessionPrincipal } from '../common/auth/principal';
+import { buildInfo } from '../common/build-info';
 import { clientIp } from '../common/http/client-info';
 import { errorMessage } from '../common/utils/errors';
 import { CtraderService } from '../ctrader/ctrader.service';
@@ -59,9 +60,10 @@ export class DashboardController {
 
     // ---------------- reads (viewer) ----------------
 
+    /** bot status, plus the build that is answering (the page compares it with the build it was loaded from) */
     @Get('status')
     status() {
-        return this.automate.getStatus();
+        return { ...this.automate.getStatus(), app: buildInfo() };
     }
 
     /** balance of the connected cTrader account (status bar, % risk profiles) */

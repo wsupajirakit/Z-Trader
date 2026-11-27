@@ -8,6 +8,7 @@ import Menu from '@mui/material/Menu';
 import MenuItem from '@mui/material/MenuItem';
 import { useNavigate } from '@tanstack/react-router';
 import { useState } from 'react';
+import { VersionTag } from '../components/VersionTag';
 import { useCurrentUser } from '../features/auth/session';
 import { useLogout } from '../features/auth/useLogout';
 
@@ -94,6 +95,10 @@ export function UserMenu() {
           </ListItemIcon>
           Log out
         </MenuItem>
+        <Divider />
+        <Box component="li" role="presentation" sx={{ px: 2, py: 0.75 }}>
+          <VersionTag brand />
+        </Box>
       </Menu>
     </>
   );

@@ -110,7 +110,8 @@ services:
       TV_USERNAME: ${TV_USERNAME:-}
       TV_PASSWORD: ${TV_PASSWORD:-}
 
-      # recorded with every round and order (Coolify: enable "Include Source Commit in Build")
+      # shown next to the version on every dashboard screen and recorded with every round and order
+      # (Coolify: enable "Include Source Commit in Build")
       APP_COMMIT: ${SOURCE_COMMIT:-}
 
       # --- storage, fixed to the volumes below ---
@@ -151,6 +152,8 @@ services:
       API_KEY: ${SERVICE_PASSWORD_64_APIKEY}
       PORT: 3000
       TRUST_PROXY: 0
+      # shown next to the version on the Actor page and in its start-up log
+      APP_COMMIT: ${SOURCE_COMMIT:-}
     # no domain: the dashboard drives it through /api/actor (Strategy page); no route to MongoDB
     networks:
       - default

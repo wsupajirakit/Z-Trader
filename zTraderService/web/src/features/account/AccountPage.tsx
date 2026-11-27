@@ -11,7 +11,14 @@ import { useDialogs } from '../../components/dialogs/context';
 import { PageBody, PageHeader } from '../../components/PageHeader';
 import { Panel, Stat } from '../../components/Panel';
 import { ErrorState, LoadingState } from '../../components/States';
+import { statusQuery } from '../../data/queries';
 import { useAction } from '../../data/useAction';
+import {
+  type AppBuild,
+  isStale,
+  pageBuild,
+  versionLabel,
+} from '../../lib/appVersion';
 import { dateTime } from '../../lib/format';
 import { ChangePasswordForm } from '../auth/ChangePasswordForm';
 import { ROLE_LABEL } from '../auth/roles';
@@ -23,6 +30,7 @@ import { sessionsQuery } from './sessionsQuery';
 export function AccountPage() {
   const user = useCurrentUser();
   const sessions = useQuery(sessionsQuery);
+  const { data: status } = useQuery(statusQuery);
   const dialogs = useDialogs();
   const logout = useLogout();
   const qc = useQueryClient();
@@ -136,6 +144,7 @@ export function AccountPage() {
             <Stat label="Name" value={user.name} />
             <Stat label="Role" value={ROLE_LABEL[user.role]} />
             <Stat label="Last sign-in" value={dateTime(user.lastLoginAt)} />
+            <AboutBuild server={status?.app} />
           </Panel>
           <Panel
             title="Signed-in devices"
@@ -188,5 +197,31 @@ export function AccountPage() {
         </Box>
       </PageBody>
     </>
+  );
+}
+
+/** which build this page and the server are running */
+function AboutBuild({ server }: { server: AppBuild | undefined }) {
+  const page = pageBuild();
+  const live = server ?? page;
+  const stale = isStale(page, server);
+  return (
+    <Box
+      sx={{ mt: 2, pt: 1.5, borderTop: 1, borderColor: 'divider' }}
+      aria-label="About this build"
+    >
+      <Stat label="Version" value={versionLabel(live)} />
+      <Stat label="Built" value={dateTime(live?.built_at)} />
+      {server?.started_at ? (
+        <Stat label="Server started" value={dateTime(server.started_at)} />
+      ) : null}
+      {stale ? (
+        <Stat
+          label="This page"
+          value={`${versionLabel(page)} · reload to update`}
+          tone="warn"
+        />
+      ) : null}
+    </Box>
   );
 }

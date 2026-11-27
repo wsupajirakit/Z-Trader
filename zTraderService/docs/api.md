@@ -157,7 +157,7 @@ These are the same handlers that used to live under `/ui/api/*`. Only the prefix
 
 | Method | Path | Role | Notes |
 |---|---|---|---|
-| GET | `/api/dashboard/status` | viewer | full bot status |
+| GET | `/api/dashboard/status` | viewer | full bot status, plus `app: { version, commit, built_at, started_at, label }`: the build that is answering |
 | GET | `/api/dashboard/modes` | viewer | |
 | GET | `/api/dashboard/instruments` | viewer | `{ active, list }` |
 | GET | `/api/dashboard/activity?after=<id>` | viewer | `{ latest_id, entries }` |
@@ -248,6 +248,17 @@ surrounding whitespace and must then be at least 32 characters. The key is compa
   other failure is a `500` with a generic message (details stay in the service log).
 - `POST /orders` takes no `unitsPerLot` (the lot size follows the symbol); `accountId: null` is the same
   as leaving it out. `GET /history?page=` is clamped to 1 or more.
+- `POST /orders/close-positions` `{ positionIds: number[] }` (1–20 distinct cTrader position ids) closes
+  exactly those positions at market, whole volume, and touches nothing else. It answers
+  `200 { closed: number[], failed: string[] }`: an id that is not open on the account, or that the
+  broker refuses, is listed in `failed` and the rest still close. Audit action `order.close_positions`.
+- `POST /orders/close-all` (no body) flattens the account: every pending limit/stop order is cancelled
+  and every open position closed at market, the bot's own included. It answers
+  `200 { closed, cancelled, failed }`. Audit action `order.close_all`. Use `close-positions` when only
+  some positions should go.
+- `GET /api/v1/klines` takes `to=<ms>` for history pages. **Always send it when you only want bars**: a
+  request without `to` also subscribes the symbol to the legacy strategy engine (`STRATEGY_MODE`), which
+  places market orders on its own signals.
 - socket.io namespace `/klines`: the handshake must carry the `x-api-key` header (or `auth.apiKey`).
 - `POST /api/v1/auth/verify` `{ username, password, clientIp?, userAgent? }` returns `200 { user }`, `401`
   or `429`. It applies the same lockout and audit rules as browser login (audit actions
@@ -260,6 +271,32 @@ surrounding whitespace and must then be at least 32 characters. The key is compa
 - `GET /api/v1/auth/users/:id` returns `200 { user, passwordChangedAt }`, or `404` when the user is
   unknown or disabled. zTraderActor polls it for its live sessions, so that a disable, a role change
   or a password reset made on the dashboard also ends or downgrades sessions held by the Actor.
+
+## Build version
+
+The running build is identified by the package version and the short git commit, as one label:
+`v1.1.0 · 81ca2c9` (`-dirty` after the commit means the build came from a working tree with uncommitted
+changes; no commit part means it is unknown). It comes from `src/common/build-info.ts`:
+
+- version: `package.json`. Bump it with `npm version <new> --no-git-tag-version` in `zTraderService`.
+- commit: `APP_COMMIT` when set (the compose file passes Coolify's `SOURCE_COMMIT`); otherwise a run
+  from a git checkout asks git; otherwise none.
+
+Where it is shown, in every state:
+
+| State | Where |
+|---|---|
+| Signed out | under the card on the sign-in page |
+| Forced or optional password change | under the card on the password page |
+| Signed in | right end of the status bar (every page), bottom of the user menu, "My account" → Profile (with build time and server start time) |
+| Page not found / page error | under the message card |
+| Any | `<meta name="app-version|app-commit|app-built">` in the page source, and the first line of the service log |
+
+The page reads the version from those meta tags, which the server stamps into `index.html`, so it needs
+no request and no session. Signed in, the status bar shows what `GET /api/dashboard/status` reports
+(`app`). A tab left open across a deploy runs the old page against the new server: the status bar then
+shows the server's version in the warning colour with "reload". zTraderActor's own page shows its
+version (`v2.1.0 · …`) in a footer that is visible on its sign-in view and after it.
 
 ## Probes
 
