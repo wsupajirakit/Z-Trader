@@ -112,7 +112,7 @@ don't configure them here.
 
 ## Run
 
-Requires Node.js 26 LTS (26.12.1 or later).
+Requires Node.js 26 LTS (26.13.1 or later).
 
 ```sh
 npm ci

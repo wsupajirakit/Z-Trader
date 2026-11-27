@@ -59,6 +59,9 @@ export function loadConfig(env = process.env) {
     const apiKey = str('API_KEY');
     if (!apiKey) problems.push('API_KEY is required');
     else if (apiKey.length < 32) problems.push('API_KEY must be at least 32 characters');
+    // older copies of .env.example shipped a 51-character placeholder, which is printed in the public repo
+    else if (/^replace-with/i.test(apiKey))
+        problems.push('API_KEY is still the placeholder from .env.example: set the same random key as the service');
 
     // --- HTTP ---
     const port = int('PORT', { def: 3000, min: 1, max: 65535 });

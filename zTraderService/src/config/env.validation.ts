@@ -33,6 +33,10 @@ export class EnvironmentVariables {
     /** machine-to-machine key (zTraderActor, the /gold-run skill). Never accepted by the dashboard API. */
     @IsString()
     @MinLength(32, { message: 'API_KEY must be at least 32 characters (openssl rand -hex 32)' })
+    // older copies of .env.example shipped a 42-character placeholder, which is printed in the public repo
+    @Matches(/^(?!replace-with)/i, {
+        message: 'API_KEY is still the placeholder from .env.example: set a random key (openssl rand -hex 32)',
+    })
     API_KEY!: string;
 
     @IsIn(['DEMO', 'LIVE'])

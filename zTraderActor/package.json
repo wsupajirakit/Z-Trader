@@ -1,13 +1,13 @@
 {
     "name": "ztraderactor",
-    "version": "2.0.0",
+    "version": "2.1.0",
     "private": true,
     "description": "Operator dashboard and legacy strategy loop in front of zTraderService",
     "license": "UNLICENSED",
     "type": "module",
     "main": "src/server.js",
     "engines": {
-        "node": ">=26.12.1"
+        "node": ">=26.13.1"
     },
     "scripts": {
         "start": "node --env-file-if-exists=.env src/server.js",
@@ -17,9 +17,9 @@
         "test": "node --test --test-timeout=30000 --test-reporter=spec \"test/**/*.test.js\""
     },
     "dependencies": {
-        "cookie": "^2.0.1",
+        "cookie": "^2.0.2",
         "express": "^5.3.0",
-        "express-rate-limit": "^8.7.2",
+        "express-rate-limit": "^8.7.5",
         "helmet": "^8.3.0",
         "rss-parser": "^3.13.0",
         "socket.io": "^4.8.4",
@@ -28,9 +28,9 @@
     },
     "devDependencies": {
         "@eslint/js": "^10.0.1",
-        "eslint": "^10.13.0",
-        "eslint-config-prettier": "^10.1.8",
-        "globals": "^17.13.0",
-        "prettier": "^3.9.10"
+        "eslint": "^10.15.0",
+        "eslint-config-prettier": "^10.1.9",
+        "globals": "^17.14.0",
+        "prettier": "^3.10.1"
     }
 }

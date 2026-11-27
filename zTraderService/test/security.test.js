@@ -83,6 +83,14 @@ const throws = (fn) => { try { fn(); return false; } catch { return true; } };
     t('env ครบ → ผ่าน', !throws(() => validateEnv(good)));
     t('ไม่มี API_KEY → บูตไม่ขึ้น', throws(() => validateEnv({ MONGO_URI: good.MONGO_URI })));
     t('API_KEY สั้นกว่า 32 → บูตไม่ขึ้น', throws(() => validateEnv({ ...good, API_KEY: 'short' })));
+    t(
+        'API_KEY = the placeholder older .env.example files shipped → boot fails',
+        throws(() => validateEnv({ ...good, API_KEY: 'replace-with-output-of-openssl-rand-hex-32' })),
+    );
+    t(
+        'a random key that merely contains the word is fine',
+        !throws(() => validateEnv({ ...good, API_KEY: 'x-replace-with-' + 'k'.repeat(32) })),
+    );
     t('ไม่มี MONGO_URI → บูตไม่ขึ้น', throws(() => validateEnv({ API_KEY: good.API_KEY })));
     t('LIVE เฉย ๆ → บูตไม่ขึ้น (ต้องยืนยัน CTRADER_ALLOW_LIVE)', throws(() => validateEnv({ ...good, CTRADER_ACCOUNT_MODE: 'LIVE' })));
     t('LIVE + CTRADER_ALLOW_LIVE=true → ผ่าน', !throws(() => validateEnv({ ...good, CTRADER_ACCOUNT_MODE: 'live', CTRADER_ALLOW_LIVE: 'true' })));

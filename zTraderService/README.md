@@ -9,6 +9,9 @@ service trades a **DEMO** account by default. LIVE needs two explicit switches (
   headlines. Each mode has its own playbook, minimum R:R, session windows and order TTL. The Asian-range break
   setups enter *with* the break (a STOP past the closing bar), London open only — the measurement behind that
   is in [docs/breakout-entry.md](docs/breakout-entry.md).
+  Every measured rule value sits in `TA_TUNING`; `tools/replay/ta_replay.js` replays the engine over the
+  broker's own history before a value changes. What 13 months of that history say — the sweep setup is off,
+  the 5m break uses a wide stop, and no setup has a proven edge yet — is in [docs/ta-tuning.md](docs/ta-tuning.md).
 - **Optional AI, under rails.** The decision mode is chosen on the dashboard: *TA only*, *TA → AI confirm*
   (Gemini confirms, adjusts or vetoes a TA setup), *TA + AI lead* (Gemini also proposes a setup when TA finds
   none, at half size or less, through stricter checks) or *AI only* (the AI proposes every trade; Gemini, or
@@ -129,21 +132,21 @@ The full HTTP contract is in [docs/api.md](docs/api.md).
 
 | Layer | Technology |
 |---|---|
-| Runtime | Node.js 26 LTS (≥ 26.12.1), TypeScript ~6.0 (strict) |
-| API | NestJS 12.3 (Express), @nestjs/throttler 6.7, @nestjs/event-emitter, class-validator 0.15 |
+| Runtime | Node.js 26 LTS (≥ 26.13.1, the Nov 2026 security release), TypeScript ~6.0 (strict) |
+| API | NestJS 12.6 (Express), @nestjs/throttler 6.8, @nestjs/event-emitter, class-validator 0.15 |
 | Realtime | socket.io 4.8 (`@nestjs/platform-socket.io`) |
-| Broker | cTrader Open API over `ws` 8.22 + protobufjs 8.8 |
-| Database | MongoDB via Mongoose 9.11 |
+| Broker | cTrader Open API over `ws` 8.23 + protobufjs 8.8 |
+| Database | MongoDB 8 via Mongoose 9.13 |
 | Security | helmet 8.3, cookie-parser, Node `crypto` (scrypt, timingSafeEqual) |
 | Market data / TA | yahoo-finance2 4.0, rss-parser 3.13, technicalindicators 3.1 |
-| AI (optional) | @google/genai 2.31 (Gemini), @anthropic-ai/sdk 1.3 (Claude) |
-| Dashboard | React 19.3, Vite 8.3, MUI 9.5 + MUI X Charts 9.16, TanStack Router 1.170 / Query 5.105 / Table 9.3 / Form 1.33 / Virtual 3.14, Lightweight Charts 5.2, react-grid-layout 2.3 — origins in [docs/ui.md](docs/ui.md) |
-| Tests | node:test + supertest 7.3 + mongodb-memory-server 11.3 (API), Vitest 5.0 + Testing Library (web) |
-| Tooling | ESLint 10 + typescript-eslint 8.72, Prettier 3.9 |
+| AI (optional) | @google/genai 2.32 (Gemini), @anthropic-ai/sdk 1.14 (Claude) |
+| Dashboard | React 19.3, Vite 8.4, MUI 9.6 + MUI X Charts 9.18, TanStack Router 1.170 / Query 5.108 / Table 9.3 / Form 1.33 / Virtual 3.14, Lightweight Charts 5.3, react-grid-layout 2.3 — origins in [docs/ui.md](docs/ui.md) |
+| Tests | node:test + supertest 7.3 + mongodb-memory-server 11.4 (API), Vitest 5.1 + Testing Library (web) |
+| Tooling | ESLint 10 + typescript-eslint 8.74, Prettier 3.10 |
 
 ## Local development
 
-Prerequisites: Node.js 26 LTS (26.12.1 or later), and a MongoDB instance. You can use a local `mongod` or a throwaway
+Prerequisites: Node.js 26 LTS (26.13.1 or later), and a MongoDB instance. You can use a local `mongod` or a throwaway
 container (`docker run -d --name ztrader-mongo -p 27017:27017 mongo:8`). To run the whole stack in containers
 instead (`docker compose --env-file .env.compose up -d --build`), see [docs/deploy.md](docs/deploy.md).
 
@@ -247,10 +250,10 @@ Every key is listed and commented in [.env.example](.env.example). The ones that
 | `GOLD_INSTRUMENTS`, `GOLD_MODES`, `TRADE_INSTRUMENT` | | what to trade |
 | `GOLD_RISK_USD_PER_TRADE`, `GOLD_DAILY_MAX_LOSS_USD`, `GOLD_MAX_OPEN_POSITIONS*`, `GOLD_MAX_LOT*` | | risk limits (also editable from the dashboard) |
 | `GOLD_ENGINE`, `GOLD_AI_MODE`, `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `GOLD_AI_MAX_CALLS_PER_DAY` | `ta`, `off` | AI engine, role and budget |
-| `GOLD_ARCHIVE_DIR`, `GOLD_SETTINGS_FILE` | `./archive`, `./data/runtime-settings.json` | on-disk state; mount these in containers |
+| `GOLD_ARCHIVE_DIR`, `GOLD_SETTINGS_FILE` | `./archive`, `./data/runtime-settings.json` | on-disk state; mount these in containers. `day-state.json` is written next to the settings file: today's first-break signals, breakouts placed and scalp count, so a restart does not enter the same break twice |
 | `ACTOR_URL` | unset | zTraderActor base URL for the Strategy page (unset = the page shows "not connected") |
 | `TV_AUTH_TOKEN` or `TV_USERNAME` / `TV_PASSWORD` | unset | optional TradingView sign-in for chart data (anonymous access is rate-limited harder) |
-| `APP_COMMIT` | unset | git commit of the build, recorded with every round and order |
+| `APP_COMMIT` | unset | git commit of the build: shown with the version on every screen ([docs/api.md](docs/api.md#build-version)) and recorded with every round and order. Unset, a run from a git checkout reads it from git |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | unset | notifications |
 
 ## Deployment and API
@@ -260,6 +263,7 @@ Every key is listed and commented in [.env.example](.env.example). The ones that
 - Dashboard UI: borrowed design vs. our own code: [docs/ui.md](docs/ui.md)
 - Round and trade records for backtests (configuration snapshot, `config_hash`): [docs/round-records.md](docs/round-records.md)
 - Why the range-break setups enter with the break, with the 60-day replay: [docs/breakout-entry.md](docs/breakout-entry.md)
+- The TA rule values and the 13-month broker replay behind them (and how to test a change): [docs/ta-tuning.md](docs/ta-tuning.md)
 
 ## Known limitations
 

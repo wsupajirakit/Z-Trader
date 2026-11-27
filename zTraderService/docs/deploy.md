@@ -135,7 +135,7 @@ Store the dumps somewhere other than the Docker host.
 
 ```bash
 git pull
-dc build service                 # add --pull to refresh node:26-alpine for security fixes
+dc build --pull service          # --pull refreshes the base images (Alpine and MongoDB fixes)
 dc up -d                         # recreates only what changed; volumes are kept
 dc ps && curl -fsS http://127.0.0.1:6500/health/ready
 ```
@@ -145,6 +145,10 @@ dc ps && curl -fsS http://127.0.0.1:6500/health/ready
   around instead, build with a tag, for example `IMAGE_TAG=$(git rev-parse --short HEAD)`.
 - Image metadata: `IMAGE_VERSION` and `GIT_REVISION` become OCI labels, visible with
   `docker image inspect ztrader-service:local`.
+- Node is pinned to a patch release (`node:26.13.1-alpine` in both Dockerfiles, `engines` in the three
+  `package.json` files). On every Node 26 security release, bump those and redeploy; the running
+  version is on the first line of the service log. `npm audit` must report 0 vulnerabilities in
+  `zTraderService`, `zTraderService/web` and `zTraderActor` before a deploy.
 - `mongo:8` follows 8.x minor releases. Before moving to a new major version (9), back up, read the
   MongoDB upgrade notes, and check `featureCompatibilityVersion`.
 
@@ -264,7 +268,7 @@ To go back to DEMO, set `CTRADER_ACCOUNT_MODE=DEMO` (or remove both variables) a
 
 ## Security properties of the image and stack
 
-- Multi-stage build on `node:26-alpine`. The runtime image contains only `dist/`, `web/dist/`, `proto/`,
+- Multi-stage build on `node:26.13.1-alpine` (pinned, see Upgrades). The runtime image contains only `dist/`, `web/dist/`, `proto/`,
   `package.json` and production `node_modules`. It has no sources, dev dependencies, npm/yarn or npm cache.
 - The app runs as `node` (uid 1000). Its code is owned by root, so the process can't modify it. Only
   `/app/archive`, `/app/data` and a `/tmp` tmpfs are writable (`read_only: true`).

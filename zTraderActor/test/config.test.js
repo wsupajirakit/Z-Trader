@@ -22,6 +22,13 @@ describe('loadConfig', () => {
         assert.ok(Object.isFrozen(c));
     });
 
+    test('the placeholder key older .env.example files shipped is refused', () => {
+        assert.throws(
+            () => loadConfig({ ...base, API_KEY: 'replace-with-a-random-key-of-at-least-32-characters' }),
+            (err) => err instanceof ConfigError && err.problems.join('\n').includes('still the placeholder'),
+        );
+    });
+
     test('parses all supported variables', () => {
         const c = loadConfig({
             ...base,

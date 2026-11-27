@@ -1,13 +1,16 @@
 # syntax=docker/dockerfile:1
 
+# Pinned to the patch release (same as zTraderService/Dockerfile); bump on every Node 26 security release.
+ARG NODE_IMAGE=node:26.13.1-alpine
+
 # ---- dependencies (production only, no install scripts) ----
-FROM node:26-alpine AS deps
+FROM ${NODE_IMAGE} AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 
 # ---- runtime ----
-FROM node:26-alpine
+FROM ${NODE_IMAGE}
 ENV NODE_ENV=production
 WORKDIR /app
 
