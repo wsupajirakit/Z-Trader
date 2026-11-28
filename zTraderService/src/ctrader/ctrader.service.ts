@@ -203,11 +203,16 @@ export class CtraderService implements OnModuleInit, OnModuleDestroy {
                     clearTimeout(pending.timeout);
                     this.pendingRequests.delete(clientMsgId);
 
-                    // If it's an error response, reject
-                    if (payloadType === 2142) {
-                        const type = this.root.lookupType('ProtoOAErrorRes');
-                        const error = type.decode(message.payload) as any;
-                        pending.reject(error);
+                    // 2142 = error response · 2132 = the broker refused a trading request (amend, cancel,
+                    // close). Both reject: a refused amend must never read as "stop moved".
+                    if (payloadType === 2142 || payloadType === 2132) {
+                        const name = payloadType === 2142 ? 'ProtoOAErrorRes' : 'ProtoOAOrderErrorEvent';
+                        try {
+                            pending.reject(this.root.lookupType(name).decode(message.payload));
+                        } catch (e) {
+                            const partial = (e as { instance?: unknown } | null)?.instance;
+                            pending.reject(partial ?? new Error(`${name}: ${errorMessage(e)}`));
+                        }
                         return;
                     }
 
@@ -387,12 +392,28 @@ export class CtraderService implements OnModuleInit, OnModuleDestroy {
 
     public async amendPositionSLTP(positionId: number, stopLoss?: number, takeProfit?: number) {
         if (!this.isAccountAuthorized) throw new Error('Account not authorized');
-        return this.request<any>('ProtoOAAmendPositionSLTPReq', {
+        const res = await this.request<any>('ProtoOAAmendPositionSLTPReq', {
             ctidTraderAccountId: this._activeAccountId,
             positionId: positionId,
             stopLoss: stopLoss,
             takeProfit: takeProfit,
         });
+        return this.executed(`amend of position ${positionId}`, res);
+    }
+
+    /**
+     * The execution event answering a trading request can itself be a refusal (ORDER_REJECTED,
+     * ORDER_CANCEL_REJECTED, or an errorCode): that is a failure, never "done".
+     */
+    private executed<T>(what: string, res: T): T {
+        const r = res as { executionType?: unknown; errorCode?: unknown } | null | undefined;
+        const type = r?.executionType;
+        const rejected = type === 7 || type === 8 || type === 'ORDER_REJECTED' || type === 'ORDER_CANCEL_REJECTED';
+        if (r?.errorCode || rejected) {
+            const why = typeof r?.errorCode === 'string' && r.errorCode ? r.errorCode : 'rejected';
+            throw new Error(`${what} refused by the broker: ${why}`);
+        }
+        return res;
     }
 
     public async getSymbolById(symbolId: number) {
@@ -427,20 +448,22 @@ export class CtraderService implements OnModuleInit, OnModuleDestroy {
 
     public async cancelOrder(orderId: number) {
         if (!this.isAccountAuthorized) throw new Error('Account not authorized');
-        return this.request<any>('ProtoOACancelOrderReq', {
+        const res = await this.request<any>('ProtoOACancelOrderReq', {
             ctidTraderAccountId: this._activeAccountId,
             orderId: orderId,
         });
+        return this.executed(`cancel of order ${orderId}`, res);
     }
 
     /** close the whole position at market (volume in 0.01 units, as cTrader reports it) */
     public async closePosition(positionId: number, volume: number) {
         if (!this.isAccountAuthorized) throw new Error('Account not authorized');
-        return this.request<any>('ProtoOAClosePositionReq', {
+        const res = await this.request<any>('ProtoOAClosePositionReq', {
             ctidTraderAccountId: this._activeAccountId,
             positionId,
             volume,
         });
+        return this.executed(`close of position ${positionId}`, res);
     }
 
     /**
@@ -595,8 +618,8 @@ export class CtraderService implements OnModuleInit, OnModuleDestroy {
             ProtoOAApplicationAuthRes: 2101,
             ProtoOAAccountAuthReq: 2102,
             ProtoOAAccountAuthRes: 2103,
-            ProtoOATraderReq: 2104,
-            ProtoOATraderRes: 2105,
+            ProtoOATraderReq: 2121,
+            ProtoOATraderRes: 2122,
             ProtoOASymbolsListReq: 2114,
             ProtoOASymbolsListRes: 2115,
             ProtoOASymbolByIdReq: 2116,
@@ -616,14 +639,14 @@ export class CtraderService implements OnModuleInit, OnModuleDestroy {
             ProtoOAErrorRes: 2142,
             ProtoOAReconcileReq: 2124,
             ProtoOAReconcileRes: 2125,
-            ProtoOAAmendPositionSLTPReq: 2107,
-            ProtoOAAmendPositionSLTPRes: 2108,
+            // amend and cancel have no response message of their own: the broker answers with
+            // ProtoOAExecutionEvent (2126), or ProtoOAOrderErrorEvent (2132) when it refuses
+            ProtoOAAmendPositionSLTPReq: 2110,
             ProtoOAExecutionEvent: 2126,
             ProtoOAOrderErrorEvent: 2132,
             ProtoOADealListByPositionIdReq: 2179,
             ProtoOADealListByPositionIdRes: 2180,
-            ProtoOACancelOrderReq: 2109,
-            ProtoOACancelOrderRes: 2110,
+            ProtoOACancelOrderReq: 2108,
             ProtoOAClosePositionReq: 2111,
             ProtoOADealListReq: 2133,
             ProtoOADealListRes: 2134,

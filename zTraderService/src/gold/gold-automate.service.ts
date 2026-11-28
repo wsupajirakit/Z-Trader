@@ -1509,7 +1509,12 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             const risk = dir * (entry - sl);
             if (risk <= 0) continue;
             const progress = (dir * (px - entry)) / risk;
-            const stt = this.posMgr.get(pid) ?? { be: false, lastSl: sl };
+            // this memory is lost on a restart: start again from the stop the broker holds now, so a
+            // stop that was already locked or trailed is never moved back towards the entry
+            const held = num(pos.stopLoss);
+            const stt =
+                this.posMgr.get(pid) ??
+                (held && dir * (held - entry) > 0 ? { be: true, lastSl: held } : { be: false, lastSl: sl });
             const tag = prof.key;
 
             try {
