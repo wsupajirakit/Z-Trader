@@ -29,6 +29,7 @@
     "test:web": "npm --prefix web test",
     "test:all": "npm test && npm run test:regression",
     "test:tv": "node --test test/tv-protocol.test.js",
+    "test:research": "node --test tools/research/test/",
     "test:ratelimit": "node --test test/history-limiter.test.js test/deal-cache.test.js",
     "test:records": "node --test test/round-context.test.js"
   },

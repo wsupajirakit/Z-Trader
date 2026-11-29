@@ -1,5 +1,8 @@
 # TA rule values: what the broker's own history says (November 2026)
 
+> Extended on 29 November 2026 to nine years (2018-2026), 31 instruments and 109 pre-registered
+> rules from the literature: see [strategy-research.md](strategy-research.md). None of them passed.
+
 The question was whether the entry rules are too strict to trade. This page records the answer, the
 measurement behind every rule value that changed on 27 November 2026, and how to re-run it.
 

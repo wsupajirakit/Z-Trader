@@ -33,6 +33,7 @@
  */
 const fs = require('fs');
 const path = require('path');
+const zlib = require('zlib');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const ta_mod = require(path.join(ROOT, 'dist/gold/analysis/gold-ta.service'));
@@ -117,7 +118,10 @@ ta.logger = { log() {}, warn() {}, error() {}, debug() {} };
 
 // ---------- data ----------
 function load(symbol, tf) {
-    const rows = JSON.parse(fs.readFileSync(path.join(HIST, `${symbol}_${TF_FILE[tf]}.json`), 'utf8'));
+    // <SYMBOL>_<TF>.json (fetch_history.py) or <SYMBOL>_<TF>.json.gz (tools/research/fetch_deep.py)
+    const file = path.join(HIST, `${symbol}_${TF_FILE[tf]}.json`);
+    const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : zlib.gunzipSync(fs.readFileSync(`${file}.gz`)).toString('utf8');
+    const rows = JSON.parse(text);
     return rows.map((r) => ({ ts: r[0], open: r[1], high: r[2], low: r[3], close: r[4], volume: r[5] || 0 }));
 }
 /** last index with bars[i].ts <= t, or -1 */
