@@ -8,6 +8,9 @@ import { errorMessage, errorStack } from '../common/utils/errors';
 import { HISTORY_MIN_INTERVAL_MS, HISTORY_REQUESTS, RequestLimiter, retryOnRateLimit } from './history-limiter';
 import { demoContext } from '../common/demo/demo-context';
 
+/** broker answers above this size go to the debug log as a byte count, not as JSON */
+const RAW_LOG_MAX_BYTES = 4096;
+
 /** the only cTrader requests a demo-role request may send: market data and account reads */
 const DEMO_READ_ONLY_REQUESTS: ReadonlySet<string> = new Set([
     'ProtoOATraderReq',
@@ -180,8 +183,15 @@ export class CtraderService implements OnModuleInit, OnModuleDestroy {
             const payloadType = message.payloadType;
             const clientMsgId = message.clientMsgId;
 
-            // Log raw incoming data (except heartbeats and frequent spot events)
-            if (payloadType !== 51 && payloadType !== 2131 && payloadType !== 2125) {
+            // Log raw incoming data (except heartbeats and frequent spot events). A big answer (a page
+            // of history is over 1 MB as JSON, the symbol list 65 kB) is logged by size only: a history
+            // download used to write gigabytes into the log.
+            const payloadBytes = (message.payload as { length?: number } | undefined)?.length ?? 0;
+            if (payloadBytes > RAW_LOG_MAX_BYTES) {
+                this.logger.debug(
+                    `[RAW_RECV] ${this.getNameByPayloadType(payloadType) ?? 'Unknown Type'} (${payloadType}): ${payloadBytes} bytes, not logged`,
+                );
+            } else if (payloadType !== 51 && payloadType !== 2131 && payloadType !== 2125) {
                 try {
                     const typeName = this.getNameByPayloadType(payloadType);
                     if (typeName) {

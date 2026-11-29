@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { ConflictException } from '@nestjs/common';
 import { getConnectionToken } from '@nestjs/mongoose';
 import request from 'supertest';
@@ -272,6 +273,23 @@ describe('archive', () => {
                 JSON.stringify({ outcome: `out ${s}`, series_tail: { x: [] } }),
             );
         }
+        // an old round compressed in place keeps its public .json name
+        writeFileSync(
+            join(dir, '20260731_090000_swing.json.gz'),
+            gzipSync(JSON.stringify({ outcome: 'out compressed', series_tail: { x: [] } })),
+        );
+    });
+
+    it('lists and reads a gzip-compressed round under its .json name', async () => {
+        const op = await operator();
+        const list = await op.agent.get('/api/dashboard/archive?mode=swing&limit=10').expect(200);
+        const row = list.body.find((r: { file: string }) => r.file === 'swing/20260731_090000_swing.json');
+        assert.ok(row, JSON.stringify(list.body));
+        assert.equal(row.outcome, 'out compressed');
+        assert.ok(!list.body.some((r: { file: string }) => r.file.endsWith('.gz')));
+        const ok = await op.agent.get('/api/dashboard/archive/swing/20260731_090000_swing.json').expect(200);
+        assert.equal(ok.body.outcome, 'out compressed');
+        assert.ok(!('series_tail' in ok.body));
     });
 
     it('lists newest first and honours the limit', async () => {

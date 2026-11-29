@@ -2,11 +2,18 @@ import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as fs from 'fs';
 import * as path from 'path';
+import * as zlib from 'zlib';
 import { GoldMode } from '../data/gold-data.service';
 import { errorMessage } from '../../common/utils/errors';
 import { DomainError } from '../domain/domain-error';
 
 const fsp = fs.promises;
+
+/**
+ * Old rounds may be gzip-compressed in place (<name>.json.gz) to save disk. They keep their public
+ * name <name>.json — the one orders link to — and are read transparently.
+ */
+const GZ = '.gz';
 
 /**
  * Keeps a JSON history of every gold round under ./archive/<mode>/ —
@@ -66,13 +73,15 @@ export class GoldArchiveService {
         for (const m of modes) {
             for (const f of await this.readdirOrEmpty(path.join(base, m))) {
                 if (f.endsWith('.json')) names.push(`${m}/${f}`);
+                else if (f.endsWith(`.json${GZ}`)) names.push(`${m}/${f.slice(0, -GZ.length)}`);
             }
         }
-        names.sort((a, b) => b.localeCompare(a));
+        const unique = [...new Set(names)].sort((a, b) => b.localeCompare(a));
         const rows = await Promise.all(
-            names.slice(0, Math.max(0, limit)).map(async (rel) => {
-                const full = path.join(base, rel);
+            unique.slice(0, Math.max(0, limit)).map(async (rel) => {
                 try {
+                    const full = await this.existing(path.join(base, rel));
+                    if (!full) return null;
                     const st = await fsp.stat(full);
                     if (!st.isFile()) return null;
                     return {
@@ -99,8 +108,43 @@ export class GoldArchiveService {
         }
     }
 
+    /** the plain file, else its .gz twin, else null */
+    private async existing(full: string): Promise<string | null> {
+        for (const f of [full, full + GZ]) {
+            try {
+                await fsp.access(f);
+                return f;
+            } catch {
+                /* try the next */
+            }
+        }
+        return null;
+    }
+
+    /** text of an archive file, plain or gzip (ENOENT when neither exists) */
+    private async readText(abs: string): Promise<string> {
+        try {
+            return await fsp.readFile(abs, 'utf8');
+        } catch (e) {
+            if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+            return zlib.gunzipSync(await fsp.readFile(abs + GZ)).toString('utf8');
+        }
+    }
+
     /** อ่านแค่หัวไฟล์เพื่อดึง outcome (ไฟล์เต็มใหญ่หลายร้อย KB) */
     private async peekOutcome(full: string): Promise<string> {
+        if (full.endsWith(GZ)) {
+            try {
+                const head = zlib
+                    .gunzipSync(await fsp.readFile(full))
+                    .subarray(0, 2048)
+                    .toString('utf8');
+                const m = head.match(/"outcome":\s*"((?:[^"\\]|\\.)*)"/);
+                return m ? m[1].replace(/\\"/g, '"') : '?';
+            } catch {
+                return '?';
+            }
+        }
         let fh: fs.promises.FileHandle | undefined;
         try {
             fh = await fsp.open(full, 'r');
@@ -128,7 +172,7 @@ export class GoldArchiveService {
         if (!abs.startsWith(this.baseDir() + path.sep)) throw new DomainError('invalid archive path');
         let text: string;
         try {
-            text = await fsp.readFile(abs, 'utf8');
+            text = await this.readText(abs);
         } catch (e) {
             const code = (e as NodeJS.ErrnoException).code;
             if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EISDIR') {
