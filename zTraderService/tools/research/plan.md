@@ -1,4 +1,4 @@
-# Pre-registered test plan (written 29 Nov 2026, 15:20, before any of these rules was run)
+# Pre-registered test plan (written 29 Nov 2026, 15:00 +07, before any of these rules was run)
 
 Everything below is fixed before the first run. Results may not change a rule, a parameter value, an
 exit or the pass rule; a rule that fails stays failed. Sources: notes/*.md (evidence ids in brackets).
@@ -129,7 +129,7 @@ day d buy (sell); risk = 2 x ATR(14). L in {20, 55, 100}. Exits 'trail' (stop 1R
 Variant count: clockx 26, mefade 2, revasia 9, wkgap 8, orb5 6, imom 4, idxrev 8, tom 1, asiamr 12,
 rnd 4, dtrend 6 = 86 variants.
 
-## Addendum A — registered 29 Nov 2026 16:05, after the train/validation results of the plan above
+## Addendum A — registered 29 Nov 2026 15:07 +07, after the train/validation results of the plan above
 Cost-model mismatch found in my own rule text: exits at 16:55 New York fall inside the rollover
 window of the cost model (16:55-18:05, both ends included), so they pay 5 x spread. Affected:
 clockx post-london and the four wkgap holds. Re-registered with the exit at 16:50 New York, nothing
@@ -137,7 +137,7 @@ else changed (strategy module posthoc.js). Same pass rule; the Benjamini-Hochber
 variants plus these 10. This is a correction found while reading results, so it is labelled
 post hoc in every report, and it can be recommended only after the one test-period run.
 
-## Addendum B — registered 29 Nov 2026 16:40, before any of these rules was run
+## Addendum B — registered 29 Nov 2026 15:18 +07, before any of these rules was run
 Evidence-based rules from the notes that the plan above left out. Same pass rule; the
 Benjamini-Hochberg family is now 109 variants (86 + 10 of addendum A + 13 here).
 - fomc [regime F09, Mueller-Tahbaz-Salehi-Vedolin J. Finance 2017]: scheduled FOMC statement days
@@ -155,3 +155,28 @@ Benjamini-Hochberg family is now 109 variants (86 + 10 of addendum A + 13 here).
 - tokyo10 [fx F-a4, Ito & Yamada]: USDJPY long 09:50 -> 09:55 Tokyo, short 09:55 -> 10:00 Tokyo,
   each on all business days and on gotobi days only (4 params). Exit time only; risk 0.1 ATR.
 - revup [fx F-f2 table 4]: revasia k = 2 after UP abnormal days only. Exits time, sl1, tp05.
+
+## Addendum C — registered 29 Nov 2026 16:43 +07, before the test period was opened for anything
+No variant passed the plan, so by step 3 the test period is not run. The owner asked for one
+labelled exception: the variant closest to passing gets the one test-period run. It is chosen on
+train + validation only and fixed here: addb | fomc | time (short USD from 16:00 NY the business day
+before each scheduled FOMC statement to 16:00 NY on the statement day, stop 4R as a catastrophe
+stop, risk 0.25 ATR), primary AUDUSD + NZDUSD, hold-out the other 5 USD pairs. Why this one: train
++0.18R (n 78, p 0.068, both primaries positive), validation +0.37R (n 32), x2 spread +0.36R,
+hold-out positive in both periods, and an outside source for the effect (JF 2017). It still FAILED
+the plan (train p >= 0.05), and nothing below changes that verdict.
+- Run: run.js --strategies addb --symbols the 7 USD pairs --unlock-test, account costs, and again
+  with --spread-mult 2. Only the addb|fomc|time rows are read; the other addb rows of the same run
+  are not opened and count for nothing.
+- Test window: 2025-01-01 .. end of data (2026-11-27); 15 statement days, about 30 primary trades,
+  so the result is weak evidence either way.
+- It becomes a candidate for a DEMO forward test (a separate switchable mode, small size, never
+  live money without the owner) only if ALL hold: (1) test mean R > 0 on the primaries at account
+  costs; (2) test mean R > 0 with the spread doubled; (3) day-block bootstrap one-sided p < 0.05 on
+  the primaries' daily series over 2018-01 .. 2026-11 (all three periods together). Otherwise it
+  stays failed and is not added. Reported either way: n, win rate with Wilson interval, mean R, t,
+  hold-out pairs, and per-year mean R.
+- Time correction (same day): the clock times first written in the headers above (15:20, 16:05,
+  16:40) were not read from the system clock. The times shown now come from the session log, and
+  every plan and addendum was written before the runs it covers: plan 15:00, first plan run 15:05;
+  addendum A 15:07, its run 15:08; addendum B 15:18:13, its run 15:18:27 (all +07).

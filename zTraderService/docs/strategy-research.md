@@ -13,7 +13,8 @@ read. It records the method, the results and how to re-run every number.
 - **No rule passed.** 109 rules taken from the literature were registered before they were run and
   tested on 31 instruments. None passed both the training years (2018-2022) and the validation
   years (2023-2024), at the costs this account pays or at the lowest average spreads the broker
-  publishes. The test years (2025-2026) were therefore never used.
+  publishes. The test years (2025-2026) were opened once, for the closest rule only (FOMC days,
+  addendum C of the plan), and it lost there: -0.42R per trade.
 - **Rules with a win rate above 60% exist, but none of them has a measured edge.** Twelve variants won
   60-81% of their trades. Four of them were positive in both periods, at +0.002 to +0.05R per trade,
   which is indistinguishable from zero after 109 tests and negative on the instruments held out.
@@ -32,6 +33,16 @@ read. It records the method, the results and how to re-run every number.
 - **Costs decide.** 35 of the 96 variants of the first plan were positive before the spread. The
   5-minute opening-range breakout on US index CFDs made +0.085R per trade without the spread and
   -0.032R with it (7,110 trades).
+
+## What changed on the bot
+
+- **29 Nov 2026: the scalp mode was switched off** on the DEMO loop, which now runs swing, intraday
+  and position on XAUUSD, EURUSD, GBPUSD and USDJPY. Scalp is the only current setup measured as
+  losing: -0.044R per trade over 2,974 trades (t = -2.2), about -14R a year. The cost is fewer fills:
+  it gave 6.5 of the 16.4 trades a week in the replay.
+- The selection is a runtime setting. After a restart the loop is off; switch it back on with the
+  same three modes (`POST /gold/automate`, or the Bot page).
+- No new rule was added: none passed, and the FOMC rule failed its test-period run.
 
 ## Data and method
 
@@ -114,6 +125,28 @@ None passed validation. The closest:
 - **Short USDJPY 09:55 to 10:00 Tokyo on gotobi days.** Validation p = 0.014, which does not survive
   the correction for 109 tests.
 
+### The one test-period run: FOMC days (addendum C)
+
+The plan runs the test years only for rules that pass, and none did. At the owner's request, the
+closest rule got the single test-period run. The rule, the run and the conditions were written into
+the plan (addendum C) before the run. To become a DEMO forward-test candidate it needed all three:
+the test mean R above 0 at account costs, above 0 with the spread doubled, and a one-sided p below
+0.05 over 2018-2026.
+
+| Period | Trades (AUDUSD + NZDUSD) | Win rate [Wilson 95%] | Mean R | t | Doubled spread | Five held-out USD pairs |
+|---|---|---|---|---|---|---|
+| Training, 2018-2022 | 78 | 62% [50-72%] | +0.182R | 2.0 | +0.176R | +0.118R (195) |
+| Validation, 2023-2024 | 32 | 72% [55-84%] | +0.368R | 2.6 | +0.361R | +0.342R (80) |
+| Test, 2025-01 to 2026-11 | 30 | 27% [14-44%] | -0.423R | -3.7 | -0.429R | -0.348R (75) |
+
+- **It failed all three conditions.** The one-sided p was 0.995 on the test years and 0.156 over
+  2018-2026, so it stays out of the bot.
+- **By year** (R summed over the two pairs): -0.9 in 2018, then +2.5, +5.1, +1.4, +6.1, +7.2 and
+  +4.5 in 2019-2024, but -4.4 in 2025 and -8.3 in 2026, when only 1 of 7 meetings was up.
+- **What this shows and does not show.** The effect held for seven years after the paper came out
+  (2017) and then reversed. With 15 meetings the test cannot tell a lasting change from a bad run.
+  What it does show: a good training and validation record was not enough evidence to trade the rule.
+
 ### Win rate against expectancy (training / validation years)
 
 | Variant | Win rate | Mean R | Trades (training) |
@@ -153,7 +186,7 @@ instruments held out (-0.03 to -0.06R).
   from equities, not FX.
 
 Many more sources, with URLs and quotes, are in `.local/research/notes/` (kept out of git). Most of
-them were collected by research agents and not re-checked one by one; only the six above were
+them were collected by research agents and not re-checked one by one; only the seven above were
 re-opened for this page.
 
 ## Limits
@@ -179,6 +212,11 @@ node tools/research/run.js --strategies $ST --symbols all --to 2024-12-31 --spre
 node tools/research/evaluate.js --run ~/project/Z-Trader/.local/research/runs/final-tv-std \
     --x2 ~/project/Z-Trader/.local/research/runs/final-tv-std-x2
 # the same with --costs broker-avg; tests: node --test tools/research/test/
+
+# the one test-period run (addendum C): FOMC days only; read only the addb|fomc|time rows
+USD=EURUSD,GBPUSD,USDJPY,AUDUSD,NZDUSD,USDCAD,USDCHF
+node tools/research/run.js --strategies addb --symbols $USD --unlock-test --out test-fomc
+node tools/research/run.js --strategies addb --symbols $USD --unlock-test --spread-mult 2 --out test-fomc-x2
 ```
 
 A new rule belongs in the bot only after it has been registered first, has passed the training and
