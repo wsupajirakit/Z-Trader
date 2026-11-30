@@ -303,7 +303,8 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
  */
 export function closeReason(order: CtOrder | null, closePrice: number): CloseReason | undefined {
     if (!order?.closingOrder) return undefined;
-    if (order.orderType === 'STOP_LOSS_TAKE_PROFIT' || order.orderType === 6) {
+    // ProtoOAOrderType STOP_LOSS_TAKE_PROFIT = 4 (decoded events carry the number, JSON the name)
+    if (order.orderType === 'STOP_LOSS_TAKE_PROFIT' || order.orderType === 4) {
         const tp = order.limitPrice != null ? num(order.limitPrice) : null;
         const sl = order.stopPrice != null ? num(order.stopPrice) : null;
         if (tp == null) return 'SL';

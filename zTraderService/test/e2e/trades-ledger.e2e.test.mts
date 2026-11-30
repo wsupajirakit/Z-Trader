@@ -187,6 +187,12 @@ describe('trade ledger', () => {
         assert.equal(closeReason(tpsl, 99.9), 'TP');
         assert.equal(closeReason(tpsl, 90.2), 'SL');
         assert.equal(closeReason({ closingOrder: true, orderType: 'MARKET' }, 95), 'MANUAL');
+        // decoded broker events carry enum numbers: STOP_LOSS_TAKE_PROFIT = 4, MARKET = 1, STOP_LIMIT = 6
+        const numeric = { closingOrder: true, orderType: 4, limitPrice: 1.30261, stopPrice: 1.30885 };
+        assert.equal(closeReason(numeric, 1.30886), 'SL');
+        assert.equal(closeReason(numeric, 1.3026), 'TP');
+        assert.equal(closeReason({ closingOrder: true, orderType: 1 }, 1.3), 'MANUAL');
+        assert.equal(closeReason({ closingOrder: true, orderType: 6, stopPrice: 1.3 }, 1.3), 'MANUAL');
         assert.equal(closeReason(null, 95), undefined);
     });
 });

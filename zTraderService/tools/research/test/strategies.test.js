@@ -33,6 +33,7 @@ const CASES = [
     ['asiamr', 'EURUSD'], ['rnd', 'EURUSD'], ['rnd', 'XAUUSD'], ['dtrend', 'XAUUSD'],
     ['posthoc', 'EURUSD'], ['posthocgap', 'EURUSD'],
     ['addb', 'AUDUSD'], ['addb', 'USDJPY'], ['addb', 'EURUSD'], ['tokyo10', 'USDJPY'], ['revup', 'USDJPY'],
+    ['tsmom', 'EURUSD'], ['tsmom', 'XAUUSD'], ['tsmom', 'US500'], ['xsmom', 'USDJPY'], ['xsmom', 'EURUSD'],
 ];
 
 for (const [id, symbol] of CASES) {

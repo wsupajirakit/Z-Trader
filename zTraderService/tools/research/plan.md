@@ -180,3 +180,29 @@ the plan (train p >= 0.05), and nothing below changes that verdict.
   16:40) were not read from the system clock. The times shown now come from the session log, and
   every plan and addendum was written before the runs it covers: plan 15:00, first plan run 15:05;
   addendum A 15:07, its run 15:08; addendum B 15:18:13, its run 15:18:27 (all +07).
+
+## Addendum D — registered 30 Nov 2026 21:49 +07, before any of these rules was written or run
+Reason: the owner asked for the formulas to be fixed with research after a DEMO losing streak.
+The two monthly families with the strongest published record that this plan has not tested.
+Monthly holds make the spread small in R; nightly financing is charged by the cost model.
+- tsmom [Moskowitz, Ooi & Pedersen, JFE 2012; Hurst, Ooi & Pedersen 2017]: on the last business
+  day of each month at 16:30 New York, for each instrument, r = price now / price at 16:30 New York
+  on the last business day L months earlier - 1 (prices = close of the last 5-minute bar closed by
+  that time). Long if r > 0, short if r < 0. Exit at 16:30 New York on the last business day of the
+  next month. 1R = daily ATR(14) x sqrt(21); one exit: time, with a 3R catastrophe stop.
+  L in {1, 3, 12} months. Primary: all 31 instruments (the papers use every asset class).
+- xsmom [Menkhoff, Sarno, Schmeling & Schrimpf, JFE 2012, "Currency momentum strategies"]: the
+  7 USD majors read as foreign currency against USD. Same dates, times, L, exit and risk as tsmom.
+  Rank the 7 by r; buy the top 2 currencies and sell the bottom 2 against USD; the middle 3 are
+  not traded. Primary: the 7 USD pairs.
+- 6 variants. Same pass rule; the Benjamini-Hochberg family is now 115 (109 + 6).
+- Test period: the runner has never run these rules on 2025-2026, but I know the general market
+  path of 2025 (e.g. the gold rally), so the test is not blind in that sense. The parameters come
+  from the papers and are not tuned. The test is run once, only for variants that pass.
+- Not backtestable, decided on reasoning and stated as such: trades that the AI originates
+  ("lead") have no replay evidence, and an LLM cannot be replayed on history it may have seen.
+- Implementation correction (30 Nov 21:53 +07, after the first run): the runner holds one position
+  per instrument, and the exit at 16:30 fell on the bar of the next entry, so every other month was
+  skipped (EURUSD 29 trades in 59 months). The exit is now 16:20 New York, 10 minutes before the
+  next decision, so every month trades and pays a full round trip. Same rule otherwise; the first
+  run is reported too.

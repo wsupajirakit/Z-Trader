@@ -10,14 +10,14 @@ read. It records the method, the results and how to re-run every number.
 
 ## Verdict
 
-- **No rule passed.** 109 rules taken from the literature were registered before they were run and
-  tested on 31 instruments. None passed both the training years (2018-2022) and the validation
+- **No rule passed.** 115 rules taken from the literature (109 on 29 Nov, 6 monthly momentum rules on
+  30 Nov) were registered before they were run and tested on 31 instruments. None passed both the training years (2018-2022) and the validation
   years (2023-2024), at the costs this account pays or at the lowest average spreads the broker
   publishes. The test years (2025-2026) were opened once, for the closest rule only (FOMC days,
   addendum C of the plan), and it lost there: -0.42R per trade.
 - **Rules with a win rate above 60% exist, but none of them has a measured edge.** Twelve variants won
   60-81% of their trades. Four of them were positive in both periods, at +0.002 to +0.05R per trade,
-  which is indistinguishable from zero after 109 tests and negative on the instruments held out.
+  which is indistinguishable from zero after 115 tests and negative on the instruments held out.
   The high win rate comes from the exit shape (target 0.5R, stop 1-2R), not from the entry.
 - **The bot's current rules have no edge either.** Over 2018-2026 the scalp setup lost 0.044R per trade
   (t = -2.2, negative in 6 of 9 years). Intraday made 0.00R, swing +0.05R (t = 1.1), and the position
@@ -43,6 +43,37 @@ read. It records the method, the results and how to re-run every number.
 - The selection is a runtime setting. After a restart the loop is off; switch it back on with the
   same three modes (`POST /gold/automate`, or the Bot page).
 - No new rule was added: none passed, and the FOMC rule failed its test-period run.
+- **30 Nov 2026: stop-loss hits were labelled MANUAL** in the trade log. Decoded broker events carry
+  the order type as a number, and the check used 6 (STOP_LIMIT) for STOP_LOSS_TAKE_PROFIT, which is
+  4 (`closeReason`, `src/trades/trades.service.ts`). Fixed, and 11 old rows relabelled SL. The 12
+  rows still marked MANUAL were closed by hand.
+- **The AI no longer opens trades on its own.** In "lead" mode it may originate a trade the rules did
+  not find (EURUSD, 27 Nov, -$217). No replay covers such trades, and an LLM cannot be replayed on
+  history it may have seen. The mode has been "assist" (the AI can only confirm or veto a rule's
+  trade) since 27 Nov 15:56 UTC.
+- **No rule value was changed on 30 Nov.** No setup and instrument of the current rules lost in both
+  the training and the validation years with t <= -2 (the weakest, intraday #2 on EURUSD: -0.07R,
+  t -1.7, then +0.10R), so nothing could be removed on evidence, and tuning would fit noise.
+
+## The DEMO record, 3-30 Nov 2026
+
+The trade log lists every position on the account: 59 closed, 19 won, -$2,254.
+
+| Source | Trades | Won | Net |
+|---|---|---|---|
+| Not the bot (August-September, opened by hand or another app) | 30 | 9 | -$462 |
+| The Actor's Sonic engine on DEMO | 5 | 3 | +$10 |
+| The bot | 24 | 7 | -$1,803 (-0.37R per trade) |
+
+- **Scalp: 16 trades, -$1,317.** Most of it on 3-6 Nov, under the old resting-limit entries, when one
+  signal could open the same position up to five times. Fixed on 10 Nov; scalp is off since 29 Nov.
+- **Intraday: 8 trades, 1 won, -$486.** Since the 27 Nov rules, all modes: 6 trades, 1 won, -$1,069.
+  Four losers hit their stop (-1R), and one of them was the AI-originated EURUSD trade above.
+- **Size:** the account runs the Aggressive profile, $470 risk per trade. Lot caps kept the losses
+  at $217-358.
+- **What 24 trades can show:** at the replay's 51% win rate, 1 win in 6 trades happens about once in
+  ten runs of six. The sample cannot tell a broken rule from bad luck. The 9-year replay says the
+  rules have no edge: intraday +0.002R per trade (t 0.1), swing +0.05R (t 1.0).
 
 ## Data and method
 
@@ -71,7 +102,7 @@ read. It records the method, the results and how to re-run every number.
 - **Pass rule**, per variant, pooled over its primary instruments:
   1. **Training years:** mean R > 0, a day-block bootstrap one-sided p < 0.05, and positive on at
      least 60% of the instruments.
-  2. **Validation years:** mean R > 0, Benjamini-Hochberg false-discovery rate 10% over all 109
+  2. **Validation years:** mean R > 0, Benjamini-Hochberg false-discovery rate 10% over all 115
      variants, and still positive with the spread doubled.
   3. **Test years:** run once, only for the variants that passed.
 
@@ -96,7 +127,7 @@ read. It records the method, the results and how to re-run every number.
 | scalp #2 before 27 Nov 2026 (sweep on, 1.4 ATR stop) | 4,144 | 9.0 | -0.22R | -11.5 |
 | seven untuned pairs: scalp / intraday / swing | 6,605 / 7,334 / 1,144 | | -0.08 / -0.05 / -0.07R | -5.9 / -3.6 / -2.0 |
 
-### 109 registered rules, training and validation years, primary instruments, account costs
+### 115 registered rules, training and validation years, primary instruments, account costs
 
 | Rules | Variants | Trades | Best variant on training years | Training | Validation | Win rate |
 |---|---|---|---|---|---|---|
@@ -114,6 +145,8 @@ read. It records the method, the results and how to re-run every number.
 | rnd: round numbers | 4 | up to 15,721 | break, 1R target | -0.049R (t -4.4) | -0.064R | 51% / 50% |
 | dtrend: daily channel breakout | 6 | up to 988 | 55 days, 20-day hold | -0.039R (t -0.6) | -0.143R | 38% / 41% |
 | post-london with a 16:50 exit (addendum A) | 2 | 12,607 | time exit | -0.020R (t -6.4) | -0.011R | 46% / 49% |
+| tsmom: monthly time-series momentum, all 31 instruments (addendum D) | 3 | up to 1,517 | 12 months | -0.013R (t -1.8) | -0.009R | 47% / 49% |
+| xsmom: monthly currency momentum, 2 long / 2 short of 7 (addendum D) | 3 | up to 220 | 12 months | -0.007R (t -0.4) | -0.013R | 49% / 50% |
 
 Five variants passed the training years at account costs and six at the broker's average spreads.
 None passed validation. The closest:
@@ -124,6 +157,30 @@ None passed validation. The closest:
   16 times a year.
 - **Short USDJPY 09:55 to 10:00 Tokyo on gotobi days.** Validation p = 0.014, which does not survive
   the correction for 109 tests.
+
+### Monthly momentum (addendum D, 30 Nov)
+
+Two families with the strongest published record that had not been tested. Both hold for a month, so
+the spread is small next to the move. Train 2018-2022 / validation 2023-2024, account costs:
+
+| Variant | Trades | Win rate | Mean R | t | p (train) |
+|---|---|---|---|---|---|
+| tsmom, 1 month | 1,517 / 656 | 45% / 46% | -0.023 / -0.026 | -3.6 / -2.8 | 0.95 |
+| tsmom, 3 months | 1,470 / 656 | 46% / 46% | -0.020 / -0.024 | -3.0 / -2.6 | 0.91 |
+| tsmom, 12 months | 1,248 / 656 | 47% / 49% | -0.013 / -0.009 | -1.8 / -0.9 | 0.82 |
+| xsmom, 1 month | 220 / 96 | 45% / 47% | -0.027 / -0.050 | -1.7 / -2.0 | 0.98 |
+| xsmom, 3 months | 212 / 96 | 45% / 48% | -0.032 / -0.032 | -2.0 / -1.3 | 0.99 |
+| xsmom, 12 months | 180 / 96 | 49% / 50% | -0.007 / -0.013 | -0.4 / -0.5 | 0.69 |
+
+- None passed the training years, so the test years were not run.
+- **The financing model is not the reason.** It charges a flat 2% a year per night held (there is no
+  swap history in the data), and real swaps include the interest-rate differential. Before
+  financing, the best variant (12-month tsmom) is not significant either: t 0.6 in training and 1.3
+  in validation. The 1- and 3-month variants lose before financing.
+- **A first run skipped every other month.** The runner holds one position per instrument, and the
+  exit landed on the next entry's bar (EURUSD: 29 trades in 59 months). The exit is now at 16:20 New
+  York, 10 minutes before the next decision. That run failed too: best train -0.006R, p 0.62.
+- R here is 3 x sqrt(21) x daily ATR (the catastrophe stop), so per-trade values are small.
 
 ### The one test-period run: FOMC days (addendum C)
 
