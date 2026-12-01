@@ -2,6 +2,8 @@
 export const POLL_MS = {
   activity: 5_000,
   status: 5_000,
+  /** the server recomputes once a minute; windows open and shut on whole minutes */
+  tradeWindows: 30_000,
   settings: 15_000,
   positions: 10_000,
   trades: 30_000,

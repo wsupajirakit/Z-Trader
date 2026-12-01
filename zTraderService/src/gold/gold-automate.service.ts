@@ -33,6 +33,7 @@ import {
     type GateClosed,
     type GateItem,
 } from './domain/session-gate';
+import { modeNow, strips, type ModeNow, type Strip } from './domain/trade-schedule';
 import { OnEvent } from '@nestjs/event-emitter';
 import { GoldAiService, GoldDecision, GoldSize } from './ai/gold-ai.service';
 import { GoldGeminiService, GoldAiAssist, GoldAiProposal } from './ai/gold-gemini.service';
@@ -82,6 +83,45 @@ const MODE_CFG: Record<GoldMode, ModeConfig> = {
     position: { periodMin: 1440, offsetSec: 0, rrMin: 2.5 }, // runs at GOLD_POSITION_RUN_UTC_HOURS instead
 };
 
+/** 5-minute slots, 24 hours: every window edge (02:00, 02:30, 17:05 …) falls on a slot start */
+const STRIP_STEP_MIN = 5;
+const STRIP_SLOTS = (24 * 60) / STRIP_STEP_MIN;
+
+/** GET /api/dashboard/trade-windows — the header badge and the trade-window dialog */
+export interface TradeWindows {
+    now: string;
+    loop_enabled: boolean;
+    /** start of the strips: the start of the current hour (UTC and Bangkok hours line up) */
+    from: string;
+    step_min: number;
+    slots: number;
+    instruments: Array<{
+        key: InstrumentKey;
+        name: string;
+        emoji: string;
+        /** the loop trades this instrument now (Bot → instruments) */
+        in_loop: boolean;
+        market: ReturnType<typeof marketStatus>;
+        /** market hours, minutes after midnight ET */
+        hours: { open_et: number; close_et: number; daily_break_et: [number, number] | null; open_text: string };
+        /** session rules, minutes after midnight ET (session-gate.ts) */
+        session: {
+            scalp: Array<[number, number]>;
+            intraday: [number, number];
+            blackouts: Array<{ from: number; to: number; label: string }>;
+            friday_cutoff: number | null;
+        };
+        /**
+         * every mode, so the dialog can show all the windows: `selected` = picked for the loop,
+         * `allowed` = this instrument may trade it; the loop runs the modes that are both
+         */
+        modes: Array<ModeNow & { selected: boolean; allowed: boolean }>;
+        /** selected modes this instrument does not allow (minimum lot too large for the SL) */
+        blocked_modes: GoldMode[];
+        strip: Strip;
+    }>;
+}
+
 // Session windows are defined in New York time (ET) so they survive DST —
 // research: gold volume/volatility peaks in the London–NY overlap 08:00-12:00 ET,
 // US data lands 08:30 ET, liquidity dies after London close (~12:00 ET)
@@ -109,8 +149,6 @@ const PENDING_TTL_MS = 10 * 60_000; // decision goes stale after 10 minutes
 const TA_MAX_CONFIDENCE = 8; // max confidence the TA engine can actually produce (see gold-ta.service.ts confBase)
 const STALE_TICK_MS = 90_000; // market open but price unchanged for 90 s = silent subscription
 const SPOT_RESUB_COOLDOWN_MS = 60_000; // avoid re-subscribing on every tick
-/** how long a quotes viewer keeps an instrument's prices subscribed without renewing */
-const WATCH_PRICES_MS = 5 * 60_000;
 /** a new entry this close (in pips) to a working order or position on the same side is the same setup */
 const DUPLICATE_PIPS = 3;
 
@@ -243,19 +281,15 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
         return this.ticks.get(p.key) ?? null;
     }
 
-    /** instruments whose prices a viewer needs although the loop does not trade them (open positions); key -> until (ms) */
-    private watched = new Map<string, number>();
-
     /**
-     * Keep live prices coming for these instruments for the next few minutes (the quotes stream
-     * renews it while a page shows positions), even when the loop is stopped or trades others.
+     * A viewer needs live prices for these instruments now (the quotes stream while a page shows
+     * positions). Every instrument stays subscribed on each tick anyway (ensureSpotSubscription);
+     * this only subscribes at once instead of waiting for the next tick.
      */
     watchPrices(keys: readonly string[]) {
-        const until = Date.now() + WATCH_PRICES_MS;
         for (const key of keys) {
             if (!isInstrumentKey(key)) continue;
             const p = INSTRUMENTS[key];
-            this.watched.set(p.key, until);
             if (!this.spotSubscribed.get(p.key)) void this.ensureSpotSubscriptionFor(p);
         }
     }
@@ -285,12 +319,12 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             this.spotSubscribed.clear();
             return;
         }
-        const now = Date.now();
-        const watched = [...this.watched]
-            .filter(([key, until]) => until > now && isInstrumentKey(key))
-            .map(([key]) => INSTRUMENTS[key as InstrumentKey])
-            .filter((p) => !this.enabledInstruments().some((e) => e.key === p.key));
-        for (const p of [...this.enabledInstruments(), ...watched]) {
+        // loop instruments first, then the rest: the dashboard quote strip shows all four, whether
+        // the loop trades them or not (a restart resets the loop selection to the active instrument,
+        // and the strip went "n/a" for the other three — 1 Dec 2026). Ticks only update prices.
+        const loop = this.enabledInstruments();
+        const rest = INSTRUMENT_KEYS.map((k) => INSTRUMENTS[k]).filter((p) => !loop.some((e) => e.key === p.key));
+        for (const p of [...loop, ...rest]) {
             await this.ensureSpotSubscriptionFor(p);
         }
     }
@@ -1570,6 +1604,12 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
      * แก้ได้ที่ env GOLD_MODES_<KEY> ถ้าจะยอมรับความเสี่ยงนั้น
      */
     tradableModesFor(p: InstrumentProfile): GoldMode[] {
+        const allowed = this.allowedModesFor(p);
+        return this.enabledModes().filter((m) => allowed.includes(m));
+    }
+
+    /** modes this instrument may trade at all, selected or not (env GOLD_MODES_<KEY>, else the profile, else every mode) */
+    allowedModesFor(p: InstrumentProfile): GoldMode[] {
         const raw = this.cfg(`GOLD_MODES_${p.key}`, '');
         const allowed = raw
             ? raw
@@ -1577,8 +1617,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                   .map((m) => m.trim().toLowerCase())
                   .filter((m): m is GoldMode => m in MODE_CFG)
             : p.tradableModes;
-        if (!allowed?.length) return this.enabledModes();
-        return this.enabledModes().filter((m) => allowed.includes(m));
+        return allowed?.length ? allowed : (Object.keys(MODE_CFG) as GoldMode[]);
     }
 
     /** โหมดที่ตราสารนี้ "ไม่ให้เทรด" (ไว้บอกเหตุผลบน dashboard) */
@@ -1645,9 +1684,9 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                       age_sec: Math.round((Date.now() - this.getLastTick(prof)!.at) / 1000),
                   }
                 : null,
-            // ราคาสดของทุกตราสารที่ loop เปิดจริง (สำหรับ badge หัวหน้าเว็บตอนเทรดหลายตราสารพร้อมกัน)
+            // live price of all four instruments (the quote strip shows every one, traded by the loop or not)
             prices: Object.fromEntries(
-                this.enabledInstruments().map((p) => {
+                INSTRUMENT_KEYS.map((k) => INSTRUMENTS[k]).map((p) => {
                     const t = this.getLastTick(p);
                     return [
                         p.key,
@@ -1658,6 +1697,80 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             pending,
             state: out,
         };
+    }
+
+    /** one answer per minute and loop selection: the strips cost ~1,000 calendar lookups */
+    private windowsCache: { key: string; data: TradeWindows } | null = null;
+
+    /**
+     * Trade windows of all four instruments, computed with the checks the loop runs each tick
+     * (market open → session gate → mode). Instruments outside the loop are included, marked
+     * in_loop false, so the dialog can show what adding them would mean.
+     */
+    tradeWindows(now: Date = new Date()): TradeWindows {
+        const inLoop = new Set(this.enabledInstruments().map((p) => p.key));
+        const runHours = this.positionRunHours();
+        const key = [
+            Math.floor(now.getTime() / 60_000),
+            this.isEnabled(),
+            this.enabledModes().join(','),
+            [...inLoop].join(','),
+            INSTRUMENT_KEYS.map((k) => this.allowedModesFor(INSTRUMENTS[k]).join('+')).join(','),
+            runHours.join(','),
+        ].join('|');
+        if (this.windowsCache?.key === key) return this.windowsCache.data;
+
+        const selected = this.enabledModes();
+        const allModes = Object.keys(MODE_CFG) as GoldMode[];
+        const from = new Date(Math.floor(now.getTime() / 3_600_000) * 3_600_000);
+        const data: TradeWindows = {
+            now: now.toISOString(),
+            loop_enabled: this.isEnabled(),
+            from: from.toISOString(),
+            step_min: STRIP_STEP_MIN,
+            slots: STRIP_SLOTS,
+            instruments: INSTRUMENT_KEYS.map((k) => {
+                const p = INSTRUMENTS[k];
+                const allowed = this.allowedModesFor(p);
+                return {
+                    key: p.key,
+                    name: p.name_th,
+                    emoji: p.emoji,
+                    in_loop: inLoop.has(p.key),
+                    market: marketStatus(now, p.hours),
+                    hours: {
+                        open_et: p.hours.openMin,
+                        close_et: p.hours.closeMin,
+                        daily_break_et: p.hours.dailyBreak,
+                        open_text: p.hours.openText_th,
+                    },
+                    session: {
+                        scalp: p.session.scalpWindows,
+                        intraday: p.session.intradayWindow,
+                        blackouts: p.session.blackouts.map((b) => ({ from: b.from, to: b.to, label: b.label_th })),
+                        friday_cutoff: p.session.fridayCutoff,
+                    },
+                    modes: allModes.map((m) => ({
+                        ...modeNow(m, p, now, MODE_CFG[m].periodMin, runHours),
+                        selected: selected.includes(m),
+                        allowed: allowed.includes(m),
+                    })),
+                    blocked_modes: this.blockedModesFor(p),
+                    strip: strips(p, allModes, from, STRIP_SLOTS, STRIP_STEP_MIN),
+                };
+            }),
+        };
+        this.windowsCache = { key, data };
+        return data;
+    }
+
+    /** UTC hours of the daily position run (GOLD_POSITION_RUN_UTC_HOURS, default 22) */
+    private positionRunHours(): number[] {
+        return this.configService
+            .get<string>('GOLD_POSITION_RUN_UTC_HOURS', '22')
+            .split(',')
+            .map((h) => parseInt(h.trim(), 10))
+            .filter((h) => !isNaN(h));
     }
 
     private getState(mode: GoldMode, p: InstrumentProfile = this.profile): ModeState {
@@ -1873,11 +1986,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
     }
 
     private isPositionDue(now: Date, p: InstrumentProfile = this.profile): boolean {
-        const hours = this.configService
-            .get<string>('GOLD_POSITION_RUN_UTC_HOURS', '22')
-            .split(',')
-            .map((h) => parseInt(h.trim(), 10))
-            .filter((h) => !isNaN(h));
+        const hours = this.positionRunHours();
         const key = `${now.toISOString().slice(0, 10)}T${now.getUTCHours()}`;
         if (!hours.includes(now.getUTCHours())) return false;
         if (now.getUTCMinutes() < 10) return false; // after daily bar settles

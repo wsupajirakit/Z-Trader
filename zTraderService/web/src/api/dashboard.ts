@@ -21,6 +21,7 @@ import type {
   RunRequest,
   RunResult,
   SettingsUpdate,
+  TradeWindows,
 } from './types';
 
 const base = '/api/dashboard';
@@ -41,6 +42,8 @@ export const dashboardApi = {
     api.get<BotStatus>(`${base}/status`, { signal }),
   modes: (signal?: AbortSignal) =>
     api.get<ModesResponse>(`${base}/modes`, { signal }),
+  tradeWindows: (signal?: AbortSignal) =>
+    api.get<TradeWindows>(`${base}/trade-windows`, { signal }),
   instruments: (signal?: AbortSignal) =>
     api.get<InstrumentsResponse>(`${base}/instruments`, { signal }),
   activity: (after: number, signal?: AbortSignal) =>

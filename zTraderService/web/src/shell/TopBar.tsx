@@ -12,6 +12,7 @@ import { InstrumentSelect } from './InstrumentSelect';
 import { NAV } from './navConfig';
 import { UserMenu } from './UserMenu';
 import { AI_MODE_LABEL } from '../features/ai/aiOptions';
+import { TradeWindowChip } from '../features/schedule/TradeWindowChip';
 
 const QUICK = ['terminal', 'chart', 'bot', 'strategy', 'trades'] as const;
 
@@ -69,6 +70,7 @@ export function TopBar() {
           })}
         </Box>
         <Box sx={{ flex: 1 }} />
+        <TradeWindowChip />
         <InstrumentSelect />
         <Tooltip
           title={

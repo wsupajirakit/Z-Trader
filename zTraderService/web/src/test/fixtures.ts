@@ -8,6 +8,7 @@ import type {
   Role,
   User,
 } from '../api/types';
+import { tradeWindows } from './tradeWindowsFixture';
 
 export function user(role: Role, over: Partial<User> = {}): User {
   return {
@@ -250,6 +251,7 @@ export const riskProfiles = {
 export function baseRoutes(): Record<string, unknown> {
   return {
     'GET /api/dashboard/status': status(),
+    'GET /api/dashboard/trade-windows': tradeWindows(),
     'GET /api/dashboard/settings': settings(),
     'GET /api/dashboard/instruments': instruments,
     'GET /api/dashboard/modes': modes,

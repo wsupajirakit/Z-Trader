@@ -35,6 +35,12 @@ export const modesQuery = (instrument: string) =>
     placeholderData: keepPreviousData,
   });
 
+export const tradeWindowsQuery = queryOptions({
+  queryKey: qk.dashboard.tradeWindows,
+  queryFn: ({ signal }) => dashboardApi.tradeWindows(signal),
+  refetchInterval: POLL_MS.tradeWindows,
+});
+
 export const settingsQuery = queryOptions({
   queryKey: qk.dashboard.settings,
   queryFn: ({ signal }) => dashboardApi.settings(signal),

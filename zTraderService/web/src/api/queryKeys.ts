@@ -30,6 +30,7 @@ export const qk = {
   dashboard: {
     all: ['dashboard'] as const,
     status: ['dashboard', 'status'] as const,
+    tradeWindows: ['dashboard', 'trade-windows'] as const,
     instruments: ['dashboard', 'instruments'] as const,
     /** Modes/news/history depend on the active instrument, so it is part of their key. */
     modes: (instrument: string) => ['dashboard', 'modes', instrument] as const,

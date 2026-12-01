@@ -66,6 +66,12 @@ export class DashboardController {
         return { ...this.automate.getStatus(), app: buildInfo() };
     }
 
+    /** may the loop open trades now, per instrument and mode, and the next 24 hours of windows (header badge + dialog) */
+    @Get('trade-windows')
+    tradeWindows() {
+        return this.automate.tradeWindows();
+    }
+
     /** balance of the connected cTrader account (status bar, % risk profiles) */
     @Get('account')
     accountSummary() {

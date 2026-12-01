@@ -16,23 +16,40 @@ const HORIZON_MS = 4 * DAY_MIN * MINUTE;
 
 const hhmm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
 
-/** why this mode may not open a trade at ET minute `min` of weekday `dow` (0 = Sunday), or null */
-export function sessionBlock(mode: GoldMode, s: SessionSpec, min: number, dow: number): string | null {
+/** what closes the session: a news blackout, the Friday cutoff, or being outside the mode's window */
+export type BlockKind = 'news' | 'friday' | 'outside';
+
+/** why this mode may not open a trade at ET minute `min` of weekday `dow` (0 = Sunday), and which kind of block it is */
+export function sessionBlockInfo(
+    mode: GoldMode,
+    s: SessionSpec,
+    min: number,
+    dow: number,
+): { kind: BlockKind; reason: string } | null {
     if (mode === 'swing' || mode === 'position') return null;
     for (const b of s.blackouts) {
-        if (min >= b.from && min < b.to) return b.label_th;
+        if (min >= b.from && min < b.to) return { kind: 'news', reason: b.label_th };
     }
     if (s.fridayCutoff != null && dow === 5 && min >= s.fridayCutoff) {
-        return 'Friday afternoon ET — no new trades before the weekly close';
+        return { kind: 'friday', reason: 'Friday afternoon ET — no new trades before the weekly close' };
     }
     if (mode === 'scalp' && !s.scalpWindows.some(([a, b]) => min >= a && min < b)) {
-        return `outside the scalp window (${s.scalpWindows.map(([a, b]) => `${hhmm(a)}-${hhmm(b)} ET`).join(' / ')})`;
+        return {
+            kind: 'outside',
+            reason: `outside the scalp window (${s.scalpWindows.map(([a, b]) => `${hhmm(a)}-${hhmm(b)} ET`).join(' / ')})`,
+        };
     }
     if (mode === 'intraday') {
         const [a, b] = s.intradayWindow;
-        if (!(min >= a && min < b)) return `outside the intraday window (${hhmm(a)}–${hhmm(b)} ET)`;
+        if (!(min >= a && min < b))
+            return { kind: 'outside', reason: `outside the intraday window (${hhmm(a)}–${hhmm(b)} ET)` };
     }
     return null;
+}
+
+/** why this mode may not open a trade at ET minute `min` of weekday `dow` (0 = Sunday), or null */
+export function sessionBlock(mode: GoldMode, s: SessionSpec, min: number, dow: number): string | null {
+    return sessionBlockInfo(mode, s, min, dow)?.reason ?? null;
 }
 
 export interface GateClosed {

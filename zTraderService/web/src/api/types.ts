@@ -219,6 +219,71 @@ export interface BotStatus {
   state: Record<string, ModeState>;
 }
 
+// ───────────────────────────── dashboard: trade windows ─────────────────────────────
+
+/** window = scalp/intraday session windows · any = swing, any time the market is open · daily = position, one run a day */
+export type ModeKind = 'window' | 'any' | 'daily';
+
+export interface ModeWindowNow {
+  mode: GoldMode;
+  kind: ModeKind;
+  /** bar length the loop runs this mode on, in minutes */
+  bar_min: number;
+  /** the market is open and the session lets this mode open a trade now */
+  open: boolean;
+  reason: string | null;
+  /** ISO, open only: end of the current open stretch */
+  until: string | null;
+  /** ISO, closed only: first minute allowed again; null = not within 4 days */
+  next: string | null;
+  run_utc_hours?: number[];
+  next_run?: string | null;
+  /** picked for the loop (Bot → modes) */
+  selected: boolean;
+  /** this instrument may trade the mode at all; the loop runs modes that are selected and allowed */
+  allowed: boolean;
+}
+
+export interface InstrumentWindows {
+  key: string;
+  name: string;
+  emoji: string;
+  in_loop: boolean;
+  market: MarketStatus;
+  /** minutes after midnight ET */
+  hours: {
+    open_et: number;
+    close_et: number;
+    daily_break_et: [number, number] | null;
+    open_text: string;
+  };
+  /** minutes after midnight ET */
+  session: {
+    scalp: [number, number][];
+    intraday: [number, number];
+    blackouts: { from: number; to: number; label: string }[];
+    friday_cutoff: number | null;
+  };
+  /** all four modes, each flagged selected / allowed */
+  modes: ModeWindowNow[];
+  blocked_modes: GoldMode[];
+  /**
+   * One character per slot. market: O open · B daily break · W weekend.
+   * mode: T may trade · N news blackout · F Friday cutoff · X outside the window · C market closed.
+   */
+  strip: { market: string; modes: Partial<Record<GoldMode, string>> };
+}
+
+export interface TradeWindows {
+  now: string;
+  loop_enabled: boolean;
+  /** ISO start of the strips (start of the current hour) */
+  from: string;
+  step_min: number;
+  slots: number;
+  instruments: InstrumentWindows[];
+}
+
 // ───────────────────────────── dashboard: modes / activity ─────────────────────────────
 
 export interface ModeInfo {
