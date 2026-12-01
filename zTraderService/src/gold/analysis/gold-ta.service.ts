@@ -195,6 +195,18 @@ export const TA_TUNING = {
 };
 const T = TA_TUNING;
 
+/**
+ * The companion score in steps of 0.5, between -3 and +3. Halves round away from zero on both
+ * sides. `Math.round(score * 2) / 2` alone rounds halves upward, so +0.75 became +1 while -0.75
+ * became -0.5: a buy reached "companions agree" (and a sell "companions disagree") at a lower
+ * score than the mirror trade, and with the EURUSD/GBPUSD weights (1, 0.5, 0.75) every score of
+ * three companions is such a half.
+ */
+export function roundCompanionScore(score: number): number {
+    const steps = Math.sign(score) * Math.round(Math.abs(score) * 2);
+    return Math.max(-3, Math.min(3, steps / 2)) + 0; // "+ 0" turns -0 into 0
+}
+
 @Injectable()
 export class GoldTaService {
     private readonly logger = new Logger(GoldTaService.name);
@@ -822,7 +834,7 @@ export class GoldTaService {
                 `${sym.toUpperCase()} ${dirTxt} (${contrib > 0 ? '+' : ''}${contrib.toFixed(2)}) ${label}`,
             );
         }
-        ctx.compScore = Math.max(-3, Math.min(3, Math.round(score * 2) / 2));
+        ctx.compScore = roundCompanionScore(score);
     }
 
     /**

@@ -29,6 +29,8 @@ function bot({ tick, tickAgeMs = 0, positions = [], orders = [] } = {}) {
     if (tick) o.ticks.set(EUR.key, { ...tick, at: Date.now() - tickAgeMs });
     o.scalpCount = new Map();
     o.breakoutDone = new Map();
+    o.sentOrders = new Map();
+    o.placeChain = Promise.resolve();
     o.instruments = { active: EUR };
     o.activity = { push() {} };
     o.engine = () => 'ta';
@@ -119,6 +121,58 @@ test('one breakout trade per side per day; the other side and other playbooks ar
     await o.placeOrder('scalp', decision({ playbook_ref: 'scalp #1', order_type: 'BUY_LIMIT', entry: 1.0995 }), null, EUR, 1);
     await o.placeOrder('scalp', decision({ playbook_ref: 'scalp #1', order_type: 'BUY_LIMIT', entry: 1.0995 }), null, EUR, 1);
     assert.equal(sent.length, 5);
+});
+
+test('a STOP sent at market is sized from the market price, not from the planned entry', async () => {
+    // planned: entry 1.1010, stop 1.1000 = 10 pips. The market is 2 pips through: the fill is 12 pips from the stop.
+    const through = bot({ tick: { bid: 1.1011, ask: 1.1012 } });
+    through.o.overrides.set('GOLD_RISK_USD_PER_TRADE', '100');
+    await through.o.placeOrder('scalp', decision(), null, EUR, 1);
+    assert.equal(through.sent[0].orderType, 'MARKET');
+    assert.equal(through.sent[0].volume, 0.42, 'half of $100 over 12 pips at $10 a pip per lot');
+    // not through: a resting STOP keeps the planned 10 pips
+    const resting = bot({ tick: { bid: 1.1, ask: 1.1002 } });
+    resting.o.overrides.set('GOLD_RISK_USD_PER_TRADE', '100');
+    await resting.o.placeOrder('scalp', decision(), null, EUR, 1);
+    assert.equal(resting.sent[0].orderType, 'STOP');
+    assert.equal(resting.sent[0].volume, 0.5);
+});
+
+test('"not chasing" leaves the order that is already working alone', async () => {
+    const own = { orderId: 77, limitPrice: 0, stopPrice: 1.095, clientOrderId: 'gold-scalp-old', tradeData: { symbolId: 1, tradeSide: 1 } };
+    const { o, sent, cancelled } = bot({ tick: { bid: 1.1013, ask: 1.1014 }, orders: [own] });
+    await assert.rejects(o.placeOrder('scalp', decision(), null, EUR, 1), (e) => e instanceof OrderSkipped && /not chasing/.test(e.message));
+    assert.equal(sent.length, 0);
+    assert.deepEqual(cancelled, [], 'cancelling first left nothing working at all');
+});
+
+test('a refused order gives its scalp slot back and is reported; the day\'s first break stays used', async () => {
+    const { o, sent } = bot({ tick: { bid: 1.1, ask: 1.1002 } });
+    const said = [];
+    o.activity = { push: (level, message, mode) => said.push({ level, message, mode }) };
+    const uuid = await o.placeOrder('scalp', decision(), null, EUR, 1);
+    assert.equal(o.scalpsToday(EUR), 1);
+    o.onOrderError({ clientMsgId: uuid, errorCode: 'NOT_ENOUGH_MONEY', description: 'Not enough funds' });
+    assert.equal(o.scalpsToday(EUR), 0);
+    assert.equal(said.length, 1);
+    assert.equal(said[0].level, 'error');
+    assert.match(said[0].message, /refused by the broker: NOT_ENOUGH_MONEY: Not enough funds/);
+    assert.equal(said[0].mode, 'EURUSD/scalp');
+    // the same refusal twice, or the refusal of somebody else's request, changes nothing
+    o.onOrderError({ clientMsgId: uuid, errorCode: 'NOT_ENOUGH_MONEY' });
+    o.onOrderError({ clientMsgId: 'not-ours', errorCode: 'X' });
+    o.onBrokerExecution({ clientMsgId: 'not-ours', executionType: 7 });
+    assert.equal(said.length, 1);
+    await assert.rejects(o.placeOrder('scalp', decision(), null, EUR, 1), (e) => e instanceof OrderSkipped && /already placed on the BUY side today/.test(e.message));
+    assert.equal(sent.length, 1);
+    // a rejection after acceptance arrives as an execution event of type 7
+    const second = await o.placeOrder('scalp', decision({ order_type: 'SELL_STOP', entry: 1.099, sl: 1.1, tp1: 1.0975 }), null, EUR, 1);
+    assert.equal(o.scalpsToday(EUR), 1);
+    o.onBrokerExecution({ clientMsgId: second, executionType: 3 }); // a fill is not a refusal
+    assert.equal(o.scalpsToday(EUR), 1);
+    o.onBrokerExecution({ clientMsgId: second, executionType: 7, errorCode: 'MARKET_CLOSED' });
+    assert.equal(o.scalpsToday(EUR), 0);
+    assert.match(said[1].message, /MARKET_CLOSED/);
 });
 
 test('a LIMIT entry is untouched by the market check', async () => {

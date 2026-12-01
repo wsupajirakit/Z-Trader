@@ -13,7 +13,7 @@ const Long = require('long');
 const DIST = path.join(__dirname, '..', 'dist');
 const { GoldAutomateService } = require(path.join(DIST, 'gold/gold-automate.service'));
 const { OrderSkipped, DomainError } = require(path.join(DIST, 'gold/domain/domain-error'));
-const { workingEntries, duplicateOf } = require(path.join(DIST, 'gold/domain/working-orders'));
+const { workingEntries, duplicateOf, pendingPrice, exposuresNow } = require(path.join(DIST, 'gold/domain/working-orders'));
 const { INSTRUMENTS } = require(path.join(DIST, 'gold/domain/instruments'));
 
 const GBP = INSTRUMENTS.GBPUSD;
@@ -31,10 +31,20 @@ const pending = (orderId, price, clientOrderId, side = 1) => ({
     tradeData: { symbolId: Long.fromNumber(GBP_ID), tradeSide: side, volume: Long.fromNumber(20_000_000) },
 });
 
-function bot(reconcile, { cancelFails = false } = {}) {
+// a resting STOP order as protobufjs decodes it: the unset limit price reads 0, not undefined
+const pendingStop = (orderId, price, clientOrderId, side = 1) => ({
+    ...pending(orderId, 0, clientOrderId, side),
+    stopPrice: price,
+});
+
+function bot(reconcile, { cancelFails = false, settings = {} } = {}) {
     const o = Object.create(GoldAutomateService.prototype);
     const calls = { sent: [], cancelled: [] };
     o.logger = { log() {}, warn() {}, error() {}, debug() {} };
+    o.overrides = new Map(Object.entries(settings));
+    o.sentOrders = new Map();
+    o.placeChain = Promise.resolve();
+    o.instruments = { profileBySymbolId: (id) => (id === GBP_ID ? GBP : null) };
     o.ctraderService = {
         getPositions: async () => {
             if (reconcile instanceof Error) throw reconcile;
@@ -97,9 +107,99 @@ test('a different setup still goes out', async () => {
     assert.equal(calls.sent.length, 1);
 });
 
+test('a resting STOP order is seen at its stop price, not at 0', async () => {
+    assert.equal(pendingPrice({ limitPrice: 0, stopPrice: 1.34176 }), 1.34176);
+    assert.equal(pendingPrice({ limitPrice: 1.3, stopPrice: 0 }), 1.3);
+    const rec = { position: [], order: [pendingStop(9, 1.34176, 'gold-intraday-abc')] };
+    assert.equal(workingEntries(rec, GBP_ID)[0].price, 1.34176);
+    const { o, calls } = bot(rec);
+    await assert.rejects(o.placeOrder('scalp', BUY_LIMIT(1.3418), null, GBP, GBP_ID), (e) => e instanceof OrderSkipped && /already working/.test(e.message));
+    assert.equal(calls.sent.length, 0);
+    assert.match((await o.getOpenPositions(GBP, GBP_ID)).summary, /@ 1\.34176/);
+});
+
+test('a skipped round leaves the previous order of its mode working', async () => {
+    // our own older scalp order far away, and another mode already holding the new level
+    const rec = { position: [], order: [pending(7, 1.33, 'gold-scalp-old'), pending(9, 1.34176, 'gold-intraday-abc')] };
+    const { o, calls } = bot(rec);
+    await assert.rejects(o.placeOrder('scalp', BUY_LIMIT(1.34176), null, GBP, GBP_ID), OrderSkipped);
+    assert.deepEqual(calls.cancelled, [], 'nothing was cancelled for an order that never went out');
+    assert.equal(calls.sent.length, 0);
+});
+
+test('the exposure caps are read again when the order has its turn', async () => {
+    // two exposures on the symbol appeared while the round was analysing; the limit is 2
+    const rec = { position: [], order: [pending(1, 1.31, 'gold-swing-a'), pending(2, 1.32, 'gold-intraday-b')] };
+    const full = bot(rec, { settings: { GOLD_MAX_OPEN_POSITIONS: '2' } });
+    await assert.rejects(full.o.placeOrder('scalp', BUY_LIMIT(1.34176), null, GBP, GBP_ID), (e) => e instanceof OrderSkipped && /now has 2 open exposures/.test(e.message));
+    assert.equal(full.calls.sent.length, 0);
+    // the order it replaces does not count against it
+    const own = bot({ position: [], order: [pending(1, 1.31, 'gold-swing-a'), pending(7, 1.33, 'gold-scalp-old')] }, { settings: { GOLD_MAX_OPEN_POSITIONS: '2' } });
+    await own.o.placeOrder('scalp', BUY_LIMIT(1.34176), null, GBP, GBP_ID);
+    assert.deepEqual(own.calls.cancelled, [7]);
+    assert.equal(own.calls.sent.length, 1);
+    // total over every instrument
+    const total = bot(rec, { settings: { GOLD_MAX_OPEN_POSITIONS_TOTAL: '2' } });
+    await assert.rejects(total.o.placeOrder('scalp', BUY_LIMIT(1.34176), null, GBP, GBP_ID), (e) => e instanceof OrderSkipped && /combined now have 2/.test(e.message));
+});
+
+test('an order sent a moment ago counts even while the broker does not list it yet', async () => {
+    const { o, calls } = bot({ position: [], order: [] }, { settings: { GOLD_MAX_OPEN_POSITIONS: '1' } });
+    await o.placeOrder('scalp', BUY_LIMIT(1.34176), null, GBP, GBP_ID);
+    assert.equal(calls.sent.length, 1);
+    assert.equal(o.sentOrders.size, 1);
+    // the reconcile stub still shows nothing; a second order of another mode must not take the same slot
+    await assert.rejects(o.placeOrder('intraday', BUY_LIMIT(1.36), null, GBP, GBP_ID), OrderSkipped);
+    assert.equal(calls.sent.length, 1);
+});
+
+test('orders go out one at a time', async () => {
+    const { o, calls } = bot({ position: [], order: [] });
+    let inside = 0;
+    let most = 0;
+    o.ctraderService.getPositions = async () => {
+        inside++;
+        most = Math.max(most, inside);
+        await new Promise((r) => setTimeout(r, 20));
+        inside--;
+        return { position: [], order: [] };
+    };
+    const a = o.placeOrder('scalp', BUY_LIMIT(1.34), null, GBP, GBP_ID);
+    const b = o.placeOrder('intraday', BUY_LIMIT(1.36), null, GBP, GBP_ID);
+    const c = o.placeOrder('swing', BUY_LIMIT(1.38), null, GBP, GBP_ID);
+    await Promise.all([a, b, c]);
+    assert.equal(most, 1);
+    assert.equal(calls.sent.length, 3);
+    // a failed order does not block the queue
+    o.ctraderService.getPositions = async () => {
+        throw new Error('timeout');
+    };
+    await assert.rejects(o.placeOrder('scalp', BUY_LIMIT(1.3), null, GBP, GBP_ID), DomainError);
+    o.ctraderService.getPositions = async () => ({ position: [], order: [] });
+    await o.placeOrder('position', BUY_LIMIT(1.2), null, GBP, GBP_ID);
+    assert.equal(calls.sent.length, 4);
+});
+
+test('exposuresNow: reconcile, minus the replaced order, plus what is still in flight', () => {
+    const known = (id) => id === GBP_ID || id === 5;
+    const other = { ...pending(4, 1.1, 'gold-swing-x'), tradeData: { symbolId: Long.fromNumber(5), tradeSide: 1 } };
+    const stranger = { ...pending(6, 9, 'zzz'), tradeData: { symbolId: Long.fromNumber(99), tradeSide: 1 } };
+    const pos = { positionId: Long.fromNumber(50), price: 1.3, tradeData: { symbolId: Long.fromNumber(GBP_ID), tradeSide: 1 } };
+    const rec = { position: [pos], order: [pending(1, 1.31, 'gold-scalp-a'), pending(2, 1.32, 'gold-intraday-b'), other, stranger] };
+    assert.deepEqual(exposuresNow(rec, GBP_ID, known, [], [], 1000, 5000), { symbol: 3, total: 4 });
+    assert.deepEqual(exposuresNow(rec, GBP_ID, known, [1], [], 1000, 5000), { symbol: 2, total: 3 });
+    const sent = [
+        { uuid: 'gold-intraday-b', symbolId: GBP_ID, at: 900 }, // already listed by the broker
+        { uuid: 'gold-swing-new', symbolId: GBP_ID, at: 900 }, // not listed yet
+        { uuid: 'gold-swing-old', symbolId: GBP_ID, at: -9000 }, // too old to be "in flight"
+        { uuid: 'gold-swing-eur', symbolId: 5, at: 900 },
+    ];
+    assert.deepEqual(exposuresNow(rec, GBP_ID, known, [], sent, 1000, 5000), { symbol: 4, total: 6 });
+    assert.deepEqual(exposuresNow(null, GBP_ID, known, [], [], 1000, 5000), { symbol: 0, total: 0 });
+});
+
 test('exposure unknown counts as full, never as zero', async () => {
     const { o } = bot(new Error('timeout'));
-    o.instruments = { profileBySymbolId: () => GBP };
     const one = await o.getOpenPositions(GBP, GBP_ID);
     assert.ok(one.count >= Number.MAX_SAFE_INTEGER);
     assert.ok((await o.getOpenPositionsAllInstruments()) >= Number.MAX_SAFE_INTEGER);

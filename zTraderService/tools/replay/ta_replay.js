@@ -3,8 +3,8 @@
  * round, the way the live loop calls it: same series sizes, same indicators, same session gate,
  * the clock pinned to each round. Every signal becomes an order that is filled and managed on the
  * 5-minute bars with the bot's own rules (STOP sent at market when price is through it, expiry,
- * breakeven at +1R, trail from +1.5R, one working order per mode, the first range break per side
- * per day). No AI, no companions (their series are not replayed, so the companion veto and its
+ * breakeven at +1R, trail from +1.5R, a scalp flat at 16:50 New York on its opening day, one working
+ * order per mode, the first range break per side per day). No AI, no companions (their series are not replayed, so the companion veto and its
  * ±1 confidence never fire) and no risk budget: this measures the entry rules alone.
  *
  *   python3 -I tools/replay/fetch_history.py /tmp/zt-hist 12     # broker bars, once
@@ -19,6 +19,7 @@
  *   --scalp-windows 120-300,480-660         session overrides, minutes of the New York day
  *   --intraday-window 150-420
  *   --min-confidence 6   --cooldown-bars 1
+ *   --scalp-flat 16:50                      New York time of the scalp time exit, as GOLD_SCALP_FLAT_ET (off = none)
  *   --base 1h                               step and fill on 1h bars instead of 5m (swing / position:
  *                                           the 1h history goes back years, the 5m history one year)
  *   --rr swing=1.5,position=2               override a mode's minimum R:R
@@ -44,6 +45,7 @@ const { sessionBlock } = require(path.join(ROOT, 'dist/gold/domain/session-gate'
 const { etParts } = require(path.join(ROOT, 'dist/gold/domain/market-hours'));
 const { INTERVAL_MS } = require(path.join(ROOT, 'dist/gold/domain/gold-modes'));
 const { isRangeBreak } = require(path.join(ROOT, 'dist/gold/ai/range-break-rules'));
+const { parseFlatTime, scalpFlatAt } = require(path.join(ROOT, 'dist/gold/domain/time-exit'));
 
 // ---------- arguments ----------
 const argv = process.argv.slice(2);
@@ -63,6 +65,7 @@ const FROM = opt('from') ? Date.parse(`${opt('from')}T00:00:00Z`) : -Infinity;
 const TO = opt('to') ? Date.parse(`${opt('to')}T23:59:59Z`) : Infinity;
 const MIN_CONF = parseInt(opt('min-confidence', '6'), 10);
 const COOLDOWN_BARS = parseInt(opt('cooldown-bars', '1'), 10);
+const SCALP_FLAT = parseFlatTime(opt('scalp-flat', '16:50'));
 const N_REASONS = parseInt(opt('reasons', '10'), 10);
 const OUT = opt('out');
 const QUIET = flag('quiet');
@@ -177,6 +180,10 @@ function seriesAt(data, tf, nBars, t) {
 function costOf(symbol, price) {
     return SPREAD[symbol] + COMMISSION * price;
 }
+/** when a position filled at fillTs is closed for time (live: timeExit() in gold-automate.service); null = never */
+function flatTime(mode, fillTs) {
+    return mode === 'scalp' && SCALP_FLAT != null ? scalpFlatAt(fillTs, SCALP_FLAT) : null;
+}
 
 /**
  * Advance one working order / open position through one closed 5m bar.
@@ -198,6 +205,7 @@ function step(o, bar, symbol) {
         if (!hit) return null;
         o.state = 'open';
         o.fillTs = bar.ts;
+        o.flatAt = flatTime(o.mode, o.fillTs);
         o.stop = o.sl;
         o.be = false;
         // the fill bar can also run the stop (order inside the bar unknown: count it as the loss)
@@ -205,10 +213,14 @@ function step(o, bar, symbol) {
         if (slHitNow) return close(o, o.stop, 'sl', bar.ts, symbol);
         return null;
     }
+    // the time exit fell in a gap of the data: out at the first price after it
+    if (o.flatAt != null && bar.ts >= o.flatAt) return close(o, buy ? bar.open : bar.open + sp, 'time', bar.ts, symbol);
     const slHit = buy ? bar.low <= o.stop : bar.high + sp >= o.stop;
     if (slHit) return close(o, o.stop, o.be ? (o.stop === o.beStop ? 'be' : 'trail') : 'sl', bar.ts, symbol);
     const tpHit = buy ? bar.high >= o.tp : bar.low + sp <= o.tp;
     if (tpHit) return close(o, o.tp, 'tp', bar.ts, symbol);
+    // time exit: flat at the close of the bar that ends at it (sells buy back at the ask)
+    if (o.flatAt != null && bar.ts + M5 >= o.flatAt) return close(o, buy ? bar.close : bar.close + sp, 'time', bar.ts, symbol);
     // management, as manageOpenPositions(): +1R → stop to entry +0.1R · from +1.5R trail 0.75R behind
     const best = buy ? bar.high : bar.low + sp;
     const progress = (o.dir * (best - o.entry)) / o.risk;
@@ -344,6 +356,7 @@ function replay(symbol, mode, data, sink) {
         };
         if (state === 'open') {
             order.fillTs = t;
+            order.flatAt = flatTime(mode, t);
             order.stop = d.sl;
             order.be = false;
         }
@@ -353,7 +366,7 @@ function replay(symbol, mode, data, sink) {
 }
 
 // ---------- report ----------
-const FILLED = new Set(['tp', 'sl', 'be', 'trail']);
+const FILLED = new Set(['tp', 'sl', 'be', 'trail', 'time']);
 function line(label, trades, weeks) {
     const f = trades.filter((t) => FILLED.has(t.outcome));
     const n = (o) => f.filter((t) => t.outcome === o).length;
@@ -364,7 +377,7 @@ function line(label, trades, weeks) {
     const tstat = f.length > 1 && sd > 0 ? mean / (sd / Math.sqrt(f.length)) : 0;
     return (
         `${label.padEnd(26)} orders ${String(trades.length).padStart(4)} fills ${String(f.length).padStart(4)}` +
-        ` (${(f.length / weeks).toFixed(1)}/wk) TP ${n('tp')} SL ${n('sl')} BE ${n('be')} trail ${n('trail')}` +
+        ` (${(f.length / weeks).toFixed(1)}/wk) TP ${n('tp')} SL ${n('sl')} BE ${n('be')} trail ${n('trail')} time ${n('time')}` +
         ` | win ${f.length ? ((100 * wins) / f.length).toFixed(0) : 0}% | ${sum >= 0 ? '+' : ''}${sum.toFixed(1)}R` +
         ` avg ${mean >= 0 ? '+' : ''}${mean.toFixed(2)}R t=${tstat.toFixed(1)}`
     );

@@ -20,6 +20,11 @@ const REASON: Record<string, { label: string; color: string; hint: string }> = {
     color: 'text.secondary',
     hint: 'Closed at market (dashboard, bot or broker app)',
   },
+  TIME: {
+    label: 'Time',
+    color: 'text.secondary',
+    hint: 'Closed by the bot at its time exit (scalp: end of the New York day)',
+  },
 };
 
 const when = (iso?: string) =>

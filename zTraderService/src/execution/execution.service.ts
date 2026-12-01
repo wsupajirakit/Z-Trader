@@ -7,6 +7,14 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { errorMessage } from '../common/utils/errors';
 import { demoContext } from '../common/demo/demo-context';
+/**
+ * ProtoOAExecutionType. A decoded event carries the number; order.log (JSON) shows the name.
+ * 4 is ORDER_REPLACED (a stop or target was amended), not a rejection.
+ */
+const ACCEPTED = new Set<unknown>([2, 'ORDER_ACCEPTED']);
+const FILLED = new Set<unknown>([3, 11, 'ORDER_FILLED', 'ORDER_PARTIAL_FILL']);
+const REJECTED = new Set<unknown>([7, 'ORDER_REJECTED']);
+
 @Injectable()
 export class ExecutionService {
     private readonly logger = new Logger(ExecutionService.name);
@@ -171,67 +179,94 @@ export class ExecutionService {
             this.logger.error(`Failed to write to order.log: ${errorMessage(e)}`);
         }
 
-        const uuid = payload.clientMsgId;
-        if (!uuid) return;
-
         const executionType = payload.executionType;
+        // The answer to a request carries its clientMsgId (our order uuid). A pending order that
+        // fills later arrives on its own: it is matched by the clientOrderId the order was sent
+        // with. A closing order (stop, target, close) is never an entry fill.
+        const uuid =
+            payload.clientMsgId ||
+            (FILLED.has(executionType) && !payload.order?.closingOrder ? payload.order?.clientOrderId : undefined);
+        if (!uuid) return;
 
         try {
             const positionId = payload.position?.positionId ? Number(payload.position.positionId) : undefined;
             const orderId = payload.order?.orderId ? Number(payload.order.orderId) : undefined;
             const identifiers = { ...(positionId && { positionId }), ...(orderId && { orderId }) };
 
-            switch (executionType) {
-                case 2: // ORDER_ACCEPTED
-                case 'ORDER_ACCEPTED':
-                    this.logger.log(`Order ${uuid} accepted (Type: ${executionType})`);
-                    await this.ordersService.updateOrderStatus(uuid, 'SUCCESS', {
-                        rawResponse: payload,
-                        ...identifiers,
+            if (ACCEPTED.has(executionType)) {
+                this.logger.log(`Order ${uuid} accepted (Type: ${executionType})`);
+                await this.ordersService.updateOrderStatus(uuid, 'SUCCESS', {
+                    rawResponse: payload,
+                    ...identifiers,
+                });
+            } else if (FILLED.has(executionType)) {
+                if (payload.order?.closingOrder) return; // a close, answered under its own request id
+                const entryPrice = Number(payload.order?.executionPrice || payload.position?.price || 0);
+                const orderDoc = await this.ordersService.findByUuid(uuid);
+                if (!orderDoc) return; // not an order of this service
+                this.logger.log(`Order ${uuid} FILLED at ${entryPrice} (Type: ${executionType})`);
+
+                // The legacy SCALPER dynamic stop was only ever reached through the event NAME, which
+                // a decoded event never carries. It stays unreachable: nothing has measured it.
+                if (executionType === 'ORDER_FILLED' && orderDoc.strategy === 'SCALPER' && positionId) {
+                    const side = payload.order?.tradeData?.tradeSide === 1 ? 'BUY' : 'SELL';
+                    this.trackedScalperPositions.set(positionId, {
+                        symbolId: Number(payload.order?.tradeData?.symbolId || 41),
+                        side: side,
+                        entryPrice: entryPrice,
+                        breakevenMoved: false,
+                        trailingActivated: false,
+                        lastTrailingSl: 0,
+                        pipsFactor: 0.01, // Assuming strictly XAUUSD Scalper
                     });
-                    break;
-                case 'ORDER_FILLED': {
-                    const entryPrice = payload.order?.executionPrice || payload.position?.price || 0;
-                    this.logger.log(`Order ${uuid} FILLED at ${entryPrice} (Type: ${executionType})`);
-
-                    const orderDoc = await this.ordersService.findByUuid(uuid);
-                    if (orderDoc && orderDoc.strategy === 'SCALPER' && positionId) {
-                        const side = payload.order?.tradeData?.tradeSide === 1 ? 'BUY' : 'SELL';
-                        this.trackedScalperPositions.set(positionId, {
-                            symbolId: Number(payload.order?.tradeData?.symbolId || 41),
-                            side: side,
-                            entryPrice: entryPrice,
-                            breakevenMoved: false,
-                            trailingActivated: false,
-                            lastTrailingSl: 0,
-                            pipsFactor: 0.01, // Assuming strictly XAUUSD Scalper
-                        });
-                        this.logger.log(`[SCALPER] Tracking active position ${positionId} for dynamic SL.`);
-                    }
-
-                    if (payload.position?.positionStatus === 'POSITION_STATUS_CLOSED') {
-                        if (positionId) this.trackedScalperPositions.delete(positionId);
-                    }
-
-                    await this.ordersService.updateOrderStatus(uuid, 'SUCCESS', {
-                        rawResponse: payload,
-                        entryPrice,
-                        ...identifiers,
-                    });
-                    break;
+                    this.logger.log(`[SCALPER] Tracking active position ${positionId} for dynamic SL.`);
                 }
-                case 4: // ORDER_REJECTED
-                case 'ORDER_REJECTED':
-                    this.logger.error(`Order ${uuid} rejected by cTrader. Code: ${payload.errorCode}`);
-                    await this.ordersService.updateOrderStatus(uuid, 'FAILED', {
-                        rawResponse: payload,
-                        message: payload.errorCode,
-                    });
-                    break;
+
+                await this.ordersService.updateOrderStatus(uuid, 'SUCCESS', {
+                    rawResponse: payload,
+                    entryPrice,
+                    ...identifiers,
+                });
+            } else if (REJECTED.has(executionType)) {
+                await this.orderRefused(uuid, String(payload.errorCode || 'rejected'), payload);
             }
         } catch (error) {
             this.logger.error(`Failed to update order status for ${uuid}: ${errorMessage(error)}`);
         }
+    }
+
+    /**
+     * ProtoOAOrderErrorEvent for a request nobody was waiting on: a new order the broker refused
+     * outright (bad stop distance, no margin, market closed). Without this the order record stayed
+     * PROCESSING for ever and nothing was reported.
+     */
+    @OnEvent('ctrader.order_error')
+    async handleOrderError(payload: any) {
+        try {
+            const logPath = path.join(process.cwd(), 'order.log');
+            fs.appendFileSync(logPath, `[${new Date().toISOString()}] ${JSON.stringify(payload)}\n`, {
+                encoding: 'utf8',
+            });
+        } catch (e) {
+            this.logger.error(`Failed to write to order.log: ${errorMessage(e)}`);
+        }
+        const uuid = payload?.clientMsgId;
+        if (!uuid) return; // logged by the cTrader service; no order record to mark
+        const why = [payload.errorCode, payload.description].filter(Boolean).join(': ') || 'no reason given';
+        try {
+            await this.orderRefused(String(uuid), why, payload);
+        } catch (error) {
+            this.logger.error(`Failed to update order status for ${uuid}: ${errorMessage(error)}`);
+        }
+    }
+
+    private async orderRefused(uuid: string, why: string, payload: unknown) {
+        const doc = await this.ordersService.updateOrderStatus(uuid, 'FAILED', { rawResponse: payload, message: why });
+        if (!doc) return; // the refusal of a request that was not one of our orders
+        this.logger.error(`Order ${uuid} refused by cTrader: ${why}`);
+        // the message goes out as HTML: one bare < or & would make Telegram drop it
+        const safe = why.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        await this.telegramService.notifyError(`Order ${uuid} was refused by the broker: ${safe}`);
     }
 
     @OnEvent('indicators.updated')

@@ -50,7 +50,16 @@ import {
     seriesKey,
     usdPerUnitMovePerLot,
 } from './domain/instruments';
-import { duplicateOf, workingEntries, type ReconcileLike } from './domain/working-orders';
+import {
+    duplicateOf,
+    exposuresNow,
+    pendingPrice,
+    workingEntries,
+    type ReconcileLike,
+    type SentOrder,
+} from './domain/working-orders';
+import { mergeTick, type Tick } from './domain/ticks';
+import { parseFlatTime, scalpFlatAt } from './domain/time-exit';
 import { errorMessage } from '../common/utils/errors';
 import { DomainError, OrderSkipped } from './domain/domain-error';
 import { demoContext } from '../common/demo/demo-context';
@@ -151,6 +160,14 @@ const STALE_TICK_MS = 90_000; // market open but price unchanged for 90 s = sile
 const SPOT_RESUB_COOLDOWN_MS = 60_000; // avoid re-subscribing on every tick
 /** a new entry this close (in pips) to a working order or position on the same side is the same setup */
 const DUPLICATE_PIPS = 3;
+/** an order sent this recently may not be in the broker's reconcile yet: it still counts as an exposure */
+const IN_FLIGHT_MS = 5_000;
+/** the longest one order waits for the one before it; every broker call inside has its own timeout */
+const PLACE_WAIT_MS = 60_000;
+/** how long the memory of a sent order is kept (a refusal arrives within seconds) */
+const SENT_ORDER_TTL_MS = 3_600_000;
+/** pause between two attempts to close the same position at its time exit */
+const FLAT_RETRY_MS = 5 * 60_000;
 
 @Injectable()
 export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
@@ -189,6 +206,12 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
     private runtimeEnabled: boolean | null = null;
     private runtimeModes: GoldMode[] | null = null;
     private runtimeInstruments: string | null = null; // comma-separated keys, null = only the active instrument
+    /** orders this process sent, by uuid: what the send used up, until the broker has had time to refuse it */
+    private sentOrders = new Map<string, SentOrder & { key: string; mode: GoldMode }>();
+    /** orders go out one at a time (see placeOrder) */
+    private placeChain: Promise<unknown> = Promise.resolve();
+    /** time exits asked for: positionId -> time of the last attempt and whether a failure was reported */
+    private flatTried = new Map<number, { at: number; told: boolean }>();
 
     constructor(
         private configService: ConfigService,
@@ -261,7 +284,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
     // Map แทน field เดี่ยวเพราะ loop วนหลายตราสารพร้อมกันได้ (enabledInstruments())
     // และ applyAssist/applyProposal ต้องเทียบ entry กับราคาตลาด "ของตราสารที่กำลังวิเคราะห์"
     // ไม่ใช่ราคาที่ค้างมาจากตราสารอื่นที่ tick รอบก่อนบังเอิญไปแตะ
-    private ticks = new Map<string, { bid: number; ask: number; at: number }>();
+    private ticks = new Map<string, Tick>();
 
     @OnEvent('ctrader.spot')
     onSpot(payload: any) {
@@ -271,9 +294,14 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
         // วนหลายตราสารพร้อมกัน แต่ละตัวต้องมีราคาสดของตัวเองไว้ใช้ตอนวิเคราะห์
         const prof = this.instruments.profileBySymbolId(symbolId);
         if (!prof) return; // unknown symbol (e.g. extra klines gateway subscription), not for the gold bot
-        const bid = num(payload.bid) / 100_000;
-        const ask = num(payload.ask) / 100_000;
-        if (bid > 0) this.ticks.set(prof.key, { bid, ask: ask || bid, at: Date.now() });
+        // an event carries only the side that changed: the other one keeps its last value (ticks.ts)
+        const tick = mergeTick(
+            this.ticks.get(prof.key),
+            num(payload.bid) / 100_000,
+            num(payload.ask) / 100_000,
+            Date.now(),
+        );
+        if (tick) this.ticks.set(prof.key, tick);
     }
 
     /** ราคาสดของตราสารที่ระบุ — ไม่ระบุ = ตัว active ปัจจุบัน (พฤติกรรมเดิม) */
@@ -764,9 +792,12 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                 `AI confidence ${pr.confidence}/10 is below the ${this.aiStrictness()} strictness threshold ${minAi} — no trade`,
             );
         }
-        const { entry, sl, tp1 } = pr;
-        if (entry == null || sl == null || tp1 == null)
+        if (pr.entry == null || pr.sl == null || pr.tp1 == null)
             return no('AI proposed a trade but the price levels are incomplete');
+        // the AI answers with free decimals; orders carry prices at the symbol's digits
+        const entry = roundPrice(p, pr.entry);
+        const sl = roundPrice(p, pr.sl);
+        const tp1 = roundPrice(p, pr.tp1);
 
         const isBuy = pr.order_type.startsWith('BUY');
         if ((isBuy && sl >= entry) || (!isBuy && sl <= entry)) {
@@ -829,7 +860,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             entry,
             sl,
             tp1,
-            tp2: pr.tp2,
+            tp2: pr.tp2 == null ? pr.tp2 : roundPrice(p, pr.tp2),
             rr_tp1: Number(rr.toFixed(2)),
             // เทียบเท่าเพดานของ TA เพื่อให้ผ่านด่าน min_confidence ด้วยมาตรฐานเดียวกัน
             confidence: Math.min(TA_MAX_CONFIDENCE, pr.confidence),
@@ -1320,6 +1351,8 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                 rr_min: rrMin,
                 period_min: MODE_CFG[mode].periodMin,
                 tradable_modes: this.tradableModesFor(p),
+                flat_et:
+                    mode === 'scalp' && this.scalpFlatMinute() != null ? this.cfg('GOLD_SCALP_FLAT_ET', '16:50') : null,
             },
             engine: this.engine(),
             data_source: this.configService.get<string>('GOLD_DATA_SOURCE', 'local').toLowerCase(),
@@ -1489,6 +1522,9 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
         const num = (v: any) => (typeof v === 'number' ? v : Number(v?.toString?.() ?? v ?? 0));
         const rec = await this.ctraderService.getPositions();
         const all = (rec?.position ?? []) as any[];
+        for (const id of [...this.flatTried.keys()]) {
+            if (!all.some((pos) => num(pos.positionId) === id)) this.flatTried.delete(id);
+        }
         if (!all.length) return;
 
         const orders = await this.ordersService.findByPositionIds(all.map((p) => num(p.positionId)));
@@ -1534,6 +1570,8 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             const symbolId = num(pos.tradeData?.symbolId);
             const prof = this.instruments.profileBySymbolId(symbolId);
             if (!prof) continue; // position of an unknown symbol — leave it alone
+            // a scalp past its time exit is closed, not managed
+            if (await this.timeExit(pid, pos, o, prof)) continue;
             const px = await lastPrice(symbolId);
             if (px == null) continue;
             const entry = num(pos.price) || o.price;
@@ -1579,6 +1617,55 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             }
             this.posMgr.set(pid, stt);
         }
+    }
+
+    /** New York minute of the scalp time exit (GOLD_SCALP_FLAT_ET, "HH:MM"); null = no time exit ("off") */
+    private scalpFlatMinute(): number | null {
+        return parseFlatTime(this.cfg('GOLD_SCALP_FLAT_ET', '16:50'));
+    }
+
+    /**
+     * Close a scalp position that has reached its time exit (domain/time-exit.ts). True when the
+     * position is due, whether or not the close went through: with the market closed it waits for
+     * the reopen, and a refused close is tried again every few minutes.
+     */
+    private async timeExit(
+        pid: number,
+        pos: any,
+        o: { uuid: string; mode?: string | null },
+        prof: InstrumentProfile,
+    ): Promise<boolean> {
+        const flatMin = this.scalpFlatMinute();
+        if (flatMin == null || String(o.mode ?? '').toUpperCase() !== 'SCALP') return false;
+        const num = (v: any) => (typeof v === 'number' ? v : Number(v?.toString?.() ?? v ?? 0));
+        const openedAt = num(pos.tradeData?.openTimestamp);
+        if (!(openedAt > 0)) return false;
+        const now = Date.now();
+        if (now < scalpFlatAt(openedAt, flatMin)) return false;
+        if (!marketStatus(new Date(now), prof.hours).open) return true;
+        const tried = this.flatTried.get(pid);
+        if (tried && now - tried.at < FLAT_RETRY_MS) return true;
+        const at = this.cfg('GOLD_SCALP_FLAT_ET', '16:50');
+        try {
+            // the trade ledger reads this mark to label the close TIME instead of MANUAL
+            await this.ordersService.attachMeta(o.uuid, { timeExitAt: new Date(now) });
+            await this.ctraderService.closePosition(pid, num(pos.tradeData?.volume));
+            this.flatTried.set(pid, { at: now, told: true });
+            this.posMgr.delete(pid);
+            this.logger.log(`[${prof.key} TIME] scalp position ${pid} closed at its time exit (${at} New York)`);
+            await this.telegramService.notifyOrderSuccess(
+                `⏱ [${prof.key}] scalp position ${pid} closed at its time exit (${at} New York)`,
+            );
+        } catch (e) {
+            this.flatTried.set(pid, { at: now, told: true });
+            this.logger.error(`[${prof.key} TIME] could not close scalp position ${pid}: ${errorMessage(e)}`);
+            if (!tried?.told) {
+                await this.telegramService.notifyError(
+                    `[${prof.key}] scalp position ${pid} is past its time exit (${at} New York) and could not be closed: ${this.esc(errorMessage(e))}. Trying again every ${FLAT_RETRY_MS / 60_000} minutes.`,
+                );
+            }
+        }
+        return true;
     }
 
     isEnabled(): boolean {
@@ -2757,7 +2844,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             });
             for (const o of pending) {
                 const side = o.tradeData?.tradeSide === 1 ? 'BUY' : 'SELL';
-                const px = o.limitPrice ?? o.stopPrice ?? '-';
+                const px = pendingPrice(o) || '-';
                 parts.push(`(pending) ${side} ${lotsOf(o.tradeData)} lots @ ${px}`);
             }
             return { count: mine.length + pending.length, summary: parts.join(' | ') };
@@ -2991,13 +3078,39 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
         }
     }
 
-    private async placeOrder(
+    /**
+     * Orders go out one at a time. Rounds of several instruments finish within seconds of each
+     * other, and each read the exposure caps when it started, so two of them could take the same
+     * last free slot. Inside the queue the caps are read again from the broker (placeOrderNow).
+     */
+    private placeOrder(
         mode: GoldMode,
         d: GoldDecision,
         sizeCap: GoldSize | null,
         p: InstrumentProfile,
         symbolId: number,
         trace: RoundTrace | null = null,
+    ): Promise<string> {
+        const before = this.placeChain;
+        const turn = new Promise<void>((resolve) => {
+            const giveUp = setTimeout(resolve, PLACE_WAIT_MS);
+            void before.then(() => {
+                clearTimeout(giveUp);
+                resolve();
+            });
+        });
+        const run = turn.then(() => this.placeOrderNow(mode, d, sizeCap, p, symbolId, trace));
+        this.placeChain = run.catch(() => undefined);
+        return run;
+    }
+
+    private async placeOrderNow(
+        mode: GoldMode,
+        d: GoldDecision,
+        sizeCap: GoldSize | null,
+        p: InstrumentProfile,
+        symbolId: number,
+        trace: RoundTrace | null,
     ): Promise<string> {
         const side = d.order_type.startsWith('BUY') ? 'BUY' : 'SELL';
         // one breakout trade per side per day (scalp #2 / intraday #2). The replay that justifies
@@ -3022,29 +3135,39 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
         } catch (e) {
             throw new DomainError(`no order: could not read working orders (${errorMessage(e)})`);
         }
-        const stale = workingEntries(rec, symbolId).filter(
-            (w) => w.kind === 'pending' && w.clientOrderId.startsWith(`gold-${mode}-`),
+        const working = workingEntries(rec, symbolId);
+        const stale = working.filter((w) => w.kind === 'pending' && w.clientOrderId.startsWith(`gold-${mode}-`));
+
+        // the exposure caps once more, now that it is this order's turn: the round read them before
+        // the analysis, and another round may have sent an order since. The order this one replaces
+        // does not count; an order sent moments ago counts even if the broker does not list it yet.
+        const maxOpen = parseInt(this.cfg('GOLD_MAX_OPEN_POSITIONS', '20'), 10);
+        const maxOpenTotal = parseInt(this.cfg('GOLD_MAX_OPEN_POSITIONS_TOTAL', '0'), 10);
+        const exposures = exposuresNow(
+            rec,
+            symbolId,
+            (id) => maxOpenTotal > 0 && !!this.instruments.profileBySymbolId(id),
+            stale.map((w) => w.id),
+            [...this.sentOrders.values()],
+            Date.now(),
+            IN_FLIGHT_MS,
         );
-        for (const w of stale) {
-            try {
-                await this.ctraderService.cancelOrder(w.id);
-            } catch (e) {
-                throw new DomainError(
-                    `no order: could not cancel the previous ${mode} order ${w.id} (${errorMessage(e)})`,
-                );
-            }
-            this.logger.log(`[${mode}] cancelled stale pending order ${w.id} (replaced by new round)`);
-        }
-        // whatever is still working (other modes, or orders the broker returned without our id)
-        // must not already hold this same setup
-        if (d.entry != null) {
-            const left = workingEntries(rec, symbolId).filter((w) => !stale.some((x) => x.id === w.id));
-            const dup = duplicateOf(
-                left,
-                d.order_type.startsWith('BUY') ? 'BUY' : 'SELL',
-                d.entry,
-                p.pip * DUPLICATE_PIPS,
+        if (exposures.symbol >= maxOpen) {
+            throw new OrderSkipped(
+                `${p.key} now has ${exposures.symbol} open exposures (open positions + pending orders) >= limit ${maxOpen} — another order went out while this round was running`,
             );
+        }
+        if (maxOpenTotal > 0 && exposures.total >= maxOpenTotal) {
+            throw new OrderSkipped(
+                `all instruments combined now have ${exposures.total} open exposures >= total limit ${maxOpenTotal} — another order went out while this round was running`,
+            );
+        }
+
+        // whatever stays working (other modes, open positions, orders the broker returned without
+        // our id) must not already hold this same setup
+        if (d.entry != null) {
+            const left = working.filter((w) => !stale.some((x) => x.id === w.id));
+            const dup = duplicateOf(left, side, d.entry, p.pip * DUPLICATE_PIPS);
             if (dup) {
                 throw new OrderSkipped(
                     `the same setup is already working (${dup.kind} ${dup.id} ${dup.side} @ ${dup.price})`,
@@ -3079,7 +3202,23 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                 }
             }
         }
-        const sizing = this.sizeOrder(d.size, sizeCap, d.entry, d.sl, p);
+
+        // every check that can skip this order has run: only now does the previous order of this
+        // mode go. Cancelled any earlier, a skipped round left nothing working at all.
+        for (const w of stale) {
+            try {
+                await this.ctraderService.cancelOrder(w.id);
+            } catch (e) {
+                throw new DomainError(
+                    `no order: could not cancel the previous ${mode} order ${w.id} (${errorMessage(e)})`,
+                );
+            }
+            this.logger.log(`[${mode}] cancelled stale pending order ${w.id} (replaced by new round)`);
+        }
+
+        // a STOP sent at market fills near the market price, not at the planned entry: the distance
+        // to the stop, and with it the lot size, is measured from there (it was up to 25% short)
+        const sizing = this.sizeOrder(d.size, sizeCap, orderType === 'MARKET' ? price : d.entry, d.sl, p);
         const volume = sizing.lots;
         if (trace) trace.sizing = sizing;
 
@@ -3148,11 +3287,55 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
         }
 
         await this.executionService.executeOrder(orderParams);
+        this.rememberSent(uuid, p, symbolId, mode);
         if (breakoutKey) {
             this.breakoutDone.set(breakoutKey, today);
             this.persistDayState();
         }
         return uuid;
+    }
+
+    private rememberSent(uuid: string, p: InstrumentProfile, symbolId: number, mode: GoldMode) {
+        const now = Date.now();
+        for (const [k, v] of this.sentOrders) if (now - v.at > SENT_ORDER_TTL_MS) this.sentOrders.delete(k);
+        this.sentOrders.set(uuid, { uuid, symbolId, at: now, key: p.key, mode });
+    }
+
+    /** the broker refused a new order outright (ProtoOAOrderErrorEvent) */
+    @OnEvent('ctrader.order_error')
+    onOrderError(e: any) {
+        const why = [e?.errorCode, e?.description].filter(Boolean).join(': ') || 'no reason given';
+        this.orderRefused(String(e?.clientMsgId ?? ''), why);
+    }
+
+    /** ... or accepted it and rejected it afterwards (ProtoOAExecutionType ORDER_REJECTED = 7) */
+    @OnEvent('ctrader.execution')
+    onBrokerExecution(e: any) {
+        if (e?.executionType !== 7 && e?.executionType !== 'ORDER_REJECTED') return;
+        this.orderRefused(String(e?.clientMsgId ?? e?.order?.clientOrderId ?? ''), String(e?.errorCode || 'rejected'));
+    }
+
+    /**
+     * An order of this bot did not reach the market: the scalp count of the day gets its slot back
+     * and the activity log says so. The day's first break stays used — a later round would enter
+     * the same move at another level, which is not the trade the replay measured.
+     */
+    private orderRefused(uuid: string, why: string) {
+        const sent = this.sentOrders.get(uuid);
+        if (!sent) return;
+        this.sentOrders.delete(uuid);
+        const today = new Date().toISOString().slice(0, 10);
+        const c = this.scalpCount.get(sent.key);
+        if (sent.mode === 'scalp' && c && c.day === today && c.count > 0) {
+            this.scalpCount.set(sent.key, { day: today, count: c.count - 1 });
+            this.persistDayState();
+        }
+        this.logger.error(`[${sent.key}/${sent.mode}] order ${uuid} was refused by the broker: ${why}`);
+        this.activity.push(
+            'error',
+            `order ${uuid.slice(-8)} refused by the broker: ${why}`,
+            `${sent.key}/${sent.mode}`,
+        );
     }
 
     private async notify(mode: GoldMode, d: GoldDecision, headline: string, p: InstrumentProfile = this.profile) {

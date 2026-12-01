@@ -5,7 +5,8 @@ export type TradeDocument = Trade & Document;
 
 export type TradeStatus = 'OPEN' | 'CLOSED';
 /** TP / SL = the position's own take-profit or stop-loss; MANUAL = a market close (dashboard, bot or broker app) */
-export type CloseReason = 'TP' | 'SL' | 'MANUAL';
+/** TIME = closed by the bot at its time exit (scalp: end of the New York day) */
+export type CloseReason = 'TP' | 'SL' | 'MANUAL' | 'TIME';
 
 /**
  * One row per cTrader position, every instrument, kept forever: when it filled, how it closed and

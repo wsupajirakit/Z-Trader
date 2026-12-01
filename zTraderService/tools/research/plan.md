@@ -206,3 +206,77 @@ Monthly holds make the spread small in R; nightly financing is charged by the co
   skipped (EURUSD 29 trades in 59 months). The exit is now 16:20 New York, 10 minutes before the
   next decision, so every month trades and pays a full round trip. Same rule otherwise; the first
   run is reported too.
+
+## Addendum E — registered 1 Dec 2026 18:38 +07, before any of these numbers was computed
+Reason: the owner asked which part of the bot's code should be adjusted so that it wins. The entry
+rules were measured (F0) and 115 new rules failed. What has never been measured is what the code
+does AFTER the entry (break-even, trailing, no time exit) and the confidence gate that the Balanced
+profile switched on (minimum confidence 7). Both are tested on the bot's own replayed entries.
+Not new entry rules; the entries, levels and costs are those of f0/*.jsonl.gz, unchanged.
+
+Data: every filled order of the F0 replay. "Traded" = scalp #2 (EURUSD, GBPUSD, USDJPY), intraday #2
+(the same + XAUUSD), swing (the three FX pairs). "Untuned" = the seven cloned pairs (f0/clones).
+Each fill is re-simulated from its fill bar on the same 5-minute bid bars with the mechanics of
+tools/replay/ta_replay.js (stop before target in a bar, fill-bar stop = loss, management from the
+bar after it happens, same spread and commission). Check before reading any variant: variant M0
+must reproduce the stored F0 outcome and R of every trade; mismatches are reported.
+Splits by fill time: train 2018-2022, validation 2023-2024. Trades filled in 2025-2026 are not
+read unless a variant passes, and that period is no longer a clean hold-out (F0 and addendum C).
+t = day-clustered: sum of daily sums / sqrt(sum of squared daily sums), days = UTC fill dates.
+
+### E1 — management after the entry (paired against the current rule on identical entries)
+- M0 current: at +1R the stop goes to entry +0.1R; from +1.5R it trails 0.75R behind (0.25R steps).
+- M1 fixed: no break-even, no trailing; stop or target only.
+- M2 be-only: the +1R break-even step, no trailing.
+- M3 trail-only: no break-even step; from +1.5R trail 0.75R behind.
+- M4 no-tp: M0 without the target (the trailing stop ends the trade).
+- M5 tp1: target at +1R, original stop, nothing else.
+- M6 day-flat (scalp, intraday): M0, and flat at 16:50 New York on the day of the fill.
+- M7 london-flat (scalp, intraday): M0, and flat at 11:00 New York on the day of the fill.
+- M8 friday-flat: M0, and flat at 16:50 New York on Friday of the fill's week.
+Time exits close at the bid close of the bar ending at that time (sells pay the spread).
+22 comparisons: scalp and intraday M1-M8, swing M1-M5 and M8.
+A change of management is supported only if ALL hold on the traded pairs: (1) train: mean of
+d = R(variant) - R(M0) > 0 with t >= 2; (2) validation: mean d > 0 and its one-sided p passes
+Benjamini-Hochberg q = 0.10 over the validation p-values of all 142 registered variants (115 + the
+27 of this addendum; a variant failing step 1 enters with p = 1); (3) mean d > 0 on the untuned
+pairs in both periods. "Supported" means "loses less or wins more than M0". It is called an edge
+only if the variant's own mean R is > 0 with t >= 2 in train and > 0 with the same BH rule in
+validation. Reported for every variant: trades, win rate, mean R, mean d, t, both groups.
+
+### E2 — the confidence gate (what trades now that minimum confidence is 7)
+TA confidence: scalp #2 = 6; intraday #2 = 6, +1 when the 1h EMAs agree, +1 when RVOL >= 1.2. The
+live code then adds the companion step, which the replay never had: score = sum of weight x
+sign(trend) over the companions present, rounded to 0.5; aligned = score x direction; >= +1 gives
+confidence +1, <= -1 gives -1 and half size, <= -2 cancels the trade. With minimum confidence 7 a
+scalp #2 trades only when aligned >= +1.
+- E2a (no new data): intraday #2 by TA confidence 6 / 7 / 8. Informative if mean R(conf >= 7) -
+  mean R(conf 6) > 0 with t >= 2 in train and > 0 with one-sided p < 0.05 in validation, and the
+  same sign on the untuned pairs.
+- E2b companion proxy, computed at each F0 signal from broker bars with the live weights and the
+  live rounding: DXY = the ICE formula on EURUSD, USDJPY, GBPUSD, USDCAD, USDCHF (no USDSEK, 4.2%);
+  peers from their own bars; SPY = US500 in New York cash hours only; NIKKEI = JP225 in Tokyo cash
+  hours only; WTI = XTIUSD. US10Y and VIX do not exist in the data and are left out, as the live
+  code does when a series is missing. Trend = (close > EMA20) + (EMA20 > EMA50) on the last closed
+  15m (scalp) or 1h (intraday) bar. Buckets: boost (aligned >= +1), neutral, against (<= -1).
+  Four tests, scalp and intraday each: (i) the gate is informative: mean R(boost) - mean R(rest)
+  > 0, t >= 2 in train and one-sided p < 0.05 in validation; (ii) the rule that trades now is
+  green: mean R of the trades that pass confidence >= 7 after the step (and are not cancelled) > 0
+  with t >= 2 in train and > 0 in validation under the BH rule above.
+  Untuned check for E2b: AUDUSD, NZDUSD, USDCAD, USDCHF with DXY alignment only (the crosses have
+  no meaningful companion table). This is a proxy: a pass or a fail says how dollar / peer / equity
+  trend alignment did, not exactly how the live gate with US10Y and VIX would have done.
+- 5 comparisons (E2a, E2b x 4). Addendum total 27.
+
+### E3 — code defects (no statistics)
+Re-check of the defect list in notes/pipeline-map.md section 11 against the current code, plus any
+new ones found while reading (e.g. rounding of the companion score). Reported as defects with the
+expected direction of their effect, not as tested improvements.
+- Result (1 Dec 2026 18:47 +07): M0 reproduced the stored outcome and R of all 17,931 fills (6,021
+  traded, 11,910 untuned). None of the 27 comparisons passed its training-years condition, so the
+  validation step decides nothing and the 2025-2026 fills were not read. Largest training t: swing
+  no-tp d +0.055R, t 1.9 (validation -0.016R). Numbers: docs/strategy-research.md; scripts
+  tools/replay/mgmt_ablation.js, mgmt_table.py, gate_check.py.
+- Time correction (same day): the header first said 18:40 and the result line 19:25; neither was
+  read from the clock. From the session log: addendum written 18:38:27, E1 run 18:39:38, E2 run
+  18:41:05, result written 18:47 (all +07). The addendum was written before both runs.

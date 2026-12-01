@@ -27,7 +27,8 @@ service trades a **DEMO** account by default. LIVE needs two explicit switches (
   market hours (gold and FX sessions, the daily maintenance break, weekends) and pauses and resumes on its own.
 - **Risk limits.** Risk-based sizing (fixed USD per trade, converted per instrument's pip value), per-instrument
   lot caps, open-position caps per instrument and in total, a daily loss stop, a cooldown after a loss, a
-  scalp-per-day cap, and a breakeven/trailing manager. Settings changed from the dashboard are persisted so
+  scalp-per-day cap, a breakeven/trailing manager and a time exit for scalp positions (flat at 16:50 New York
+  on the day they were opened). Settings changed from the dashboard are persisted so
   that a restart can never silently fall back to looser `.env` values. **Risk profiles** (built-in
   Conservative / Balanced / Aggressive / Micro account, plus saved ones; amounts in USD or % of the balance)
   apply a whole set at once through the same validated path, and are audited.
@@ -249,6 +250,7 @@ Every key is listed and commented in [.env.example](.env.example). The ones that
 | `GOLD_AUTOMATE_ENABLED` | `false` | start the loop at boot |
 | `GOLD_INSTRUMENTS`, `GOLD_MODES`, `TRADE_INSTRUMENT` | | what to trade |
 | `GOLD_RISK_USD_PER_TRADE`, `GOLD_DAILY_MAX_LOSS_USD`, `GOLD_MAX_OPEN_POSITIONS*`, `GOLD_MAX_LOT*` | | risk limits (also editable from the dashboard) |
+| `GOLD_SCALP_FLAT_ET` | `16:50` | New York time at which a scalp position is closed on the day it was opened; `off` = no time exit |
 | `GOLD_ENGINE`, `GOLD_AI_MODE`, `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `GOLD_AI_MAX_CALLS_PER_DAY` | `ta`, `off` | AI engine, role and budget |
 | `GOLD_ARCHIVE_DIR`, `GOLD_SETTINGS_FILE` | `./archive`, `./data/runtime-settings.json` | on-disk state; mount these in containers. `day-state.json` is written next to the settings file: today's first-break signals, breakouts placed and scalp count, so a restart does not enter the same break twice |
 | `ACTOR_URL` | unset | zTraderActor base URL for the Strategy page (unset = the page shows "not connected") |

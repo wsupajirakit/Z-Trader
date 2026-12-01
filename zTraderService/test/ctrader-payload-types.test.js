@@ -228,6 +228,31 @@ test('closing a position goes out as 2111 and a refusal rejects', async () => {
     );
 });
 
+test('a new order the broker refuses outright is passed on, not dropped', async () => {
+    // a new order is sent without waiting for an answer, so its refusal (2132) answers no pending request
+    await withBroker(
+        (ws, msg) =>
+            ws.send(
+                frame(
+                    'ProtoOAOrderErrorEvent',
+                    ORDER_ERROR_EVENT,
+                    { ctidTraderAccountId: 1, errorCode: 'TRADING_BAD_STOPS', description: 'Stop loss is too close' },
+                    msg.clientMsgId,
+                ),
+            ),
+        async (svc) => {
+            const events = [];
+            svc.eventEmitter = { emit: (name, payload) => events.push({ name, payload }) };
+            svc.send('ProtoOANewOrderReq', { ctidTraderAccountId: 1, symbolId: 1, orderType: 3, tradeSide: 1, volume: 100000, stopPrice: 1.1 }, 'gold-scalp-test');
+            await until(() => events.length > 0, 2000, 'the order error event');
+            assert.equal(events[0].name, 'ctrader.order_error');
+            assert.equal(events[0].payload.clientMsgId, 'gold-scalp-test');
+            assert.equal(events[0].payload.errorCode, 'TRADING_BAD_STOPS');
+            assert.equal(events[0].payload.description, 'Stop loss is too close');
+        },
+    );
+});
+
 test('the account request goes out as 2121 and its answer (2122) decodes to the balance', async () => {
     await withBroker(
         (ws, msg) =>

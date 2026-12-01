@@ -89,6 +89,18 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
         return o ? { orderUuid: o.uuid, mode: o.mode, strategy: o.strategy } : {};
     }
 
+    /**
+     * The bot closed this position itself at its time exit: its order record carries the moment it
+     * asked (timeExitAt), and the close followed within two minutes. Read from the record because
+     * a market close by the bot looks exactly like a close by hand in the broker's event.
+     */
+    private async closedForTime(positionId: number, closedAt: Date): Promise<boolean> {
+        const o = await this.orders.findOne({ positionId }, { timeExitAt: 1 }).lean().exec();
+        const asked = o?.timeExitAt ? new Date(o.timeExitAt).getTime() : 0;
+        const dt = closedAt.getTime() - asked;
+        return asked > 0 && dt >= -5_000 && dt <= 120_000;
+    }
+
     /** an opening fill: the position now exists and runs */
     async recordOpen(deal: CtDeal, position?: CtPosition) {
         const positionId = num(deal.positionId);
@@ -131,7 +143,7 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
         const closedLots = prof.lots(num(d.closedVolume ?? deal.filledVolume));
         const closePrice = num(deal.executionPrice);
         const closedAt = new Date(num(deal.executionTimestamp) || Date.now());
-        const reason = closeReason(order, closePrice);
+        const reason = (await this.closedForTime(positionId, closedAt)) ? 'TIME' : closeReason(order, closePrice);
         // the opening fill may predate the ledger: create the row from what the closing deal knows
         await this.trades.updateOne(
             { positionId },

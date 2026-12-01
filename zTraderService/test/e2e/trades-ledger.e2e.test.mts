@@ -182,6 +182,43 @@ describe('trade ledger', () => {
         assert.deepEqual(out.summary, { open: 1, closed: 1, wins: 1, net_usd: 9.6, gross_usd: 10.08 });
     });
 
+    it('a close the bot asked for at its time exit is named TIME, also when read back from history', async () => {
+        const orders = conn.model('Order', OrderSchema);
+        const closedAt = Number(XAU_CLOSE_TP.deal.executionTimestamp);
+        await orders.deleteMany({});
+        await orders.create({
+            uuid: 'gold-scalp-time',
+            symbol: 'XAUUSD',
+            volume: 0.02,
+            orderType: 'MARKET',
+            side: 'SELL',
+            strategy: 'GOLD_AI',
+            mode: 'SCALP',
+            positionId: 691427255,
+            timeExitAt: new Date(closedAt - 800),
+        });
+        const reasonOf = async () => (await trades.findOne({ positionId: 691427255 }).lean()).closeReason;
+        // the broker's event for a close by the bot is a plain market close
+        const marketClose = { ...XAU_CLOSE_TP, order: { orderType: 1, closingOrder: true } };
+        await ledger.onExecution(XAU_OPEN);
+        await ledger.onExecution(marketClose);
+        assert.equal(await reasonOf(), 'TIME');
+
+        // read back from the deal history, where no closing order is known
+        await trades.deleteMany({});
+        ctrader.deals = [XAU_OPEN.deal, XAU_CLOSE_TP.deal];
+        await ledger.reconcile();
+        assert.equal(await reasonOf(), 'TIME');
+
+        // a close ten minutes after the bot asked is somebody else's
+        await trades.deleteMany({});
+        await orders.updateOne({ uuid: 'gold-scalp-time' }, { timeExitAt: new Date(closedAt - 10 * 60_000) });
+        await ledger.onExecution(XAU_OPEN);
+        await ledger.onExecution(marketClose);
+        assert.equal(await reasonOf(), 'MANUAL');
+        await orders.deleteMany({});
+    });
+
     it('names the close: nearer level of an SL/TP order, MANUAL for a market close', () => {
         const tpsl = { closingOrder: true, orderType: 'STOP_LOSS_TAKE_PROFIT', limitPrice: 100, stopPrice: 90 };
         assert.equal(closeReason(tpsl, 99.9), 'TP');

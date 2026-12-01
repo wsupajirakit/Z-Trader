@@ -32,6 +32,15 @@ export interface ReconcileLike {
     }>;
 }
 
+/**
+ * Entry price of a pending order. A decoded reconcile gives an unset price as 0, not as undefined,
+ * so `limitPrice ?? stopPrice` read every resting STOP order as price 0: the duplicate test could
+ * never match one, and the exposure summary showed it "@ 0".
+ */
+export function pendingPrice(o: { limitPrice?: Num; stopPrice?: Num }): number {
+    return num(o.limitPrice) || num(o.stopPrice);
+}
+
 export function workingEntries(rec: ReconcileLike | null | undefined, symbolId: number): WorkingEntry[] {
     const out: WorkingEntry[] = [];
     for (const o of rec?.order ?? []) {
@@ -40,7 +49,7 @@ export function workingEntries(rec: ReconcileLike | null | undefined, symbolId: 
             kind: 'pending',
             id: num(o.orderId),
             side: isBuy(o.tradeData?.tradeSide) ? 'BUY' : 'SELL',
-            price: num(o.limitPrice ?? o.stopPrice),
+            price: pendingPrice(o),
             clientOrderId: String(o.clientOrderId ?? ''),
         });
     }
@@ -65,4 +74,48 @@ export function duplicateOf(
     tolerance: number,
 ): WorkingEntry | undefined {
     return entries.find((e) => e.side === side && Math.abs(e.price - entry) <= tolerance);
+}
+
+/** an order this process has just sent */
+export interface SentOrder {
+    uuid: string;
+    symbolId: number;
+    at: number;
+}
+
+/**
+ * Exposures (open positions + pending orders) a new order must be checked against, for one symbol
+ * and for every symbol `isKnown` accepts: what the reconcile shows, minus the orders the new one
+ * replaces, plus the orders sent less than `windowMs` ago that the reconcile does not show yet.
+ * A pending order is recognised by its clientOrderId. A market order has none on its position, so
+ * for `windowMs` it may be counted twice — the count errs towards "full", never towards "free".
+ */
+export function exposuresNow(
+    rec: ReconcileLike | null | undefined,
+    symbolId: number,
+    isKnown: (symbolId: number) => boolean,
+    replacedOrderIds: readonly number[],
+    sent: readonly SentOrder[],
+    now: number,
+    windowMs: number,
+): { symbol: number; total: number } {
+    let symbol = 0;
+    let total = 0;
+    const add = (id: number) => {
+        if (id === symbolId) symbol++;
+        if (isKnown(id)) total++;
+    };
+    const shown = new Set<string>();
+    for (const p of rec?.position ?? []) add(num(p.tradeData?.symbolId));
+    for (const o of rec?.order ?? []) {
+        if (o.clientOrderId) shown.add(String(o.clientOrderId));
+        if (replacedOrderIds.includes(num(o.orderId))) continue;
+        add(num(o.tradeData?.symbolId));
+    }
+    for (const s of sent) {
+        // cTrader keeps 50 characters of a clientOrderId
+        if (now - s.at > windowMs || shown.has(s.uuid.slice(0, 50))) continue;
+        add(s.symbolId);
+    }
+    return { symbol, total };
 }

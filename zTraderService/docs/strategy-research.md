@@ -22,6 +22,11 @@ read. It records the method, the results and how to re-run every number.
 - **The bot's current rules have no edge either.** Over 2018-2026 the scalp setup lost 0.044R per trade
   (t = -2.2, negative in 6 of 9 years). Intraday made 0.00R, swing +0.05R (t = 1.1), and the position
   setup never filled. The same rules lost on seven pairs they were never tuned on.
+- **Nothing the code does after the entry changes that (addendum E, 1 Dec).** Eight other ways to
+  manage a trade were replayed on the bot's own 17,931 entries, and none beat the current one in the
+  training years. The confidence gate (minimum confidence 7, companion alignment) does not separate
+  good trades from bad ones. Before costs the entries make about 0R per trade; the commission and
+  the spread take 0.04-0.05R from every scalp and intraday trade.
 - **Per-instrument tuning is not supported.** No instrument has t >= 2 in both the training and the
   validation years for any current setup. Fitting parameters per instrument on rules without an edge
   only fits noise.
@@ -54,6 +59,22 @@ read. It records the method, the results and how to re-run every number.
 - **No rule value was changed on 30 Nov.** No setup and instrument of the current rules lost in both
   the training and the validation years with t <= -2 (the weakest, intraday #2 on EURUSD: -0.07R,
   t -1.7, then +0.10R), so nothing could be removed on evidence, and tuning would fit noise.
+- **30 Nov 2026: the risk profile went from Aggressive to Balanced.** Risk per trade $217 instead of
+  $470, at most 4 positions per instrument and 6 in total, minimum confidence 7 instead of 6, loss
+  cooldown 3 bars. Size changes how much a trade wins or loses, not how often. The minimum
+  confidence does change which trades are taken: a scalp #2 (confidence 6) now needs the companion
+  step to add 1. Addendum E measures that gate.
+- **1 Dec 2026: the loop runs scalp again.** The owner started it with scalp, intraday, swing and
+  position selected. Addendum E found no rule value worth changing.
+- **1 Dec 2026: code defects fixed, and a time exit for scalp.** None of it is an edge; the code now
+  does what the rules say. The list is under "Code defects fixed on 1 Dec 2026". The one change of
+  behaviour that was measured: a scalp position is closed at 16:50 New York on the day it was
+  opened (`GOLD_SCALP_FLAT_ET`, `off` to disable), which cost nothing in the replay and ends the
+  overnight and weekend holds. The ledger labels such a close TIME.
+- The default selection after a restart is swing, intraday and position on the four instruments
+  (`GOLD_MODES` and `GOLD_INSTRUMENTS` in `.env`). Scalp is one tick away on the Bot page; it is
+  off by default because it is the only setup measured as losing. The loop itself never starts on
+  its own.
 
 ## The DEMO record, 3-30 Nov 2026
 
@@ -204,6 +225,93 @@ the test mean R above 0 at account costs, above 0 with the spread doubled, and a
   (2017) and then reversed. With 15 meetings the test cannot tell a lasting change from a bad run.
   What it does show: a good training and validation record was not enough evidence to trade the rule.
 
+### After the entry: management and the confidence gate (addendum E, 1 Dec)
+
+The question was which part of the code to adjust. The entries had been measured; what the code does
+after the entry, and the confidence gate that the Balanced profile switched on, had not. Both were
+registered in the plan before any number was computed, and tested on the bot's own replayed entries
+(the saved orders of the nine-year replay), training and validation years only.
+
+**Management.** Each filled order was re-simulated on the same 5-minute bars with the replay's
+mechanics; the current rule reproduced the stored result of all 17,931 trades exactly. d is the R
+of a variant minus the R of the current rule on the same entry; t is clustered by day.
+
+| Variant | Scalp: mean R, train / validation | d (t) | Intraday: mean R | d (t) | Swing: mean R | d (t) |
+|---|---|---|---|---|---|---|
+| current: +1R locks entry +0.1R, trail 0.75R from +1.5R | -0.052 / -0.082 | - | -0.024 / +0.067 | - | +0.050 / +0.059 | - |
+| fixed: stop or target only | -0.052 / -0.057 | 0.000 (0.0) / +0.025 (1.2) | -0.044 / +0.115 | -0.020 (-1.1) / +0.048 (1.5) | +0.035 / -0.031 | -0.015 (-0.3) / -0.090 (-1.1) |
+| break-even only | -0.051 / -0.082 | 0.000 (0.3) / 0.000 (0.0) | -0.032 / +0.053 | -0.008 (-0.9) / -0.015 (-1.1) | +0.034 / +0.054 | -0.016 (-0.7) / -0.004 (-0.1) |
+| trailing only | -0.053 / -0.057 | -0.001 (-0.1) / +0.025 (1.2) | -0.026 / +0.108 | -0.003 (-0.3) / +0.041 (2.2) | +0.072 / +0.045 | +0.022 (0.7) / -0.014 (-0.3) |
+| no target | -0.042 / -0.060 | +0.010 (0.9) / +0.022 (1.0) | -0.025 / +0.086 | -0.002 (-0.2) / +0.019 (1.3) | +0.105 / +0.043 | +0.055 (1.9) / -0.016 (-0.8) |
+| target at 1R, nothing else | -0.056 / -0.060 | -0.004 (-0.3) / +0.022 (1.1) | -0.040 / +0.014 | -0.017 (-1.4) / -0.053 (-2.6) | +0.005 / -0.002 | -0.045 (-1.2) / -0.060 (-1.1) |
+| flat at 16:50 New York the same day | -0.046 / -0.074 | +0.006 (1.0) / +0.008 (0.9) | -0.021 / +0.061 | +0.002 (0.3) / -0.006 (-0.4) | - | - |
+| flat at 11:00 New York the same day | -0.056 / -0.070 | -0.005 (-0.5) / +0.011 (1.0) | -0.025 / +0.067 | -0.002 (-0.2) / 0.000 (0.0) | - | - |
+| flat on Friday 16:50 New York | -0.052 / -0.078 | 0.000 (-0.2) / +0.004 (0.7) | -0.028 / +0.074 | -0.005 (-1.2) / +0.007 (1.4) | -0.034 / +0.023 | -0.084 (-1.6) / -0.036 (-0.4) |
+
+Trades, train / validation: scalp 1,687 / 698, intraday 2,305 / 915, swing 305 / 111.
+
+- **None of the 22 comparisons passed the training years** (d > 0 with t >= 2). The largest was
+  swing without a target, t 1.9, and it turned negative in validation.
+- **Break-even changes the win rate, not the result.** Scalp trades close in profit 49% of the time
+  with it and 40% without it, at the same -0.052R. Intraday: 50% against 33%. A trade stopped at
+  entry +0.1R counts as a win and adds almost nothing.
+- **A time exit for scalp costs nothing measurable.** Flat at the end of the New York day: d
+  between +0.003 and +0.012R in all four cells (both periods, traded and untuned pairs). That is
+  not an edge. It is a way to stop a scalp from sitting through the night and the weekend (the
+  27 Nov USDJPY scalp stayed open until the Sunday reopen) without paying for it. It was added to
+  the bot and to `ta_replay.js` on 1 Dec. A full replay of 2024 with it: 341 scalp trades, 22
+  closed for time, +6.2R against +3.7R without it — noise, as expected.
+- Closing swing trades on Friday cost 0.08R per trade in the training years (t -1.6).
+
+**The confidence gate.** TA confidence is 6 for a scalp #2 and 6 to 8 for an intraday #2. The live
+code then adds 1 when the companions (DXY, US10Y, the peer pair, equity indices) lean with the
+trade, subtracts 1 when they lean against it and cancels the trade when they lean strongly against
+it. The replay never had companions. The proxy here rebuilds the score at every replayed signal
+from broker bars with the live weights and rounding: a synthetic DXY, the peer pairs, US500, JP225
+and XTIUSD. US10Y and VIX are not in the data and are left out, so this measures dollar, peer and
+equity trend alignment, not the live gate exactly (US10Y is the heaviest companion for USDJPY).
+
+| Trades | Train: n, mean R (t) | Validation: n, mean R (t) |
+|---|---|---|
+| Intraday, TA confidence 6 | 74, -0.007 (-0.1) | 62, -0.197 (-1.2) |
+| Intraday, TA confidence 7 and 8 | 2,231, -0.024 (-0.9) | 853, +0.087 (1.8) |
+| Scalp, companions with the trade (what minimum confidence 7 lets through) | 1,060, -0.059 (-1.6) | 429, -0.043 (-0.7) |
+| Scalp, neutral or against | 627, -0.040 | 269, -0.143 |
+| Intraday, confidence 7 or more after the step, not cancelled | 2,082, -0.009 (-0.3) | 799, +0.078 (1.5) |
+| Intraday, companions with the trade against the rest: difference | -0.003 (-0.1) | +0.037 (0.4) |
+| Untuned USD pairs, scalp, DXY with the trade | 1,230, -0.098 (-2.6) | 451, -0.145 (-2.4) |
+
+- **All five tests failed in the training years.** Higher TA confidence did not pay more (difference
+  -0.017R, t -0.1). Scalp trades with the companions behind them did no better than the rest
+  (difference -0.019R, t -0.3), and the scalp rule that trades now lost 0.059R and 0.043R per trade.
+- **The gate passes most breaks anyway:** 63% of scalp breaks had the companions with them, because
+  a pair that breaks upward is usually in a falling-dollar trend already. It carries little
+  information the break does not have.
+- The intraday rule under the gate was -0.009R in training and +0.078R in validation (one-sided p
+  0.06). That is the same pattern as the ungated rule and does not pass.
+- Not registered, run after the rounding fix below: with the score rounded the same way for buys
+  and sells, 65% of scalp breaks pass and the result is the same (scalp under the gate -0.049R and
+  -0.055R; gate against the rest t 0.1 and 0.8).
+
+**Where the money goes.** Mean R of the replayed trades with the cost added back:
+
+| Setup, traded pairs | Net, train / validation | Cost per trade | Before costs, train / validation | Median stop (FX) |
+|---|---|---|---|---|
+| scalp #2 | -0.052 / -0.082R | 0.050R | -0.001 / -0.033R | 22 pips |
+| intraday #2 | -0.024 / +0.067R | 0.040R | +0.017 / +0.107R | 26 pips |
+| swing | +0.050 / +0.059R | 0.011R | +0.061 / +0.069R | 90-99 pips |
+
+- The entries are worth about nothing before costs, and a scalp or an intraday trade pays 0.04-0.05R
+  to get in and out: 0.03-0.04R of commission (0.006% of the notional) and 0.014R of spread.
+- The cost in dollars follows the notional, not the risk. At the Balanced size (scalp at half size,
+  about $109 of risk; intraday up to $217) and the replay's pace this is roughly $70-90 a week, on a
+  weekly swing of about $600-700 either way. A green week is therefore a little less likely than a
+  coin flip, and one green trade or week says nothing about the rules.
+- The replay charges the fixed spread on top of bid and ask triggers that already contain it. That
+  extra 0.2-0.3 pip stands in for the slippage measured on the DEMO fills (stop entries 0.1 pip,
+  stop-loss exits 0.2 pip), so the net numbers above are about right and the "before costs" column
+  is, if anything, slightly low.
+
 ### Win rate against expectancy (training / validation years)
 
 | Variant | Win rate | Mean R | Trades (training) |
@@ -246,6 +354,50 @@ Many more sources, with URLs and quotes, are in `.local/research/notes/` (kept o
 them were collected by research agents and not re-checked one by one; only the seven above were
 re-opened for this page.
 
+## Code defects fixed on 1 Dec 2026
+
+None of these creates or removes an edge. They were places where the code did something other
+than what the rule says. Found while mapping the order path on 29 Nov and re-checked on 1 Dec;
+each fix has a test (`test/working-orders`, `breakout-entry`, `companion-score`, `ticks`,
+`time-exit`, `execution-events`, `ctrader-payload-types`, and the ledger e2e test).
+
+1. **The companion score rounded in favour of buys** (`roundCompanionScore`, `gold-ta.service.ts`).
+   `Math.round(score * 2) / 2` rounds halves upward: +0.75 became +1.0 but -0.75 became -0.5, and
+   +1.75 became +2.0 but -1.75 became -1.5. With the EURUSD and GBPUSD weights (1, 0.5, 0.75) every
+   score of three companions is such a tie. A buy got its +1 confidence at a raw score of 0.75, a
+   sell needed 1.25; a sell was cancelled at 1.75 against it, a buy only at 2.25. With minimum
+   confidence 7 this decided which scalps were taken. Halves now round away from zero.
+2. **The duplicate guard could not see resting STOP orders** (`pendingPrice`, `working-orders.ts`):
+   `limitPrice ?? stopPrice` read an unset limit price as 0, so a STOP order had price 0 and never
+   matched the 3-pip test, and the exposure summary sent to the AI showed it "@ 0". Since the
+   breakout entries are STOP orders, the guard had not worked for them at all. From now on a mode
+   that wants the level another mode already holds is skipped, as the guard always intended.
+3. **A skipped round could leave no order working** (`placeOrder`): the mode's working order was
+   cancelled before the duplicate and "not chasing" checks. It is cancelled after them now.
+4. **A STOP sent at market was sized from the planned entry.** The lot size now comes from the
+   market price it is sent at; the dollar risk could be up to 25% above the budget before.
+5. **Broker answers were matched by name, but arrive as numbers** (`execution.service.ts`): a fill
+   (3) never wrote its price to the order record, `case 4` is ORDER_REPLACED and not a rejection,
+   and a real rejection (7) was not handled. An order the broker refused outright
+   (ProtoOAOrderErrorEvent) was dropped unseen: the record stayed PROCESSING and nobody was told.
+   Both refusals now fail the record, send a Telegram message and write an activity line, and the
+   scalp count of the day gets its slot back. The day's first break stays used: a later round
+   would enter the same move at another level, which is not the trade the replay measured.
+6. **`onSpot` stored `ask = ask || bid`** (`mergeTick`, `domain/ticks.ts`): an update with only the
+   bid recorded a zero spread, so the "already through the level" test for a buy used the bid. The
+   side that did not change keeps its last value now.
+7. **Scalp positions had no time exit** (`domain/time-exit.ts`): see addendum E above. Intraday,
+   swing and position trades still have none; nothing measured says they should.
+8. **The exposure caps were read once, before the analysis.** Rounds of several instruments finish
+   within seconds of each other and could take the same last free slot. Orders now go out one at a
+   time and the caps are read again from the broker at that moment, counting an order sent in the
+   last 5 seconds even if the broker does not list it yet. (The AI quota was already safe: its
+   check and its count are one synchronous step.)
+9. **Prices of AI proposals** (lead / ai_only, not in use) are rounded to the symbol's digits.
+
+Not changed: the legacy SCALPER dynamic stop in `execution.service.ts` was only ever reachable
+through an event name that decoded events do not carry. It stays unreachable.
+
 ## Limits
 
 - Spreads other than EURUSD, GBPUSD, USDJPY and XAUUSD are the broker's published averages or
@@ -253,8 +405,13 @@ re-opened for this page.
   reliable.
 - There is no historical tick spread, no economic calendar other than FOMC dates and fixed rules,
   and no order-flow data. Japanese and US public holidays are not modelled.
-- Not tested: AI decisions, the companion veto, news blackouts, more than one position per rule and
-  instrument, and anything slower than a 40-day hold.
+- Not tested: AI decisions, news blackouts, more than one position per rule and instrument, and
+  anything slower than a 40-day hold. The companion step was tested only through a proxy without
+  US10Y and VIX (addendum E).
+- From 27 Nov 16:00 UTC to 1 Dec 11:00 UTC the rules gave 51 signals on DEMO: 7 confirmed by the
+  AI and sent, 19 vetoed (17 of them USDJPY swing entries, for existing exposure or level rules),
+  3 below the minimum confidence and 22 later breaks of a side already signalled that day. That is
+  far too few to measure the AI layer either way.
 
 ## Re-running
 
@@ -274,6 +431,15 @@ node tools/research/evaluate.js --run ~/project/Z-Trader/.local/research/runs/fi
 USD=EURUSD,GBPUSD,USDJPY,AUDUSD,NZDUSD,USDCAD,USDCHF
 node tools/research/run.js --strategies addb --symbols $USD --unlock-test --out test-fomc
 node tools/research/run.js --strategies addb --symbols $USD --unlock-test --spread-mult 2 --out test-fomc-x2
+```
+
+```
+# addendum E: management and the confidence gate on the saved replay orders
+# (ta_replay.js --scalp-flat off --out ... for the traded pairs and for the cloned pairs, gzipped
+#  into one directory; --scalp-flat off is the management of before 1 Dec that M0 reproduces)
+F0=~/project/Z-Trader/.local/research/f0
+node tools/replay/mgmt_ablation.js . $F0 /tmp/e1.json && python3 -I tools/replay/mgmt_table.py /tmp/e1.json
+python3 -I tools/replay/gate_check.py . $F0 /tmp/e2.json
 ```
 
 A new rule belongs in the bot only after it has been registered first, has passed the training and

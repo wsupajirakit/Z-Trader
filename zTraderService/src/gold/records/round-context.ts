@@ -14,7 +14,14 @@ export interface ConfigSnapshot {
     app: { version: string; commit: string | null };
     account_mode: string;
     instrument: { key: string; symbol_id: number | null; digits: number; pip: number; units_per_lot: number };
-    mode: { name: string; rr_min: number; period_min: number; tradable_modes: string[] };
+    mode: {
+        name: string;
+        rr_min: number;
+        period_min: number;
+        tradable_modes: string[];
+        /** New York time at which a position of this mode is closed for time; null = no time exit */
+        flat_et: string | null;
+    };
     engine: 'ta' | 'ai';
     data_source: string;
     /** last applied risk profile and whether the settings were edited by hand since */

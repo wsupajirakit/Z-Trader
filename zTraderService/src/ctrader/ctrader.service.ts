@@ -305,6 +305,25 @@ export class CtraderService implements OnModuleInit, OnModuleDestroy {
                 return;
             }
 
+            // 2132 = ProtoOAOrderErrorEvent answering no pending request: a new order (sent without
+            // waiting for an answer) was refused. It used to fall through here unseen, so the order
+            // record stayed PROCESSING and nobody was told.
+            if (payloadType === 2132) {
+                let decoded: any;
+                try {
+                    decoded = this.root.lookupType('ProtoOAOrderErrorEvent').decode(message.payload);
+                } catch (e) {
+                    // a missing required field still leaves everything that was decoded
+                    decoded = (e as { instance?: unknown } | null)?.instance ?? {};
+                }
+                if (clientMsgId) decoded.clientMsgId = clientMsgId;
+                this.logger.error(
+                    `cTrader refused a trading request: ${decoded.errorCode ?? '?'} ${decoded.description ?? ''}`.trim(),
+                );
+                this.eventEmitter.emit('ctrader.order_error', decoded);
+                return;
+            }
+
             // 2126 = ProtoOAExecutionEvent
             if (payloadType === 2126) {
                 const type = this.root.lookupType('ProtoOAExecutionEvent');

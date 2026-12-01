@@ -529,7 +529,7 @@ export interface LedgerTrade {
   closedAt?: string;
   closePrice?: number;
   /** TP / SL = closed at its own level; MANUAL = market close; absent = read back from history */
-  closeReason?: 'TP' | 'SL' | 'MANUAL';
+  closeReason?: 'TP' | 'SL' | 'MANUAL' | 'TIME';
   closedLots: number;
   grossUsd: number;
   commissionUsd: number;
