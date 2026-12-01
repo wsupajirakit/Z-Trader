@@ -60,6 +60,8 @@ import {
 } from './domain/working-orders';
 import { mergeTick, type Tick } from './domain/ticks';
 import { parseFlatTime, scalpFlatAt } from './domain/time-exit';
+import { parseExitShape, shapedLevels, type ExitShape } from './domain/exit-shape';
+import { SWAP_NIGHTS, swapCost } from './domain/swap';
 import { errorMessage } from '../common/utils/errors';
 import { DomainError, OrderSkipped } from './domain/domain-error';
 import { demoContext } from '../common/demo/demo-context';
@@ -1353,6 +1355,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                 tradable_modes: this.tradableModesFor(p),
                 flat_et:
                     mode === 'scalp' && this.scalpFlatMinute() != null ? this.cfg('GOLD_SCALP_FLAT_ET', '16:50') : null,
+                exit: this.exitShapeFor(mode) ? this.cfg(`GOLD_EXIT_${mode.toUpperCase()}`, '').trim() : null,
             },
             engine: this.engine(),
             data_source: this.configService.get<string>('GOLD_DATA_SOURCE', 'local').toLowerCase(),
@@ -1369,6 +1372,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                 scalp_max_per_day: n.scalp_max_per_day,
                 max_lot: this.maxLotFor(p),
                 risk_tolerance: parseFloat(this.cfg('GOLD_RISK_TOLERANCE', '1.2')),
+                swap_max_cost_r: this.swapMaxCostR(),
             },
             ai: {
                 mode_selected: selected || this.aiMode(),
@@ -1617,6 +1621,17 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             }
             this.posMgr.set(pid, stt);
         }
+    }
+
+    /** exit shape of a mode (GOLD_EXIT_<MODE>, "<target>:<stop>"); null = the rule's own stop and target */
+    private exitShapeFor(mode: GoldMode): ExitShape | null {
+        return parseExitShape(this.cfg(`GOLD_EXIT_${mode.toUpperCase()}`, ''));
+    }
+
+    /** share of the stop distance the swap of a swing/position trade may cost (GOLD_SWAP_MAX_COST_R); 0 = no check */
+    private swapMaxCostR(): number {
+        const v = parseFloat(this.cfg('GOLD_SWAP_MAX_COST_R', '0.1'));
+        return Number.isFinite(v) && v > 0 ? v : 0;
     }
 
     /** New York minute of the scalp time exit (GOLD_SCALP_FLAT_ET, "HH:MM"); null = no time exit ("off") */
@@ -3125,6 +3140,20 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             );
         }
 
+        // a swing or position trade is held through several swap nights: when the swap of its side
+        // costs more than the allowed share of the stop, the trade starts with that loss built in
+        const nights = SWAP_NIGHTS[mode];
+        const maxSwap = this.swapMaxCostR();
+        if (nights && maxSwap > 0 && d.entry != null && d.sl != null) {
+            const swap = swapCost(this.instruments.swapOf(p.key), side, d.entry, d.sl, p.pip, nights);
+            if (swap && swap.costR > maxSwap) {
+                throw new OrderSkipped(
+                    `holding a ${side} on ${p.key} costs about ${swap.pips.toFixed(1)} pips of swap over a typical ${nights}-night hold ` +
+                        `(${swap.costR.toFixed(2)}R of the stop, limit ${maxSwap}R) — not taken`,
+                );
+            }
+        }
+
         // one working pending order per mode per instrument — a new round REPLACES the previous
         // order instead of stacking on top of it (post-mortem: stacked limits
         // filled together and multiplied one loss by 3). Fail closed: if the broker cannot be
@@ -3201,6 +3230,19 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                     price = mkt;
                 }
             }
+        }
+
+        // the exit shape of the mode, if one is set: the order goes out with its own stop and target
+        // (domain/exit-shape.ts). The decision is changed in place, so the order record, the
+        // notification and the archive all show the levels that were really sent.
+        const shape = this.exitShapeFor(mode);
+        if (shape && d.sl != null) {
+            const lv = shapedLevels(price, d.sl, shape);
+            d.sl = roundPrice(p, lv.sl);
+            d.tp1 = roundPrice(p, lv.tp);
+            d.tp2 = null;
+            d.rr_tp1 = Number((shape.targetR / shape.stopMult).toFixed(2));
+            d.reason = `${d.reason} · exit: target ${shape.targetR}x, stop ${shape.stopMult}x the rule's stop distance`;
         }
 
         // every check that can skip this order has run: only now does the previous order of this

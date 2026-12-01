@@ -21,6 +21,8 @@ export interface ConfigSnapshot {
         tradable_modes: string[];
         /** New York time at which a position of this mode is closed for time; null = no time exit */
         flat_et: string | null;
+        /** exit shape "<target>:<stop>" in multiples of the rule's stop distance; null = the rule's own levels */
+        exit: string | null;
     };
     engine: 'ta' | 'ai';
     data_source: string;
@@ -38,6 +40,8 @@ export interface ConfigSnapshot {
         scalp_max_per_day: number;
         max_lot: number;
         risk_tolerance: number;
+        /** a swing/position trade is skipped when the swap of its side costs more than this share of the stop; 0 = off */
+        swap_max_cost_r: number;
     };
     ai: {
         mode_selected: string;

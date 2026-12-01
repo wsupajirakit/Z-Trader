@@ -31,7 +31,7 @@ function bot({ tick, tickAgeMs = 0, positions = [], orders = [] } = {}) {
     o.breakoutDone = new Map();
     o.sentOrders = new Map();
     o.placeChain = Promise.resolve();
-    o.instruments = { active: EUR };
+    o.instruments = { active: EUR, swapOf: () => null };
     o.activity = { push() {} };
     o.engine = () => 'ta';
     const sent = [];

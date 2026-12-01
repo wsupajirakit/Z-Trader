@@ -27,6 +27,11 @@ read. It records the method, the results and how to re-run every number.
   training years. The confidence gate (minimum confidence 7, companion alignment) does not separate
   good trades from bad ones. Before costs the entries make about 0R per trade; the commission and
   the spread take 0.04-0.05R from every scalp and intraday trade.
+- **No lever with a mechanical reason raises the result either (addenda F and G, 1 Dec).** Skipping
+  the trades with the highest cost, and nearer targets, do not. Nearer targets do raise the win
+  rate, to 64-85%, at the same or a lower mean R. One exit for swing looked profitable trade by
+  trade and passed its registered check on 2025-2026; the full replay showed +0.005R (t 0.5), and
+  it was dropped. The one known number is the swap: a swing trade is held through 7-10 swap nights.
 - **Per-instrument tuning is not supported.** No instrument has t >= 2 in both the training and the
   validation years for any current setup. Fitting parameters per instrument on rules without an edge
   only fits noise.
@@ -66,6 +71,12 @@ read. It records the method, the results and how to re-run every number.
   step to add 1. Addendum E measures that gate.
 - **1 Dec 2026: the loop runs scalp again.** The owner started it with scalp, intraday, swing and
   position selected. Addendum E found no rule value worth changing.
+- **1 Dec 2026: the broker's swap rates are read at start-up** and a swing or position trade whose
+  side pays too much swap is skipped (`domain/swap.ts`, `GOLD_SWAP_MAX_COST_R`, addendum F).
+- **1 Dec 2026: swing orders on the DEMO go out with a near target and a wide stop**
+  (`GOLD_EXIT_SWING=0.5:2`), at the owner's request: about 80% of swing trades close in profit, at
+  the same mean result. Intraday keeps the rule's own exit, because a near target costs it 0.03R a
+  trade (addenda F and G).
 - **1 Dec 2026: code defects fixed, and a time exit for scalp.** None of it is an edge; the code now
   does what the rules say. The list is under "Code defects fixed on 1 Dec 2026". The one change of
   behaviour that was measured: a scalp position is closed at 16:50 New York on the day it was
@@ -312,6 +323,104 @@ equity trend alignment, not the live gate exactly (US10Y is the heaviest compani
   stop-loss exits 0.2 pip), so the net numbers above are about right and the "before costs" column
   is, if anything, slightly low.
 
+### Costs, swap and exit shape (addenda F and G, 1 Dec)
+
+Asked again for whatever raises the chance to win and the profit, this looked only at levers with a
+mechanical reason, on the same replayed entries. Registered before the runs.
+
+**Skipping the expensive trades (F1).** The cost of a trade in R is known before the order: the
+spread and the commission divided by the stop distance. Each mode was split at its training-years
+median.
+
+| Mode | Cheaper half: net, train / validation | Dearer half | Difference (t), train / validation |
+|---|---|---|---|
+| scalp | -0.020 / -0.045R | -0.083 / -0.121R | +0.063 (1.1) / +0.077 (0.9) |
+| intraday | -0.018 / +0.062R | -0.029 / +0.073R | +0.011 (0.2) / -0.010 (-0.1) |
+| swing | +0.044 / +0.073R | +0.056 / +0.037R | -0.012 (-0.1) / +0.036 (0.1) |
+
+No difference reaches t 2 and no cheaper half is green. For scalp the dearer half loses more in
+all four cells (both periods, traded and untuned pairs), which is what the cost alone predicts; it
+makes scalp lose less, not win.
+
+**Swap on swing trades (F2).** The replay charges no financing. The trade ledger shows what the
+account really books per night: USDJPY long +0.84 pip per lot, GBPUSD about -0.4 pip on either
+side, XAUUSD long -$0.59 per ounce. Replayed swing trades were held through 6.7 to 10.4 swap nights
+on average (Wednesday counts three). At those rates a USDJPY long earns about +0.07R per trade and a
+GBPUSD trade pays about 0.025R. The rates of the other sides are not in the ledger. They are in the
+broker's symbol details, which the bot now reads and logs at start-up (`domain/swap.ts`); the swap
+check below uses them.
+
+**Nearer targets (F3).** Predicted before the run: the win rate rises and the mean R stays or
+falls, because the entries have no edge.
+
+| Exit on the same entries | Scalp: wins, mean R (train) | Intraday | Swing |
+|---|---|---|---|
+| current rule | 49%, -0.052 | 50%, -0.024 | 51%, +0.050 |
+| target 0.75R, stop 1R | 58%, -0.043 | 57%, -0.037 | 56%, -0.024 |
+| target 0.5R, stop 1R | 64%, -0.084 | 66%, -0.058 | 67%, -0.013 |
+| target 0.5R, stop 2R | 78%, -0.093 | 78%, -0.087 | 85%, +0.104 |
+
+The win rate rose in every cell. For scalp and intraday the mean R fell or stayed within noise of
+the current rule and stayed negative in the training years. Most trades can be made to close
+green; the red ones then cost two to four times as much, and the sum does not improve. Swing with
+the wider stop was the one exception.
+
+**The exception, and why it was dropped (G).** Swing with the target at 0.5R and the stop twice as
+far, on the three traded pairs: +0.104R (t 2.0) in training, +0.084R in validation, every year
+positive; the seven untuned pairs -0.030R. It got one registered run on the 2025-2026 fills, which
+no addendum had read, and passed: 133 trades, 84% wins, +0.093R; 2018-2026 together t 2.44.
+
+All of that was a trade-by-trade re-simulation that keeps the entry times of the standard rule.
+The replay itself says otherwise:
+
+| Swing, EURUSD GBPUSD USDJPY, 2018-2026 | Fills | Wins | Mean R | t |
+|---|---|---|---|---|
+| near exit, re-simulated on the standard rule's entries | 549 | 84% | +0.049 | 2.4 |
+| near exit, replay, one position at a time | 683 | 81% | +0.010 | 0.5 |
+| near exit, replay, up to 4 positions as the live loop allows | 2,021 | 81% | +0.005 | 0.5 |
+| standard exit, replay, up to 4 positions | 1,733 | 51% | +0.019 | 0.7 |
+
+R is counted on the stop each row really uses. An exit decides which later entries are taken: the
+335 entries the first two rows share made the same +0.087R (in the rule's own R) in both, and the
+348 entries that exist only with the near exit made -0.044R. The profit came from which entries
+were kept, not from the exit. It is not a forward-test candidate.
+
+- An exit variant must be judged by a full replay. The paired re-simulation of addendum E has the
+  same weakness; every variant failed there, so no decision rests on it.
+- `ta_replay.js --max-open 4` now replays what the live loop does (several positions of one mode,
+  the 3-pip duplicate guard). With it the standard swing rule trades 3.8 times a week at +0.019R
+  (t 0.7): weaker than the one-at-a-time figure in the first table.
+
+**What a nearer target costs, by the full replay.** The owner asked for the high win rate knowing
+it does not raise the result. Before anything was switched on, each shape went through the replay
+with stacking, 2018-2026 (`--exit <mode>=<target>:<stop> --max-open 4`):
+
+| Exit | Intraday (4 instruments): wins, mean R, t | Swing (3 pairs): wins, mean R, t |
+|---|---|---|
+| the rule's own levels | 47%, -0.008, -0.5 | 51%, +0.019, 0.7 |
+| target 0.75x, stop 1x | 58%, -0.024, -1.8 | - |
+| target 0.5x, stop 1x | 67%, -0.040, -3.7 | 68%, +0.003, 0.2 |
+| target 0.5x, stop 1.5x | 74%, -0.040, -4.4 | - |
+| target 0.5x, stop 2x | 79%, -0.033, -4.1 | 81%, +0.005, 0.5 |
+| target 0.75x, stop 2x | - | 74%, +0.011, 0.7 |
+| target 0.33x, stop 2x | - | 87%, +0.005, 0.7 |
+
+- **Intraday pays for it: about 0.03R a trade, nine trades a week.** A range break earns its keep on
+  the few trades that run; a near target cuts exactly those. The intraday exit stays as it is.
+- **Swing does not measurably pay for it.** Its pullback entries close at a small profit 68-87% of
+  the time with a near target, at a mean that cannot be told from the standard exit. On the DEMO
+  the swing exit is set to `GOLD_EXIT_SWING=0.5:2`: most swing trades will close green, each for a
+  quarter of what a losing one costs. This is a choice of how the results look, not an edge.
+- The setting exists for every mode (`GOLD_EXIT_<MODE>`, `domain/exit-shape.ts`). The lot size
+  follows the stop that is really sent, so the money at risk per trade does not change.
+
+**The swap check.** A swing or position trade is skipped when the swap of its side over a typical
+hold (7 nights for swing, 20 for position) costs more than `GOLD_SWAP_MAX_COST_R` (0.1) of the
+rule's stop distance. At the rates in the ledger no GBPUSD trade and no USDJPY long is affected; a
+side that pays 1.5 pips a night or more on an 80-pip stop is. It cannot be replayed (there is no
+swap history): it removes a known cost, nothing else. An unknown rate, or one of a size no swap
+has, judges nothing.
+
 ### Win rate against expectancy (training / validation years)
 
 | Variant | Win rate | Mean R | Trades (training) |
@@ -434,10 +543,18 @@ node tools/research/run.js --strategies addb --symbols $USD --unlock-test --spre
 ```
 
 ```
+# addenda F and G: cost filter, swap nights, and the swing exit through the replay itself
+F0=~/project/Z-Trader/.local/research/f0
+python3 -I tools/replay/cost_and_swap.py $F0 /tmp/f.json
+H=data/research-history
+node tools/replay/ta_replay.js $H --modes swing --symbols EURUSD,GBPUSD,USDJPY --exit swing=0.5:2 --quiet
+node tools/replay/ta_replay.js $H --modes swing --symbols EURUSD,GBPUSD,USDJPY --max-open 4 --quiet
+node tools/replay/ta_replay.js $H --modes swing --symbols EURUSD,GBPUSD,USDJPY --max-open 4 --exit swing=0.5:2 --quiet
+node tools/replay/ta_replay.js $H --modes intraday --symbols EURUSD,GBPUSD,USDJPY,XAUUSD --max-open 4 --exit intraday=0.5:1 --quiet
+
 # addendum E: management and the confidence gate on the saved replay orders
 # (ta_replay.js --scalp-flat off --out ... for the traded pairs and for the cloned pairs, gzipped
 #  into one directory; --scalp-flat off is the management of before 1 Dec that M0 reproduces)
-F0=~/project/Z-Trader/.local/research/f0
 node tools/replay/mgmt_ablation.js . $F0 /tmp/e1.json && python3 -I tools/replay/mgmt_table.py /tmp/e1.json
 python3 -I tools/replay/gate_check.py . $F0 /tmp/e2.json
 ```

@@ -280,3 +280,68 @@ expected direction of their effect, not as tested improvements.
 - Time correction (same day): the header first said 18:40 and the result line 19:25; neither was
   read from the clock. From the session log: addendum written 18:38:27, E1 run 18:39:38, E2 run
   18:41:05, result written 18:47 (all +07). The addendum was written before both runs.
+
+## Addendum F — registered 1 Dec 2026 20:03 +07 (system clock), before any of these numbers was computed
+Reason: the owner asked again for whatever raises the chance to win and the profit. Addendum E found
+that the entries make about 0R before costs and that costs are 0.04-0.05R a trade. This addendum
+looks only at levers with a mechanical reason, on the same saved F0 entries (train 2018-2022,
+validation 2023-2024, fills from 2025 not read).
+- F1 cost filter. cost_R = (spread + commission) / stop distance is known before the order goes
+  out. If the entries have the same result before costs whatever the stop distance, the trades
+  with a wide stop pay less and net more. Split each mode at the training-years median of cost_R
+  on the traded pairs; the same threshold is used for validation and for the untuned pairs.
+  Tests per mode (scalp, intraday, swing): (a) net mean R(low cost) - net mean R(high cost) > 0,
+  day-clustered t >= 2 in train and one-sided p < 0.05 in validation, same sign on the untuned
+  pairs; (b) the low-cost half is green: net mean R > 0, t >= 2 in train, > 0 in validation under
+  Benjamini-Hochberg q = 0.10 over all 148 registered comparisons (142 + these 6). Reported too:
+  mean R before costs in each half (is the entry result really independent of the stop size?).
+- F2 swap on swing trades (arithmetic, no test). The replay charges no financing. The ledger shows
+  what the account really pays or earns per night (USDJPY long +0.84 pip per lot, GBPUSD about
+  -0.4 pip either side, XAUUSD long -$0.59 per ounce). For every F0 swing trade: the number of
+  17:00 New York rollovers it was held through (Wednesday counts three), by instrument and side;
+  then the swap per trade in R at today's rates. Reported with the plain R of each side. A side
+  whose swap is negative is a known cost, not a statistical finding.
+- F3 exit shape and win rate (prediction, no pass rule). Prediction written before the run: a
+  nearer target raises the share of winning trades and leaves the mean R where it is or lower,
+  because the entries have no edge. Variants on the E1 simulator: target 0.5R and 0.75R with the
+  original stop and no break-even; target 0.5R with a stop twice as far (R = original stop).
+  Reported: win rate and mean R, train and validation, traded and untuned.
+- Result (1 Dec 2026 20:05 +07, system clock; registered 20:03:04, first run 20:03:31):
+  F1 failed: no mode has a low-cost half that beats the high-cost half with t >= 2 in training
+  (scalp +0.063R t 1.1, intraday +0.011R t 0.2, swing -0.012R), and no low-cost half is green.
+  F2: swing trades are held through 7-10 swap nights (Wednesday tripled); at the ledger's rates
+  that is +0.073R per USDJPY long and about -0.025R per GBPUSD trade; the other sides' rates are
+  not in the ledger. F3: the win rate rose in every cell (to 64-85%); for scalp and intraday the
+  mean R fell or stayed within noise and stayed negative in training. The prediction failed for
+  swing with the wider stop: target 0.5R with the stop twice as far, traded pairs: +0.104R (t 2.0) in training and +0.084R in validation, 85% wins, every year
+  2018-2024 positive; the seven untuned pairs: -0.030R in both periods. A grid run AFTER that
+  (targets 0.33-1R x stops 1-3R, exploratory) shows the same on the traded pairs for every stop of
+  2R or more and nothing on the untuned pairs or on intraday.
+
+## Addendum G — registered 1 Dec 2026 20:05 +07 (system clock), before the 2025-2026 fills were read
+One variant gets one run on the swing fills of 2025-01 .. 2026-11, which no addendum has read:
+swing entries of the current rules, exit = target at 0.5R and stop at 2R (R = the rule's own stop
+distance), no break-even, no trailing — the F3 variant, fixed before the grid was run. Traded
+pairs EURUSD, GBPUSD, USDJPY; the seven untuned pairs are reported next to it.
+- Why it is weak evidence whatever comes out: it was found after about 50 comparisons on these
+  entries; the untuned pairs contradict it; the aggregate F0 result of the current swing rule for
+  2018-2026 is already known (+29.9R over 549 fills, so about +8R over the 133 fills of 2025-2026),
+  and this variant is correlated with it; 133 trades give a standard error of about 0.08R.
+- It becomes a candidate for a DEMO forward test (a switchable exit for swing, never called an
+  edge) only if BOTH hold: (1) mean R > 0 on the traded pairs in 2025-2026; (2) day-clustered
+  t >= 2 on the traded pairs over 2018-2026 together. Otherwise it is dropped. Reported either
+  way: n, win rate, mean R, t, the untuned pairs, each pair, each year.
+- Result (1 Dec 2026 20:12 +07, system clock; registered 20:05, run 20:06): on the trade-by-trade
+  re-simulation both conditions held (2025-2026: 133 trades, 84% wins, +0.093R, t 1.1; 2018-2026:
+  +0.097R, day-clustered t 2.44, every year positive; untuned pairs -0.080R in 2025-2026).
+  It was then run through the replay itself, which this addendum should have asked for first:
+  one position at a time (ta_replay.js --exit swing=0.5:2, first written as --swing-exit near): 683 fills, 81% wins, +0.010R on the
+  wider stop (t 0.5); several positions as the live loop allows (--max-open 4): 2,021 fills, 81%
+  wins, +0.005R (t 0.5), against +0.019R (t 0.7) for the standard exit under the same stacking.
+  The re-simulation had kept the entry times of the standard rule: the 335 entries the two share
+  made +0.087R, the 348 entries that exist only with the near exit made -0.044R. The result came
+  from which entries were kept, not from the exit. DROPPED: not a forward-test candidate.
+- Method note: an exit variant has to be judged by a full replay, because the exit decides which
+  later entries are taken. The paired re-simulation of addendum E has the same weakness; every
+  variant failed there, so no decision rests on it.
+

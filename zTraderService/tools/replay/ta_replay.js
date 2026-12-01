@@ -20,6 +20,13 @@
  *   --intraday-window 150-420
  *   --min-confidence 6   --cooldown-bars 1
  *   --scalp-flat 16:50                      New York time of the scalp time exit, as GOLD_SCALP_FLAT_ET (off = none)
+ *   --max-open 4                            positions one mode may hold at once on an instrument. Default 1: a round is
+ *                                           skipped while a position of the mode is open. The live loop has no such
+ *                                           rule, only the exposure cap and the 3-pip duplicate guard: 4 with the
+ *                                           Balanced profile. With more than 1 the duplicate guard is replayed too.
+ *   --exit swing=0.5:2,intraday=0.5:1       as GOLD_EXIT_<MODE>: orders of that mode go out with the target at 0.5x and
+ *                                           the stop at 2x the rule's stop distance (default: the rule's own levels).
+ *                                           R is then counted on the stop really used, as the lot size is
  *   --base 1h                               step and fill on 1h bars instead of 5m (swing / position:
  *                                           the 1h history goes back years, the 5m history one year)
  *   --rr swing=1.5,position=2               override a mode's minimum R:R
@@ -46,6 +53,7 @@ const { etParts } = require(path.join(ROOT, 'dist/gold/domain/market-hours'));
 const { INTERVAL_MS } = require(path.join(ROOT, 'dist/gold/domain/gold-modes'));
 const { isRangeBreak } = require(path.join(ROOT, 'dist/gold/ai/range-break-rules'));
 const { parseFlatTime, scalpFlatAt } = require(path.join(ROOT, 'dist/gold/domain/time-exit'));
+const { parseExitShape, shapedLevels } = require(path.join(ROOT, 'dist/gold/domain/exit-shape'));
 
 // ---------- arguments ----------
 const argv = process.argv.slice(2);
@@ -66,6 +74,19 @@ const TO = opt('to') ? Date.parse(`${opt('to')}T23:59:59Z`) : Infinity;
 const MIN_CONF = parseInt(opt('min-confidence', '6'), 10);
 const COOLDOWN_BARS = parseInt(opt('cooldown-bars', '1'), 10);
 const SCALP_FLAT = parseFlatTime(opt('scalp-flat', '16:50'));
+const EXIT = Object.fromEntries(
+    (opt('exit', '') || '')
+        .split(',')
+        .filter(Boolean)
+        .map((kv) => kv.split('='))
+        .map(([k, v]) => {
+            const shape = parseExitShape(v);
+            if (!shape) throw new Error(`--exit ${k}=${v}: expected <target>:<stop>, e.g. 0.5:2`);
+            return [k, shape];
+        }),
+);
+const MAX_OPEN = parseInt(opt('max-open', '1'), 10);
+const DUPLICATE_PIPS = 3; // as in gold-automate.service: the same side this close to an open position is the same setup
 const N_REASONS = parseInt(opt('reasons', '10'), 10);
 const OUT = opt('out');
 const QUIET = flag('quiet');
@@ -247,10 +268,11 @@ function replay(symbol, mode, data, sink) {
     const sets = spec.sets.filter((s) => s.symbol === p.key);
     const m5 = data[BASE];
     const period = PERIOD_MIN[mode] * 60_000;
-    const stats = { rounds: 0, gated: 0, reasons: new Map(), signals: 0, lowConf: 0, busy: 0, cooldown: 0, laterBreak: 0, chased: 0 };
+    const stats = { rounds: 0, gated: 0, reasons: new Map(), signals: 0, lowConf: 0, busy: 0, cooldown: 0, laterBreak: 0, chased: 0, duplicate: 0 };
     const count = (m, k) => m.set(k, (m.get(k) ?? 0) + 1);
     const trades = [];
-    let order = null;
+    let order = null; // the working order of this mode; once filled it moves to `positions`
+    const positions = [];
     let lossUntil = 0;
     const breakDay = new Map();
     const realNow = Date.now;
@@ -262,11 +284,22 @@ function replay(symbol, mode, data, sink) {
         const T = bar.ts + M5; // this bar has just closed
         if (T > TO) break;
 
+        for (let i = 0; i < positions.length; i++) {
+            const done = step(positions[i], bar, symbol);
+            if (done) {
+                trades.push(done);
+                if (done.outcome === 'sl') lossUntil = T + COOLDOWN_BARS * period;
+                positions.splice(i--, 1);
+            }
+        }
         if (order) {
             const done = step(order, bar, symbol);
             if (done) {
                 trades.push(done);
                 if (done.outcome === 'sl') lossUntil = T + COOLDOWN_BARS * period;
+                order = null;
+            } else if (order.state === 'open') {
+                positions.push(order);
                 order = null;
             }
         }
@@ -283,7 +316,7 @@ function replay(symbol, mode, data, sink) {
             continue;
         }
         stats.rounds++;
-        if (order?.state === 'open') {
+        if (positions.length >= MAX_OPEN) {
             stats.busy++;
             continue;
         }
@@ -334,8 +367,17 @@ function replay(symbol, mode, data, sink) {
             entry = dir > 0 ? px + sp : px; // sent at market
             state = 'open';
         }
-        const risk = dir * (entry - d.sl);
-        if (risk <= 0) continue;
+        const ruleRisk = dir * (entry - d.sl);
+        if (ruleRisk <= 0) continue;
+        if (positions.some((x) => x.dir === dir && Math.abs(x.entry - entry) <= DUPLICATE_PIPS * p.pip)) {
+            stats.duplicate++;
+            continue;
+        }
+        // placeOrder(): the exit shape of the mode, if one is set (domain/exit-shape.ts)
+        const shaped = EXIT[mode] ? shapedLevels(entry, d.sl, EXIT[mode]) : null;
+        const sl = shaped ? shaped.sl : d.sl;
+        const tp = shaped ? shaped.tp : d.tp1;
+        const risk = dir * (entry - sl);
         if (order) trades.push({ ...order, outcome: 'replaced', r: 0, exitTs: t });
         order = {
             symbol,
@@ -345,8 +387,8 @@ function replay(symbol, mode, data, sink) {
             kind,
             state,
             entry,
-            sl: d.sl,
-            tp: d.tp1,
+            sl,
+            tp,
             risk,
             rr: d.rr_tp1,
             confidence: d.confidence,
@@ -357,8 +399,10 @@ function replay(symbol, mode, data, sink) {
         if (state === 'open') {
             order.fillTs = t;
             order.flatAt = flatTime(mode, t);
-            order.stop = d.sl;
+            order.stop = sl;
             order.be = false;
+            positions.push(order);
+            order = null;
         }
     }
     for (const tr of trades) sink(tr);
@@ -388,7 +432,7 @@ const all = [];
 for (const mode of MODES) {
     const perMode = [];
     const reasons = new Map();
-    const agg = { rounds: 0, gated: 0, signals: 0, lowConf: 0, busy: 0, cooldown: 0, laterBreak: 0, chased: 0 };
+    const agg = { rounds: 0, gated: 0, signals: 0, lowConf: 0, busy: 0, cooldown: 0, laterBreak: 0, chased: 0, duplicate: 0 };
     let weeks = 0;
     for (const symbol of SYMBOLS) {
         const p = INSTRUMENTS[symbol];
@@ -414,7 +458,7 @@ for (const mode of MODES) {
     if (!QUIET) {
         console.log(
             `   rounds ${agg.rounds} (gated out ${agg.gated}) · TA signals ${agg.signals} · below min confidence ${agg.lowConf}` +
-                ` · later break same side ${agg.laterBreak} · not chased ${agg.chased} · position open ${agg.busy} · cooldown ${agg.cooldown}`,
+                ` · later break same side ${agg.laterBreak} · not chased ${agg.chased} · position open ${agg.busy} · cooldown ${agg.cooldown} · duplicate ${agg.duplicate}`,
         );
         const noTrade = [...reasons.values()].reduce((a, b) => a + b, 0);
         for (const [r, n] of [...reasons].sort((a, b) => b[1] - a[1]).slice(0, N_REASONS)) {

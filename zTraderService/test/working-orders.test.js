@@ -44,7 +44,7 @@ function bot(reconcile, { cancelFails = false, settings = {} } = {}) {
     o.overrides = new Map(Object.entries(settings));
     o.sentOrders = new Map();
     o.placeChain = Promise.resolve();
-    o.instruments = { profileBySymbolId: (id) => (id === GBP_ID ? GBP : null) };
+    o.instruments = { profileBySymbolId: (id) => (id === GBP_ID ? GBP : null), swapOf: () => null };
     o.ctraderService = {
         getPositions: async () => {
             if (reconcile instanceof Error) throw reconcile;

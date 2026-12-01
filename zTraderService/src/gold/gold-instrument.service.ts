@@ -12,6 +12,7 @@ import {
     getProfile,
     isInstrumentKey,
 } from './domain/instruments';
+import { readSwap, type SwapRates } from './domain/swap';
 
 /**
  * ตราสารที่บอทกำลังเทรด ("active instrument") + การหา symbolId บน cTrader
@@ -27,6 +28,8 @@ export class GoldInstrumentService {
     private runtimeKey: InstrumentKey | null = null;
     private idCache = new Map<InstrumentKey, number>();
     private idByNumber = new Map<number, InstrumentKey>();
+    /** overnight swap of each instrument as the broker reported it at start-up (domain/swap.ts) */
+    private swaps = new Map<InstrumentKey, SwapRates>();
     private listPromise: Promise<any[]> | null = null;
     private resolvedAll = false;
 
@@ -182,6 +185,14 @@ export class GoldInstrumentService {
             try {
                 const res: any = await this.ctraderService.getSymbolById(id);
                 const sym = (res?.symbol ?? [])[0];
+                const swap = readSwap(sym);
+                if (swap) {
+                    this.swaps.set(key, swap);
+                    this.logger.log(
+                        `swap for ${key}: long ${swap.long} / short ${swap.short} ${swap.unit} per night as the broker reports it` +
+                            (swap.tripleDay != null ? ` (charged three times on day ${swap.tripleDay})` : ''),
+                    );
+                }
                 const d = sym?.digits;
                 if (d == null) continue;
                 if (Number(d) !== prof.digits) {
@@ -196,6 +207,11 @@ export class GoldInstrumentService {
                 this.logger.warn(`Could not check digits for ${key}: ${errorMessage(e)}`);
             }
         }
+    }
+
+    /** overnight swap the broker reported for this instrument; null before the first sign-in */
+    swapOf(key: InstrumentKey): SwapRates | null {
+        return this.swaps.get(key) ?? null;
     }
 
     private remember(key: InstrumentKey, id: number) {
