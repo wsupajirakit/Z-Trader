@@ -1056,6 +1056,17 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
         return this.overrides?.get(key) ?? this.configService?.get<string>(key, fallback) ?? fallback;
     }
 
+    /**
+     * As cfg(), but a key that is present and blank counts as missing. The rules added in December
+     * 2026 (time exit, swap check, stale and unattended orders, wait cap) are on by default and need
+     * no setting; a blank line copied from .env.example must not switch one of them off. To switch
+     * one off, say so: "off", "0" or "false", as its comment in .env.example describes.
+     */
+    private cfgOr(key: string, fallback: string): string {
+        const v = this.cfg(key, fallback).trim();
+        return v === '' ? fallback : v;
+    }
+
     getSettings() {
         return {
             risk_usd_per_trade: parseFloat(this.cfg('GOLD_RISK_USD_PER_TRADE', '1500')),
@@ -1376,7 +1387,9 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                 period_min: MODE_CFG[mode].periodMin,
                 tradable_modes: this.tradableModesFor(p),
                 flat_et:
-                    mode === 'scalp' && this.scalpFlatMinute() != null ? this.cfg('GOLD_SCALP_FLAT_ET', '16:50') : null,
+                    mode === 'scalp' && this.scalpFlatMinute() != null
+                        ? this.cfgOr('GOLD_SCALP_FLAT_ET', '16:50')
+                        : null,
                 exit: this.exitShapeFor(mode) ? this.cfg(`GOLD_EXIT_${mode.toUpperCase()}`, '').trim() : null,
                 cancel_stale: this.cancelStaleModes().includes(mode),
                 max_wait_min: this.maxWaitMin(mode),
@@ -1706,7 +1719,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
 
     /** modes whose waiting order is cancelled once the rule no longer proposes it (GOLD_CANCEL_STALE; "off" = none) */
     private cancelStaleModes(): GoldMode[] {
-        return this.cfg('GOLD_CANCEL_STALE', 'swing,position')
+        return this.cfgOr('GOLD_CANCEL_STALE', 'swing,position')
             .split(',')
             .map((m) => m.trim().toLowerCase())
             .filter((m): m is GoldMode => m in MODE_CFG);
@@ -1751,7 +1764,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
 
     /** minutes a setup of this mode may wait for its fill (GOLD_MAX_WAIT_MIN_<MODE>); 0 = no cap */
     private maxWaitMin(mode: GoldMode): number {
-        const v = parseFloat(this.cfg(`GOLD_MAX_WAIT_MIN_${mode.toUpperCase()}`, MAX_WAIT_DEFAULT_MIN[mode] ?? '0'));
+        const v = parseFloat(this.cfgOr(`GOLD_MAX_WAIT_MIN_${mode.toUpperCase()}`, MAX_WAIT_DEFAULT_MIN[mode] ?? '0'));
         return Number.isFinite(v) && v > 0 ? v : 0;
     }
 
@@ -1837,7 +1850,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             this.loopOffSince = null;
             return;
         }
-        if (this.cfg('GOLD_CANCEL_ON_STOP', 'true').toLowerCase() !== 'true') return;
+        if (this.cfgOr('GOLD_CANCEL_ON_STOP', 'true').toLowerCase() !== 'true') return;
         const now = Date.now();
         this.loopOffSince ??= now;
         if (now - this.loopOffSince < LOOP_OFF_GRACE_MS) return;
@@ -1878,13 +1891,13 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
 
     /** share of the stop distance the swap of a swing/position trade may cost (GOLD_SWAP_MAX_COST_R); 0 = no check */
     private swapMaxCostR(): number {
-        const v = parseFloat(this.cfg('GOLD_SWAP_MAX_COST_R', '0.1'));
+        const v = parseFloat(this.cfgOr('GOLD_SWAP_MAX_COST_R', '0.1'));
         return Number.isFinite(v) && v > 0 ? v : 0;
     }
 
     /** New York minute of the scalp time exit (GOLD_SCALP_FLAT_ET, "HH:MM"); null = no time exit ("off") */
     private scalpFlatMinute(): number | null {
-        return parseFlatTime(this.cfg('GOLD_SCALP_FLAT_ET', '16:50'));
+        return parseFlatTime(this.cfgOr('GOLD_SCALP_FLAT_ET', '16:50'));
     }
 
     /**
@@ -1908,7 +1921,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
         if (!marketStatus(new Date(now), prof.hours).open) return true;
         const tried = this.flatTried.get(pid);
         if (tried && now - tried.at < FLAT_RETRY_MS) return true;
-        const at = this.cfg('GOLD_SCALP_FLAT_ET', '16:50');
+        const at = this.cfgOr('GOLD_SCALP_FLAT_ET', '16:50');
         try {
             // the trade ledger reads this mark to label the close TIME instead of MANUAL
             await this.ordersService.attachMeta(o.uuid, { timeExitAt: new Date(now) });

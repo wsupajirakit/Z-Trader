@@ -120,6 +120,10 @@ test('the cap is a setting per mode: off by default for the others, changeable f
     const d = await short.o.at(T0 + 2 * HOUR, 'swing', SELL());
     assert.equal(d.order_type, 'NO_TRADE');
     assert.match(d.reason, /waited 2 h without filling \(limit 1\.5 h\)/);
+    // an empty key (a copied .env.example) is the default, not "no cap"
+    const empty = bot({ settings: { GOLD_MAX_WAIT_MIN_SWING: '' } });
+    await empty.o.at(T0, 'swing', SELL());
+    assert.equal((await empty.o.at(T0 + 12 * HOUR, 'swing', SELL())).order_type, 'NO_TRADE');
     const intraday = bot({ settings: { GOLD_MAX_WAIT_MIN_INTRADAY: '30' } });
     await intraday.o.at(T0, 'intraday', SELL());
     assert.equal((await intraday.o.at(T0 + HOUR, 'intraday', SELL())).order_type, 'NO_TRADE');
@@ -130,6 +134,29 @@ test('a broker that cannot be read does not keep a waited-out setup alive', asyn
     await o.at(T0, 'swing', SELL());
     assert.equal((await o.at(T0 + 12 * HOUR, 'swing', SELL())).order_type, 'NO_TRADE');
     assert.deepEqual(calls.cancelled, []);
+});
+
+test('the rules added in December are on without any setting, and a blank setting does not switch them off', () => {
+    for (const blank of [undefined, '', '   ']) {
+        const settings = {};
+        if (blank !== undefined) {
+            for (const k of ['GOLD_MAX_WAIT_MIN_SWING', 'GOLD_SCALP_FLAT_ET', 'GOLD_SWAP_MAX_COST_R', 'GOLD_CANCEL_STALE', 'GOLD_CANCEL_ON_STOP']) settings[k] = blank;
+        }
+        const { o } = bot({ settings });
+        assert.equal(o.maxWaitMin('swing'), 720, `wait cap, setting ${JSON.stringify(blank)}`);
+        assert.equal(o.maxWaitMin('intraday'), 0);
+        assert.equal(o.scalpFlatMinute(), 16 * 60 + 50);
+        assert.equal(o.swapMaxCostR(), 0.1);
+        assert.deepEqual(o.cancelStaleModes(), ['swing', 'position']);
+        assert.equal(o.cfgOr('GOLD_CANCEL_ON_STOP', 'true'), 'true');
+    }
+    // switching one off takes saying so
+    const off = bot({ settings: { GOLD_MAX_WAIT_MIN_SWING: '0', GOLD_SCALP_FLAT_ET: 'off', GOLD_SWAP_MAX_COST_R: '0', GOLD_CANCEL_STALE: 'off', GOLD_CANCEL_ON_STOP: 'false' } }).o;
+    assert.equal(off.maxWaitMin('swing'), 0);
+    assert.equal(off.scalpFlatMinute(), null);
+    assert.equal(off.swapMaxCostR(), 0);
+    assert.deepEqual(off.cancelStaleModes(), []);
+    assert.equal(off.cfgOr('GOLD_CANCEL_ON_STOP', 'true'), 'false');
 });
 
 // ---- the order's own expiry at the broker ----
