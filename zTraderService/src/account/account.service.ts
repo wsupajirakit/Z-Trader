@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { errorMessage } from '../common/utils/errors';
 import { CtraderService } from '../ctrader/ctrader.service';
+import { CtraderTokenService } from '../ctrader/ctrader-token.service';
 
 export interface AccountSummary {
     available: boolean;
@@ -34,6 +35,7 @@ export class AccountService {
     constructor(
         private readonly ctrader: CtraderService,
         private readonly config: ConfigService,
+        private readonly tokens: CtraderTokenService,
     ) {}
 
     async summary(maxAgeMs = 15_000): Promise<AccountSummary> {
@@ -60,7 +62,7 @@ export class AccountService {
     }
 
     private async fromSpotware(empty: AccountSummary): Promise<AccountSummary | null> {
-        const token = this.config.get<string>('ACCESS_TOKEN', '').trim();
+        const token = this.tokens.accessToken;
         if (!token) return null;
         try {
             const res = await fetch(`${SPOTWARE_ACCOUNTS_URL}?access_token=${encodeURIComponent(token)}`, {

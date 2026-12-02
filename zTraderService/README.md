@@ -42,7 +42,13 @@ service trades a **DEMO** account by default. LIVE needs two explicit switches (
   full configuration it ran under (risk profile, limits, AI settings, guards, sizing, `config_hash`). Orders
   carry the same record, so trades can be grouped and replayed for backtests
   ([docs/round-records.md](docs/round-records.md)). This archive feeds the replay regression suite. Every
-  dashboard action and every auth event is written to an audit log in MongoDB.
+  dashboard action and every auth event is written to an audit log in MongoDB. The archive keeps itself in
+  bounds: a round is gzipped in place after a day (still readable under the same name) and deleted after 30
+  (`GOLD_ARCHIVE_GZIP_AFTER_DAYS`, `GOLD_ARCHIVE_KEEP_DAYS`).
+- **Unattended sign-in.** The cTrader access token lasts about 30 days. The service renews it with the
+  refresh token when the sign-in is rejected for it and five days before a known expiry, keeps the renewed
+  pair in a store file on the data volume, and reports a renewal or a failed one in the log and on Telegram
+  ([docs/deploy.md](docs/deploy.md#the-ctrader-token-renews-itself)).
 - **Terminal dashboard.** Launchpad workspaces, a live chart with a selectable source (the cTrader account
   broker or TradingView exchanges), bot operations, risk profiles, AI settings and the zTraderActor strategy
   loop in one UI. [docs/ui.md](docs/ui.md) lists what was borrowed (OpenTerminalUI layout, libraries) and what
@@ -98,7 +104,8 @@ src/
     ai/                   Gemini assist/lead/proposals, Claude engine, strictness levels
     records/              archive, activity feed, trade history, shared deal cache, round context (backtest record)
     gold-automate.service.ts   scheduler, risk guards, sizing, order placement, position manager
-  ctrader/                cTrader Open API client (protobuf over WebSocket, heartbeat, reconnect, history rate limiter)
+  ctrader/                cTrader Open API client (protobuf over WebSocket, heartbeat, reconnect, history rate limiter),
+                          access-token store and renewal
   orders/  execution/     POST /orders (idempotent by uuid), order history, placement on cTrader
   klines/                 live trendbar and indicator feed for zTraderActor (REST + socket.io), legacy strategy engine
   telegram/               notifications
@@ -108,7 +115,8 @@ test/e2e/                 HTTP end-to-end suites (TypeScript, node:test)
 test/*.test.js            trading-logic suites against the compiled dist/
 proto/                    cTrader Open API .proto files
 scripts/                  baseline builder for the regression suite, backtest export/run
-docs/                     api.md (HTTP contract), deploy.md (deployment), ui.md (UI origins), round-records.md (backtest records)
+docs/                     api.md (HTTP contract), deploy.md (deployment), go-live.md (DEMO to a real account), ui.md (UI origins),
+                          round-records.md (backtest records)
 ```
 
 ## Security model
@@ -129,6 +137,8 @@ docs/                     api.md (HTTP contract), deploy.md (deployment), ui.md 
 `CTRADER_ACCOUNT_MODE=LIVE` alone refuses to boot. Real money also requires `CTRADER_ALLOW_LIVE=true`.
 The mode selects the cTrader endpoint (`demo.` or `live.ctraderapi.com`) and the account (`DEMO_ACCOUNT_ID`
 or `LIVE_ACCOUNT_ID`). `POST /orders` refuses any `accountId` other than the one the service trades on.
+Before either switch is set, read [docs/go-live.md](docs/go-live.md): what the research says to expect from
+a real account, the DEMO run that comes first, and how to stop.
 
 The full HTTP contract is in [docs/api.md](docs/api.md).
 
@@ -208,9 +218,12 @@ npm run typecheck && npm run lint
 | `test/e2e/chart.e2e.test.mts` | Chart sources, bars and the SSE stream (shared upstream, statuses), validation, session-only access. |
 | `test/e2e/actor-bridge*.e2e.test.mts` | The Actor bridge: viewer reads, operator start/stop with CSRF and audit, Actor down or unconfigured. |
 | `test/e2e/demo-role.e2e.test.mts` | The demo role: every screen reads, every write simulated and nothing persisted, a parked decision cannot be fired, CSRF still required, sandboxed run/analyze in each AI mode with no AI, broker, order or Telegram call, sink guards, and an operator unaffected. |
+| `test/e2e/ctrader-token.e2e.test.mts` | The token service in the real application: the store next to `GOLD_SETTINGS_FILE` is what the socket and the balance read use, a renewal and a failed one reach Telegram through the event, and under `NODE_ENV=test` the real token endpoint is never called. |
 | `test/breakout-ta.test.js` | The Asian-range break is a STOP past the closing bar with the SL beyond the broken edge (scalp #2, intraday #2); a close that has run too far is not chased; RVOL adds confidence and never vetoes. |
 | `test/breakout-entry.test.js` | `placeOrder` for STOP entries: a STOP while the market is below the level, market when already a little through, skipped past 25% of the SL distance, a stale tick cannot vouch for the market, one breakout trade per side per day. |
 | `test/ctrader-watchdog.test.js` | Against a local stub broker: a socket that never authorizes is dropped and retried, a sign-in error is logged and retried with backoff, a healthy sign-in stays up, a token-invalidated event reconnects. |
+| `test/ctrader-token.test.js` | The access token renews itself (the token endpoint is replaced, never called): both tokens are saved with mode 0600 before they are used and read back after a restart, the rotated refresh token is the one sent next, a failed or malformed answer changes nothing on disk, one attempt in ten minutes, the store wins over the environment unless `ACCESS_TOKEN` was set anew, a known expiry under five days renews on the timer, the socket signs in again with the new token, and no token reaches a log line or an event. |
+| `test/archive-housekeeping.test.js` | Rounds are gzipped after a day and deleted after 30 and stay readable under their public name, a blank setting is the default and `0` is never, nothing but round files in the mode folders is touched (other names, sub-folders, links), the work runs in batches with pauses, one summary line. |
 | `test/session-gate.test.js` | Session windows (scalp 02–05 ET, intraday 02:30–07:00 ET, blackouts, Friday cutoff), when trading resumes, and the one-line NO TRADING / TRADING OPEN log. |
 | `test/tv-protocol.test.js` | TradingView frame encoding and message parsing. |
 | `test/history-limiter.test.js`, `test/deal-cache.test.js` | Request spacing, backoff, rate-limit detection, the shared single-flight deal cache, and the daily-stop / cooldown guards failing closed. |
@@ -246,6 +259,8 @@ Every key is listed and commented in [.env.example](.env.example). The ones that
 | `WEB_DIST_DIR` | `./web/dist` | built dashboard |
 | `BOOTSTRAP_ADMIN_USERNAME` / `_PASSWORD` | unset | first-run admin, set both or neither |
 | `APP_ID`, `APP_SECRET`, `ACCESS_TOKEN` | | cTrader Open API application and token |
+| `REFRESH_TOKEN` | | renews the access token (about 30 days) without anyone at the keyboard. Each renewal replaces both tokens; the new pair goes to the token store, which then wins over `ACCESS_TOKEN` / `REFRESH_TOKEN` (an `ACCESS_TOKEN` changed by hand afterwards is tried first). Unset = no renewal: sign-in stops when the token expires |
+| `CTRADER_TOKEN_FILE` | `ctrader-token.json` next to `GOLD_SETTINGS_FILE` | the token store (JSON, mode 0600, live credentials). Keep it on a persistent volume |
 | `CTRADER_ACCOUNT_MODE` | `DEMO` | `DEMO` / `LIVE` |
 | `CTRADER_ALLOW_LIVE` | `false` | second switch for LIVE |
 | `DEMO_ACCOUNT_ID` / `LIVE_ACCOUNT_ID` | | cTrader account ids |
@@ -261,7 +276,9 @@ Every key is listed and commented in [.env.example](.env.example). The ones that
 | `GOLD_CANCEL_ON_STOP` | `true` | with the loop off for five minutes, the bot's waiting entry orders are cancelled; open positions keep their stop, target and management |
 | `GOLD_SWAP_MAX_COST_R` | `0.1` | a swing or position trade is skipped when the swap of its side over a typical hold costs more than this share of the stop; `0` = off |
 | `GOLD_ENGINE`, `GOLD_AI_MODE`, `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `GOLD_AI_MAX_CALLS_PER_DAY` | `ta`, `off` | AI engine, role and budget |
-| `GOLD_ARCHIVE_DIR`, `GOLD_SETTINGS_FILE` | `./archive`, `./data/runtime-settings.json` | on-disk state; mount these in containers. `day-state.json` is written next to the settings file: today's first-break signals, breakouts placed and scalp count, so a restart does not enter the same break twice |
+| `GOLD_ARCHIVE_DIR`, `GOLD_SETTINGS_FILE` | `./archive`, `./data/runtime-settings.json` | on-disk state; mount these in containers. `day-state.json` is written next to the settings file: today's first-break signals, breakouts placed and scalp count, so a restart does not enter the same break twice. The cTrader token store is written there too |
+| `GOLD_ARCHIVE_GZIP_AFTER_DAYS` | `1` | a round older than this is gzipped in place (`<name>.json.gz`, read back transparently). `0` = never. Empty = the default |
+| `GOLD_ARCHIVE_KEEP_DAYS` | `30` | a round older than this is deleted; an order older than that keeps its own record but its link to the round answers `404`. `0` = keep for ever. Empty = the default |
 | `ACTOR_URL` | unset | zTraderActor base URL for the Strategy page (unset = the page shows "not connected") |
 | `TV_AUTH_TOKEN` or `TV_USERNAME` / `TV_PASSWORD` | unset | optional TradingView sign-in for chart data (anonymous access is rate-limited harder) |
 | `APP_COMMIT` | unset | git commit of the build: shown with the version on every screen ([docs/api.md](docs/api.md#build-version)) and recorded with every round and order. Unset, a run from a git checkout reads it from git |
@@ -270,6 +287,7 @@ Every key is listed and commented in [.env.example](.env.example). The ones that
 ## Deployment and API
 
 - Docker image, compose file, Coolify and the reverse proxy: [docs/deploy.md](docs/deploy.md)
+- From the DEMO account to a real one on a server, with what to expect and how to stop: [docs/go-live.md](docs/go-live.md)
 - HTTP and socket.io contract, roles, error shape: [docs/api.md](docs/api.md)
 - Dashboard UI: borrowed design vs. our own code: [docs/ui.md](docs/ui.md)
 - Round and trade records for backtests (configuration snapshot, `config_hash`): [docs/round-records.md](docs/round-records.md)
@@ -283,6 +301,13 @@ Every key is listed and commented in [.env.example](.env.example). The ones that
 - **Runtime loop state is in memory.** A restart stops the loop (unless `GOLD_AUTOMATE_ENABLED=true`) and drops
   pending approvals. Risk settings changed from the dashboard survive in `GOLD_SETTINGS_FILE`, which is a
   local file, not MongoDB, so mount it as a volume.
+- **The token renewal has only met a stub.** Its tests replace the token endpoint; the first renewal against
+  the broker itself is due when the token set on 30 Nov 2026 expires (about 30 Dec 2026). A renewal whose
+  answer is lost on the way leaves no working token: the service says so, and a new `ACCESS_TOKEN` and
+  `REFRESH_TOKEN` have to be set by hand.
+- **Gzipped rounds are read by the service only.** The regression suite and the scripts in `scripts/` open
+  plain `.json` files, so they see the last day of the archive unless older rounds are gunzipped first or
+  `GOLD_ARCHIVE_GZIP_AFTER_DAYS=0` is set where they run.
 - **Broker payloads are untyped at the protobuf boundary.** Decoded cTrader messages are `any`, which accounts
   for about 125 `@typescript-eslint/no-unsafe-argument` lint warnings. There are no lint errors.
 - **zTraderActor sessions are separate.** The Actor verifies credentials against this service and polls

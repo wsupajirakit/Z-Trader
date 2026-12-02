@@ -7,6 +7,7 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { errorMessage, errorStack } from '../common/utils/errors';
 import { HISTORY_MIN_INTERVAL_MS, HISTORY_REQUESTS, RequestLimiter, retryOnRateLimit } from './history-limiter';
 import { demoContext } from '../common/demo/demo-context';
+import { CtraderTokenService, isAccessTokenError } from './ctrader-token.service';
 
 /** broker answers above this size go to the debug log as a byte count, not as JSON */
 const RAW_LOG_MAX_BYTES = 4096;
@@ -53,6 +54,8 @@ export class CtraderService implements OnModuleInit, OnModuleDestroy {
     private isConnected = false;
     private shuttingDown = false;
     private isAccountAuthorized = false;
+    /** the access token the current session signed in with (see renewSessionIfTokenChanged) */
+    private signedInWith: string | null = null;
     /** spaces out historical-data requests (cTrader allows ~5/s per app) */
     private readonly historyLimiter = new RequestLimiter(HISTORY_MIN_INTERVAL_MS);
 
@@ -74,6 +77,7 @@ export class CtraderService implements OnModuleInit, OnModuleDestroy {
     constructor(
         private configService: ConfigService,
         private eventEmitter: EventEmitter2,
+        private readonly tokens: CtraderTokenService,
     ) {}
 
     async onModuleInit() {
@@ -153,7 +157,8 @@ export class CtraderService implements OnModuleInit, OnModuleDestroy {
         const mode = this.configService.get<string>('CTRADER_ACCOUNT_MODE', 'DEMO');
         const accountIdKey = mode === 'LIVE' ? 'LIVE_ACCOUNT_ID' : 'DEMO_ACCOUNT_ID';
         const accountId = Number(this.configService.get(accountIdKey));
-        const accessToken = this.configService.get('ACCESS_TOKEN');
+        // the token service is the one source: the store file once the token has been renewed, else ACCESS_TOKEN
+        const accessToken = this.tokens.accessToken;
 
         if (!accountId || !accessToken) {
             this.logger.error(
@@ -163,6 +168,7 @@ export class CtraderService implements OnModuleInit, OnModuleDestroy {
         }
 
         this._activeAccountId = accountId;
+        this.signedInWith = accessToken;
         this.logger.log(`Sending authorization request for ${mode} account: ${accountId}`);
 
         const payload = {
@@ -263,11 +269,18 @@ export class CtraderService implements OnModuleInit, OnModuleDestroy {
             // itself failing (bad client id/secret, expired or revoked access token). It used to be
             // dropped on the floor — socket open, account never authorized, every round for hours
             // "cTrader not authorized". Now it is logged and the socket is dropped so the reconnect
-            // retries the sign-in with backoff.
+            // retries the sign-in with backoff. An access token that is no longer accepted is renewed
+            // first (the token service allows one attempt in ten minutes), so that the reconnect signs
+            // in with the new one: an expired token used to fail once a minute until somebody
+            // exchanged the refresh token by hand.
             if (payloadType === 2142) {
                 const error = this.root.lookupType('ProtoOAErrorRes').decode(message.payload) as any;
                 this.logger.error(`cTrader error ${error.errorCode ?? '?'}: ${error.description ?? ''}`);
-                if (!this.isAccountAuthorized) this.dropSocket(`sign-in failed (${error.errorCode ?? '?'})`);
+                if (!this.isAccountAuthorized) {
+                    const why = `sign-in failed (${error.errorCode ?? '?'})`;
+                    if (isAccessTokenError(error.errorCode)) this.renewTokenThenDrop(why);
+                    else this.dropSocket(why);
+                }
                 return;
             }
             // 2147 token invalidated · 2148 client disconnect · 2164 account disconnect: the session is gone
@@ -692,6 +705,7 @@ export class CtraderService implements OnModuleInit, OnModuleDestroy {
         this.stopHeartbeat();
         this.heartbeatInterval = setInterval(() => {
             if (!this.isConnected) return;
+            if (this.renewSessionIfTokenChanged()) return;
             try {
                 this.send('ProtoHeartbeatEvent', {});
             } catch {
@@ -732,6 +746,40 @@ export class CtraderService implements OnModuleInit, OnModuleDestroy {
     private msSetting(key: string, dflt: number): number {
         const v = Number(this.configService.get<string>(key));
         return Number.isFinite(v) && v > 0 ? v : dflt;
+    }
+
+    /**
+     * The sign-in was rejected for the access token: ask for a new one, then drop this socket so the
+     * reconnect signs in again (at once when the token was renewed, with the usual backoff when not).
+     * The socket is only dropped if it is still the one whose sign-in failed.
+     */
+    private renewTokenThenDrop(why: string) {
+        const ws = this.ws;
+        const rejected = this.signedInWith ?? '';
+        void Promise.resolve()
+            .then(() => this.tokens.renewAfterRejectedSignIn(rejected))
+            .then(
+                (renewed) => {
+                    if (renewed) this.reconnectAttempts = 0;
+                },
+                (e) => this.logger.error(`access token renewal failed: ${errorMessage(e)}`),
+            )
+            .finally(() => {
+                if (this.ws === ws && !this.isAccountAuthorized) this.dropSocket(why);
+            });
+    }
+
+    /**
+     * A session keeps the access token it signed in with. When the token service has renewed the
+     * token since (five days before its expiry), the session is dropped and signed in again with the
+     * new one, instead of waiting for the broker to end it. Checked on every heartbeat tick.
+     */
+    private renewSessionIfTokenChanged(): boolean {
+        if (!this.isAccountAuthorized || this.signedInWith === null) return false;
+        if (this.signedInWith === this.tokens.accessToken) return false;
+        this.reconnectAttempts = 0;
+        this.dropSocket('the access token was renewed');
+        return true;
     }
 
     /** drops the socket; its close handler reconnects with backoff */

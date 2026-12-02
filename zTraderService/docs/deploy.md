@@ -10,8 +10,12 @@ The stack in `docker-compose.yml` (project name `ztrader`):
 
 `db` is an `internal` network, so it has no route to the host or the internet. MongoDB is reachable only from `service`.
 
-Volumes: `mongo-data` and `mongo-config` (database), `archive` (`/app/archive`, the per-round JSON history) and
-`data` (`/app/data`: `runtime-settings.json`, the risk settings saved from the dashboard, plus `order.log`).
+Volumes: `mongo-data` and `mongo-config` (database), `archive` (`/app/archive`, the per-round JSON history,
+[kept in bounds](#archive-housekeeping)) and `data` (`/app/data`: `runtime-settings.json`, the risk settings saved
+from the dashboard; `day-state.json`, today's trade memory; `ctrader-token.json`, the
+[renewed cTrader token](#the-ctrader-token-renews-itself); and `order.log`). Both compose files set
+`GOLD_SETTINGS_FILE=/app/data/runtime-settings.json`, and the other two files are written next to it, so all of
+it is in the volume.
 
 ## Local quick start
 
@@ -131,6 +135,10 @@ docker run --rm -v ztrader_archive:/v:ro -v "$PWD":/backup alpine tar czf /backu
 Credentials are expanded inside the mongo container, so they never show up in your shell history.
 Store the dumps somewhere other than the Docker host.
 
+`data.tgz` contains `ctrader-token.json`, the live cTrader access and refresh tokens: store it like a password.
+A `data` volume restored from a backup taken before the last renewal brings back a token pair that no longer
+works; after such a restore, [set a new pair](#the-ctrader-token-renews-itself).
+
 ## Upgrades
 
 ```bash
@@ -200,12 +208,19 @@ over the resource network.
    | Variable | Required | Value |
    |---|---|---|
    | `APP_ID`, `APP_SECRET`, `ACCESS_TOKEN` | yes | cTrader Open API application and access token |
+   | `REFRESH_TOKEN` | yes, to run unattended | renews the access token, which lasts about 30 days ([below](#the-ctrader-token-renews-itself)). The deploy does not stop without it; the start-up log warns |
    | `DEMO_ACCOUNT_ID` | yes for DEMO | cTrader account id (`LIVE_ACCOUNT_ID` for LIVE) |
    | `BOOTSTRAP_ADMIN_USERNAME`, `BOOTSTRAP_ADMIN_PASSWORD` | first deploy | first admin; delete both after the first start and redeploy |
    | `GEMINI_API_KEY`, `ANTHROPIC_API_KEY` | no | AI layer (TA only without them) |
    | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | no | notifications |
    | `TV_AUTH_TOKEN` or `TV_USERNAME` / `TV_PASSWORD` | no | TradingView sign-in for chart data |
    | `CTRADER_ACCOUNT_MODE`, `CTRADER_ALLOW_LIVE` | no | stay `DEMO` / `false` until you mean real money (see below) |
+   | `GOLD_ARCHIVE_GZIP_AFTER_DAYS`, `GOLD_ARCHIVE_KEEP_DAYS` | no | [archive housekeeping](#archive-housekeeping): `1` and `30` when left empty |
+
+   The root compose file hands the app the variables it names under `environment:`. Whether Coolify also
+   passes a variable that the file does not name depends on the Coolify version: after a deploy, check the
+   container's environment before relying on a `GOLD_*` variable that is not in that list. Risk settings and
+   profiles do not need a variable: they are set on the dashboard and saved in the `data` volume.
 
    `TRUST_PROXY=1` is fixed in the compose file: Traefik is one hop in front, so the app sees HTTPS, issues the
    `__Host-` Secure session cookie and logs real client IPs. A missing required value stops the deploy with
@@ -227,8 +242,9 @@ over the resource network.
 ### Notes
 
 - **Persistence.** The named volumes `mongo-data`, `mongo-config`, `archive` (every analysis round) and
-  `data` (dashboard settings, risk profile marker, order log) survive redeploys. Coolify prefixes them with
-  the resource id. Don't delete them, and schedule backups (see above).
+  `data` (dashboard settings, risk profile marker, today's trade memory, the renewed cTrader token, order log)
+  survive redeploys. Coolify prefixes them with the resource id. Don't delete them, and schedule backups (see
+  above). Once the token has been renewed, deleting `data` deletes the only working cTrader token.
 - **Start order.** `mongo` must be healthy (its healthcheck logs in as the app user) before `service` starts,
   and `service` must be healthy before `actor` starts. Health comes from the images' own checks
   (`/health/ready` = HTTP up and MongoDB answering).
@@ -241,9 +257,83 @@ over the resource network.
   [Local quick start](#local-quick-start)); it publishes the ports on 127.0.0.1 and starts the actor only
   with `--profile actor`.
 
+## The cTrader token renews itself
+
+The access token cTrader issues lasts about 30 days. It used to be a static variable: when it ran out, the
+sign-in failed with `CH_ACCESS_TOKEN_INVALID` once a minute until someone exchanged the refresh token by hand.
+The service now does that exchange itself (`src/ctrader/ctrader-token.service.ts`).
+
+- **When.** (a) cTrader rejects the token at sign-in (`CH_ACCESS_TOKEN_INVALID`, `OA_AUTH_TOKEN_EXPIRED`): the
+  token is renewed and the reconnect signs in with the new one. (b) A timer, one minute after start-up and
+  then every six hours, renews a token whose expiry is known and less than five days away; within ten seconds
+  the open session is dropped and signed in again with the new token, a gap of about five seconds. The expiry
+  is known only for a
+  token the service has renewed itself, so the token from the environment is renewed by (a) the first time,
+  after one rejected sign-in. There is never more than one attempt in ten minutes.
+- **Where the pair is kept.** `ctrader-token.json` in the `data` volume (next to `GOLD_SETTINGS_FILE`), mode
+  0600, or the file named by `CTRADER_TOKEN_FILE`. A renewal replaces the refresh token too, and the old one
+  stops working at once. So the service first checks that it can write to that directory (if it cannot, the
+  refresh token is not spent), and writes the new pair there before anything uses it.
+- **Which token is used.** The store when it exists, otherwise `ACCESS_TOKEN` / `REFRESH_TOKEN`. After the first
+  renewal the two variables hold dead values; leave them as they are. One exception lets you hand the service
+  a new pair without touching the volume: an `ACCESS_TOKEN` that differs from the one the environment held
+  when the store was written is taken as newer and tried first. If cTrader rejects it and its refresh token
+  cannot renew it (an old value put back by mistake), the service goes back to the pair in the store and says
+  so in the log.
+- **What you see.** At start-up: `cTrader access token from the store (data/ctrader-token.json), valid until …`
+  or `… from the environment, expiry unknown: it is renewed when cTrader rejects it`. On a renewal:
+  `cTrader access token renewed (…), valid until …; saved to data/ctrader-token.json`, in the log and on
+  Telegram. On a failure: an error line for every attempt and a Telegram warning at most every six hours,
+  which says whether the bot is signed out now or will be when the current token expires. No log line or
+  message ever contains a token.
+- **When it needs you.** The message says `could not be renewed`. The usual reasons: `REFRESH_TOKEN` was never
+  set (the start-up log warns); the access was revoked in the cTrader ID settings; or the chain of refresh
+  tokens broke, which happens when an answer of the token endpoint is lost on the way, when the `data` volume
+  is restored from an old backup, or when a second installation uses the same pair. Create a new token pair
+  for the application (cTrader Open API portal), set `ACCESS_TOKEN` and `REFRESH_TOKEN`, and redeploy. The
+  store does not have to be deleted.
+- **One installation per token pair.** A renewal by one installation ends the pair of every other installation
+  that shares it. A laptop and a server must each have their own pair. Whether cTrader keeps two pairs of one
+  application and one cTrader ID valid side by side has not been tested here: check it before both run.
+- A token that cTrader issued and then rejects all the same (typically one that was not granted for the
+  account in `DEMO_ACCOUNT_ID` / `LIVE_ACCOUNT_ID`) is not renewed again for six hours; the message says so.
+
+Renewal by this code has been tested against a stub of the token endpoint only. The first renewal against
+cTrader itself is due when the token set on 30 Nov 2026 expires, about 30 Dec 2026.
+
+## Archive housekeeping
+
+Every analysis round is one JSON file of about 600 kB under `/app/archive/<mode>/`: about 200 MB a day with the
+loop on. Two minutes after start-up and once a day the service tidies it:
+
+| Setting | Default | Effect |
+|---|---|---|
+| `GOLD_ARCHIVE_GZIP_AFTER_DAYS` | `1` | a round older than this becomes `<name>.json.gz`, about a quarter of the size. The dashboard and the API read it as before, under the same name. `0` = never |
+| `GOLD_ARCHIVE_KEEP_DAYS` | `30` | a round older than this is deleted. `0` = keep for ever |
+
+- An empty value is the default, not "off" (the root compose file passes empty values). A value that is not a
+  number of days is reported in the log; a mistyped `GOLD_ARCHIVE_KEEP_DAYS` deletes nothing.
+- A round's age is the time in its file name, not the file's modification time.
+- Only regular files named `<yyyymmdd>_<hhmmss>_<mode>.json` or `.json.gz`, directly inside `scalp/`,
+  `intraday/`, `swing/` and `position/`, are touched. Other files, sub-folders and links are left alone.
+- One line per run, for example: `archive housekeeping: 412 gzipped (250.1 MB to 37.8 MB), 380 deleted,
+  0 failed, 11204 left as they are; gzip after 1 day, delete after 30 days; 6.3 s`.
+- With the defaults the volume settles at roughly 1.5 to 2 GB: up to two days of plain rounds and four weeks of
+  gzipped ones (181 real rounds: 110.5 MB to 25.4 MB in 2.0 s, the event loop never held for more than 7 ms).
+  An order older than `GOLD_ARCHIVE_KEEP_DAYS` keeps its own record in MongoDB (configuration,
+  market at send time); only its link to the full round answers `404`.
+- On a development machine whose archive feeds the regression suite or a backtest, set
+  `GOLD_ARCHIVE_KEEP_DAYS=0` before the first start, or rounds older than 30 days are deleted two minutes
+  after it. Those tools read plain `.json` files only: gunzip what they should see, or set
+  `GOLD_ARCHIVE_GZIP_AFTER_DAYS=0` there as well.
+
 ## Enabling LIVE trading (real money)
 
-LIVE needs **both** switches. With only one of them set, the app refuses to boot:
+Read [go-live.md](go-live.md) first: what to expect from a real account, the DEMO run that comes before it,
+and how to stop. This section is only the switch itself.
+
+LIVE needs **both** switches. `CTRADER_ACCOUNT_MODE=LIVE` without `CTRADER_ALLOW_LIVE=true` refuses to boot
+(`CTRADER_ALLOW_LIVE=true` on its own changes nothing):
 
 ```
 Invalid environment:
@@ -288,5 +378,8 @@ To go back to DEMO, set `CTRADER_ACCOUNT_MODE=DEMO` (or remove both variables) a
 | `Authentication failed` in the app log                   | `MONGO_APP_PASSWORD` no longer matches the user inside the volume (see Rotate)                |
 | login works on http://127.0.0.1 but not behind the proxy | set `TRUST_PROXY=1`                                                                           |
 | `dashboard bundle not found`                             | the image was built without `web/` (check `.dockerignore`)                                    |
-| a tuning variable seems ignored                          | compose passes it only when it's set. Uncomment it in `.env.compose`, then run `dc up -d`     |
+| a tuning variable seems ignored                          | compose passes it only when it's set, and only if `docker-compose.yml` names it under `environment:`. Uncomment it in `.env.compose` (or add it to the compose file), then run `dc up -d` |
+| `cTrader error CH_ACCESS_TOKEN_INVALID` once a minute, `could not be renewed` | the access token expired and the renewal failed; the line says why. Usually `REFRESH_TOKEN` is missing or no longer valid: set a new `ACCESS_TOKEN` and `REFRESH_TOKEN` and redeploy (see [the token](#the-ctrader-token-renews-itself)) |
+| `cTrader rejects the token it issued at …`               | the token pair is valid but not for this account: check `DEMO_ACCOUNT_ID` / `LIVE_ACCOUNT_ID`, `CTRADER_ACCOUNT_MODE`, and the accounts ticked when the token was created |
+| `renewed but could not be saved`                         | the `data` volume is full or read-only. The token works until the next restart, so do not restart: free the volume first. The save is retried every five minutes and logs `cTrader access token saved to …` when it works |
 | Coolify: `container service-… is unhealthy` seconds after `Started`, `dependency failed to start` | the `service` process exited (Docker marks a stopped container unhealthy; a probe failing inside the 90 s start period never does). Read its own log: `docker ps -a \| grep service-` then `docker logs <container>`. The usual line is `Invalid environment: …` — most often an empty `API_KEY` because the `SERVICE_PASSWORD_64_APIKEY` magic variable was not generated (fill it in Coolify's Environment Variables, `openssl rand -hex 32`), or `BOOTSTRAP_ADMIN_*` set only one of the two / password shorter than 9, or `SESSION_COOKIE_SECURE` not one of `auto`/`true`/`false` |

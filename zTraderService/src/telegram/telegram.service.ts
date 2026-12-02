@@ -1,8 +1,10 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { OnEvent } from '@nestjs/event-emitter';
 import axios from 'axios';
 import { errorMessage } from '../common/utils/errors';
 import { demoContext } from '../common/demo/demo-context';
+import { CTRADER_TOKEN_EVENT, type CtraderTokenEvent } from '../ctrader/ctrader-token.service';
 
 @Injectable()
 export class TelegramService {
@@ -25,6 +27,18 @@ export class TelegramService {
 
     async notifyError(message: string) {
         await this.sendMessage(`⚠️ ${message}`);
+    }
+
+    /**
+     * The cTrader access token was renewed, or a renewal failed. It arrives as an event because the
+     * cTrader module must not depend on this one. The text never contains a token.
+     */
+    @OnEvent(CTRADER_TOKEN_EVENT)
+    async onCtraderToken(e: CtraderTokenEvent) {
+        // the message goes out as HTML: one bare < or & would make Telegram drop it
+        const safe = e.message.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        if (e.kind === 'refreshed') await this.sendMessage(safe);
+        else await this.notifyError(safe);
     }
 
     private async sendMessage(text: string) {

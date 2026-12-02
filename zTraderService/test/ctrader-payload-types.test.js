@@ -97,7 +97,9 @@ function service(port) {
         CTRADER_AUTH_TIMEOUT_MS: '2000',
         CTRADER_RECONNECT_BASE_MS: '50',
     };
-    const svc = new CtraderService({ get: (k, d) => (cfg[k] !== undefined ? cfg[k] : d) }, { emit() {} });
+    // the token service is the source of the access token; here it never renews anything
+    const tokens = { accessToken: cfg.ACCESS_TOKEN, renewAfterRejectedSignIn: async () => false };
+    const svc = new CtraderService({ get: (k, d) => (cfg[k] !== undefined ? cfg[k] : d) }, { emit() {} }, tokens);
     svc.logger = { log() {}, warn() {}, debug() {}, error() {} };
     return svc;
 }

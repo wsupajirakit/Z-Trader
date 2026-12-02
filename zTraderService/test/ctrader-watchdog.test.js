@@ -73,7 +73,9 @@ function service(port, extra = {}) {
         CTRADER_RECONNECT_BASE_MS: '50',
         ...extra,
     };
-    const svc = new CtraderService({ get: (k, d) => (cfg[k] !== undefined ? cfg[k] : d) }, { emit() {} });
+    // the token service is the source of the access token; here it never renews anything
+    const tokens = { accessToken: cfg.ACCESS_TOKEN, renewAfterRejectedSignIn: async () => false };
+    const svc = new CtraderService({ get: (k, d) => (cfg[k] !== undefined ? cfg[k] : d) }, { emit() {} }, tokens);
     const errors = [];
     svc.logger = { log() {}, warn() {}, debug() {}, error: (m) => errors.push(String(m)) };
     return { svc, errors };

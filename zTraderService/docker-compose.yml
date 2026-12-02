@@ -77,6 +77,9 @@ services:
       APP_ID: ${APP_ID:-}
       APP_SECRET: ${APP_SECRET:-}
       ACCESS_TOKEN: ${ACCESS_TOKEN:-}
+      # the access token lasts about 30 days and renews itself with this one. The renewed pair is
+      # kept in the data volume (ctrader-token.json) and wins over these two values from then on.
+      REFRESH_TOKEN: ${REFRESH_TOKEN:-}
       DEMO_ACCOUNT_ID: ${DEMO_ACCOUNT_ID:-}
       LIVE_ACCOUNT_ID: ${LIVE_ACCOUNT_ID:-}
 
@@ -98,6 +101,7 @@ services:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
 
       # --- storage: fixed to the volumes below ---
+      # day-state.json and ctrader-token.json are written next to the settings file, in the data volume
       GOLD_ARCHIVE_DIR: /app/archive
       GOLD_SETTINGS_FILE: /app/data/runtime-settings.json
 
@@ -126,6 +130,8 @@ services:
       GOLD_SCALP_MAX_PER_DAY:
       GOLD_POSITION_RUN_UTC_HOURS:
       GOLD_ARCHIVE_BARS:
+      GOLD_ARCHIVE_GZIP_AFTER_DAYS:
+      GOLD_ARCHIVE_KEEP_DAYS:
       GOLD_AI_MODE:
       GOLD_AI_GATE:
       GOLD_AI_MAX_CALLS_PER_DAY:

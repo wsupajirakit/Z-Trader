@@ -95,6 +95,9 @@ services:
       APP_ID: ${APP_ID:?set APP_ID (cTrader Open API application)}
       APP_SECRET: ${APP_SECRET:?set APP_SECRET}
       ACCESS_TOKEN: ${ACCESS_TOKEN:?set ACCESS_TOKEN}
+      # the access token lasts about 30 days and renews itself with this one. The renewed pair is
+      # kept in the data volume (ctrader-token.json) and wins over these two values from then on.
+      REFRESH_TOKEN: ${REFRESH_TOKEN:-}
       DEMO_ACCOUNT_ID: ${DEMO_ACCOUNT_ID:-}
       LIVE_ACCOUNT_ID: ${LIVE_ACCOUNT_ID:-}
 
@@ -115,8 +118,13 @@ services:
       APP_COMMIT: ${SOURCE_COMMIT:-}
 
       # --- storage, fixed to the volumes below ---
+      # day-state.json and ctrader-token.json are written next to the settings file, in the data volume
       GOLD_ARCHIVE_DIR: /app/archive
       GOLD_SETTINGS_FILE: /app/data/runtime-settings.json
+      # archive housekeeping: rounds are gzipped after 1 day and deleted after 30 unless set here
+      # (an empty value is the default; 0 = never)
+      GOLD_ARCHIVE_GZIP_AFTER_DAYS: ${GOLD_ARCHIVE_GZIP_AFTER_DAYS:-}
+      GOLD_ARCHIVE_KEEP_DAYS: ${GOLD_ARCHIVE_KEEP_DAYS:-}
     volumes:
       - archive:/app/archive
       - data:/app/data
