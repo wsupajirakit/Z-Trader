@@ -26,6 +26,9 @@
  *                                           Balanced profile. With more than 1 the duplicate guard is replayed too.
  *   --cancel-stale swing,position           as GOLD_CANCEL_STALE: in these modes a round in which the rule ran and no
  *                                           longer proposes the working order's trade cancels that order
+ *   --max-wait swing=360                    as GOLD_MAX_WAIT_MIN_<MODE>: minutes a setup may wait for its fill, counted
+ *                                           from the first round of an unbroken run that proposed the same side at the
+ *                                           same level; after that its order is cancelled and it is not sent again
  *   --exit swing=0.5:2,intraday=0.5:1       as GOLD_EXIT_<MODE>: orders of that mode go out with the target at 0.5x and
  *                                           the stop at 2x the rule's stop distance (default: the rule's own levels).
  *                                           R is then counted on the stop really used, as the lot size is
@@ -89,6 +92,13 @@ const EXIT = Object.fromEntries(
 );
 const MAX_OPEN = parseInt(opt('max-open', '1'), 10);
 const CANCEL_STALE = new Set((opt('cancel-stale', '') || '').split(',').filter(Boolean));
+const MAX_WAIT = Object.fromEntries(
+    (opt('max-wait', '') || '')
+        .split(',')
+        .filter(Boolean)
+        .map((kv) => kv.split('='))
+        .map(([k, v]) => [k, Number(v) * 60_000]),
+);
 const DUPLICATE_PIPS = 3; // as in gold-automate.service: the same side this close to an open position is the same setup
 const N_REASONS = parseInt(opt('reasons', '10'), 10);
 const OUT = opt('out');
@@ -271,7 +281,9 @@ function replay(symbol, mode, data, sink) {
     const sets = spec.sets.filter((s) => s.symbol === p.key);
     const m5 = data[BASE];
     const period = PERIOD_MIN[mode] * 60_000;
-    const stats = { rounds: 0, gated: 0, reasons: new Map(), signals: 0, lowConf: 0, busy: 0, cooldown: 0, laterBreak: 0, chased: 0, duplicate: 0, cancelled: 0 };
+    const stats = { rounds: 0, gated: 0, reasons: new Map(), signals: 0, lowConf: 0, busy: 0, cooldown: 0, laterBreak: 0, chased: 0, duplicate: 0, cancelled: 0, waited: 0 };
+    // the setup the rule is proposing now: side, level and the first round of the unbroken run (live: setupAge())
+    let setup = null;
     // the rule ran and does not propose the working order's trade any more: the order goes (live: cancelStale())
     const dropStale = (t) => {
         if (!order || !CANCEL_STALE.has(mode)) return;
@@ -347,16 +359,32 @@ function replay(symbol, mode, data, sink) {
         if (d.order_type === 'NO_TRADE') {
             count(stats.reasons, d.reason.replace(/-?\d+(\.\d+)?/g, 'N').slice(0, 110));
             dropStale(t);
+            setup = null;
             continue;
         }
         stats.signals++;
         if (d.confidence < MIN_CONF) {
             stats.lowConf++;
             dropStale(t);
+            setup = null;
             continue;
         }
         const dir = d.order_type.startsWith('BUY') ? 1 : -1;
         if (order && order.dir !== dir) dropStale(t); // the rule now proposes the other side
+        // the same side at the same level as the round before = the same setup, growing older
+        if (!setup || setup.dir !== dir || Math.abs(setup.entry - d.entry) > DUPLICATE_PIPS * p.pip) {
+            setup = { dir, entry: d.entry, since: t };
+        }
+        const waitCap = MAX_WAIT[mode];
+        if (waitCap && t - setup.since >= waitCap) {
+            // it has waited its time without filling: the order goes and the setup is not sent again
+            if (order) {
+                trades.push({ ...order, outcome: 'waited', r: 0, exitTs: t });
+                order = null;
+            }
+            stats.waited++;
+            continue;
+        }
         if (isRangeBreak(d.playbook_ref)) {
             const key = `${dir}:${new Date(t).toISOString().slice(0, 10)}`;
             if (breakDay.has(key)) {
@@ -407,7 +435,11 @@ function replay(symbol, mode, data, sink) {
             confidence: d.confidence,
             size: d.size, // the rule's size (full / half / quarter): the lot size follows it
             signalTs: t,
-            expires: d.valid_until_utc ? Date.parse(d.valid_until_utc) : t + 2 * 3_600_000,
+            setupTs: setup.since, // first round of the run that proposed this setup
+            expires: Math.min(
+                d.valid_until_utc ? Date.parse(d.valid_until_utc) : t + 2 * 3_600_000,
+                waitCap ? setup.since + waitCap : Infinity,
+            ),
             reason: d.reason,
         };
         if (state === 'open') {
@@ -446,7 +478,7 @@ const all = [];
 for (const mode of MODES) {
     const perMode = [];
     const reasons = new Map();
-    const agg = { rounds: 0, gated: 0, signals: 0, lowConf: 0, busy: 0, cooldown: 0, laterBreak: 0, chased: 0, duplicate: 0, cancelled: 0 };
+    const agg = { rounds: 0, gated: 0, signals: 0, lowConf: 0, busy: 0, cooldown: 0, laterBreak: 0, chased: 0, duplicate: 0, cancelled: 0, waited: 0 };
     let weeks = 0;
     for (const symbol of SYMBOLS) {
         const p = INSTRUMENTS[symbol];
@@ -472,7 +504,7 @@ for (const mode of MODES) {
     if (!QUIET) {
         console.log(
             `   rounds ${agg.rounds} (gated out ${agg.gated}) · TA signals ${agg.signals} · below min confidence ${agg.lowConf}` +
-                ` · later break same side ${agg.laterBreak} · not chased ${agg.chased} · position open ${agg.busy} · cooldown ${agg.cooldown} · duplicate ${agg.duplicate} · cancelled stale ${agg.cancelled}`,
+                ` · later break same side ${agg.laterBreak} · not chased ${agg.chased} · position open ${agg.busy} · cooldown ${agg.cooldown} · duplicate ${agg.duplicate} · cancelled stale ${agg.cancelled} · waited too long ${agg.waited}`,
         );
         const noTrade = [...reasons.values()].reduce((a, b) => a + b, 0);
         for (const [r, n] of [...reasons].sort((a, b) => b[1] - a[1]).slice(0, N_REASONS)) {

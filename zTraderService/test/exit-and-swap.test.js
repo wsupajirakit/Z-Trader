@@ -34,6 +34,7 @@ function bot({ tick, settings = {}, swap = null } = {}) {
     o.scalpCount = new Map();
     o.breakoutDone = new Map();
     o.sentOrders = new Map();
+    o.setups = new Map();
     o.placeChain = Promise.resolve();
     o.instruments = { active: EUR, swapOf: () => swap };
     o.activity = { push() {} };

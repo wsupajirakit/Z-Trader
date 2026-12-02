@@ -43,6 +43,7 @@ function bot(reconcile, { cancelFails = false, settings = {} } = {}) {
     o.logger = { log() {}, warn() {}, error() {}, debug() {} };
     o.overrides = new Map(Object.entries(settings));
     o.sentOrders = new Map();
+    o.setups = new Map();
     o.placeChain = Promise.resolve();
     o.instruments = { profileBySymbolId: (id) => (id === GBP_ID ? GBP : null), swapOf: () => null };
     o.ctraderService = {

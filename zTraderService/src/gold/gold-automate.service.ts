@@ -174,6 +174,12 @@ const SENT_ORDER_TTL_MS = 3_600_000;
 const FLAT_RETRY_MS = 5 * 60_000;
 /** the loop may be off this long (a restart, a change of the selection) before its waiting orders are cancelled */
 const LOOP_OFF_GRACE_MS = 5 * 60_000;
+/**
+ * Minutes a setup may wait for its fill, by mode, unless GOLD_MAX_WAIT_MIN_<MODE> says otherwise.
+ * Swing: the time by which nine in ten of the replayed swing fills had happened (addendum J).
+ * Scalp and intraday orders live two hours by the rule already; position has no replayed fills.
+ */
+const MAX_WAIT_DEFAULT_MIN: Partial<Record<GoldMode, string>> = { swing: '720' };
 
 @Injectable()
 export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
@@ -220,6 +226,8 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
     private flatTried = new Map<number, { at: number; told: boolean }>();
     /** when the position manager first saw the loop off; null while it runs */
     private loopOffSince: number | null = null;
+    /** the setup each instrument:mode is proposing now, and since which round without a break (setupAge) */
+    private setups = new Map<string, { side: 'BUY' | 'SELL'; entry: number; since: number }>();
 
     constructor(
         private configService: ConfigService,
@@ -1371,6 +1379,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                     mode === 'scalp' && this.scalpFlatMinute() != null ? this.cfg('GOLD_SCALP_FLAT_ET', '16:50') : null,
                 exit: this.exitShapeFor(mode) ? this.cfg(`GOLD_EXIT_${mode.toUpperCase()}`, '').trim() : null,
                 cancel_stale: this.cancelStaleModes().includes(mode),
+                max_wait_min: this.maxWaitMin(mode),
             },
             engine: this.engine(),
             data_source: this.configService.get<string>('GOLD_DATA_SOURCE', 'local').toLowerCase(),
@@ -1738,6 +1747,83 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             ? `the ${mode} rule now proposes a ${wanted}`
             : `the ${mode} rule no longer proposes this trade`;
         for (const w of stale) await this.cancelWaiting(w, p.key, mode, why);
+    }
+
+    /** minutes a setup of this mode may wait for its fill (GOLD_MAX_WAIT_MIN_<MODE>); 0 = no cap */
+    private maxWaitMin(mode: GoldMode): number {
+        const v = parseFloat(this.cfg(`GOLD_MAX_WAIT_MIN_${mode.toUpperCase()}`, MAX_WAIT_DEFAULT_MIN[mode] ?? '0'));
+        return Number.isFinite(v) && v > 0 ? v : 0;
+    }
+
+    /**
+     * How long the rule has been proposing this very setup: the same side at the same level (within
+     * the duplicate guard's 3 pips), round after round without a break. A round in which it proposes
+     * nothing, the other side or another level starts a new setup. In memory only: after a restart
+     * the count starts again, and the order's own expiry at the broker still ends it on time.
+     */
+    private setupAge(
+        mode: GoldMode,
+        p: InstrumentProfile,
+        rule: GoldDecision,
+    ): { since: number; ageMs: number } | null {
+        const key = this.sk(mode, p);
+        if (rule.order_type === 'NO_TRADE' || rule.entry == null) {
+            // a rule that could not look says nothing about the setup: its age stays
+            if (!/^(TA error|Not enough)/.test(rule.reason ?? '')) this.setups.delete(key);
+            return null;
+        }
+        const side: 'BUY' | 'SELL' = rule.order_type.startsWith('BUY') ? 'BUY' : 'SELL';
+        const now = Date.now();
+        const cur = this.setups.get(key);
+        const same = cur && cur.side === side && Math.abs(cur.entry - rule.entry) <= p.pip * DUPLICATE_PIPS;
+        const setup = same ? cur : { side, entry: rule.entry, since: now };
+        this.setups.set(key, setup);
+        return { since: setup.since, ageMs: now - setup.since };
+    }
+
+    /**
+     * A setup that has waited its time without filling is dropped: its order is cancelled and it is
+     * not sent again for as long as the rule keeps proposing that same setup. The thesis behind a
+     * pullback order is the market of the hour it was found in; a day later it is another market
+     * (docs/strategy-research.md, addendum J). Returns the decision to go on with.
+     */
+    private async dropIfWaitedTooLong(
+        mode: GoldMode,
+        p: InstrumentProfile,
+        symbolId: number,
+        rule: GoldDecision,
+    ): Promise<GoldDecision> {
+        const age = this.setupAge(mode, p, rule);
+        const capMin = this.maxWaitMin(mode);
+        if (!age || !capMin || age.ageMs < capMin * 60_000) return rule;
+        const side = rule.order_type.startsWith('BUY') ? 'BUY' : 'SELL';
+        const hours = (m: number) => `${Math.round((m / 60) * 10) / 10} h`;
+        const why = `it has waited ${hours(age.ageMs / 60_000)} without filling (limit ${hours(capMin)})`;
+        try {
+            const rec = (await this.ctraderService.getPositions()) as ReconcileLike | null;
+            const mine = workingEntries(rec, symbolId).filter(
+                (w) => w.kind === 'pending' && w.clientOrderId.startsWith(`gold-${mode}-`) && w.side === side,
+            );
+            for (const w of mine) await this.cancelWaiting(w, p.key, mode, why);
+        } catch (e) {
+            this.logger.warn(`[${p.key}/${mode}] could not read working orders (${errorMessage(e)}) — none cancelled`);
+        }
+        const reason = `${rule.playbook_ref}: the ${side} setup at ${fmtPrice(p, rule.entry!)} is dropped — ${why}. It is not sent again until the rule proposes another one`;
+        return {
+            ...rule,
+            order_type: 'NO_TRADE',
+            entry: null,
+            sl: null,
+            tp1: null,
+            tp2: null,
+            rr_tp1: null,
+            confidence: 0,
+            valid_until_utc: null,
+            reason,
+            analysis_summary: reason,
+            near_miss: false,
+            near_miss_rule: undefined,
+        };
     }
 
     /**
@@ -2462,7 +2548,11 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                 decision = this.goldTaService.analyze(mode, data.series, { rrMin: cfg.rrMin, sizeCap, profile: p });
                 trace.base_decision = structuredClone(decision);
                 // an order waiting from an earlier round has no reason left once the rule stops proposing it
-                if (!dryRun && !demo) await this.cancelStale(mode, p, symbolId, decision);
+                if (!dryRun && !demo) {
+                    await this.cancelStale(mode, p, symbolId, decision);
+                    // ... nor has a setup that waited its time without filling
+                    decision = await this.dropIfWaitedTooLong(mode, p, symbolId, decision);
+                }
                 decision = this.firstBreakOnly(decision, mode, p, !dryRun && !demo);
 
                 // AI assist — ชั้นเสริมบน TA (เปิด/ปิดได้จากหน้า start loop)
@@ -3451,8 +3541,18 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             strategy: 'GOLD_AI',
             mode: mode.toUpperCase(),
         };
-        if (d.valid_until_utc && orderType !== 'MARKET') {
-            orderParams.expirationTimestamp = Date.parse(d.valid_until_utc); // cTrader cancels the pending order itself
+        if (orderType !== 'MARKET') {
+            // cTrader cancels the pending order itself: at the rule's own validity, or when the setup has
+            // waited its time (so the order ends on time even if no round runs any more)
+            const capMin = this.maxWaitMin(mode);
+            const setup = this.setups.get(this.sk(mode, p));
+            const byRule = d.valid_until_utc ? Date.parse(d.valid_until_utc) : Infinity;
+            const byWait = capMin && setup ? setup.since + capMin * 60_000 : Infinity;
+            const until = Math.min(byRule, byWait);
+            if (Number.isFinite(until)) {
+                orderParams.expirationTimestamp = until;
+                d.valid_until_utc = new Date(until).toISOString();
+            }
         }
 
         await this.ordersService.createOrder({

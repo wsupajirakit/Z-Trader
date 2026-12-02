@@ -256,6 +256,7 @@ Every key is listed and commented in [.env.example](.env.example). The ones that
 | `GOLD_SCALP_FLAT_ET` | `16:50` | New York time at which a scalp position is closed on the day it was opened; `off` = no time exit |
 | `GOLD_EXIT_SCALP` / `_INTRADAY` / `_SWING` / `_POSITION` | unset | exit shape of a mode, `<target>:<stop>` in multiples of the rule's stop distance (`0.5:2`). More winning trades, not more profit: see [docs/strategy-research.md](docs/strategy-research.md) |
 | `GOLD_MIN_BALANCE_USD` | `0` | account floor: no new trade while the balance is below it (also "Account floor" on the risk form; set by the small-account profiles) |
+| `GOLD_MAX_WAIT_MIN_SCALP` / `_INTRADAY` / `_SWING` / `_POSITION` | swing `720` | minutes a setup may wait for its fill, from the first round that proposed it; then its order is cancelled and it is not sent again. `0` = no cap |
 | `GOLD_CANCEL_STALE` | `swing,position` | modes whose waiting order is cancelled once the rule no longer proposes that trade; `off` = none |
 | `GOLD_CANCEL_ON_STOP` | `true` | with the loop off for five minutes, the bot's waiting entry orders are cancelled; open positions keep their stop, target and management |
 | `GOLD_SWAP_MAX_COST_R` | `0.1` | a swing or position trade is skipped when the swap of its side over a typical hold costs more than this share of the stop; `0` = off |

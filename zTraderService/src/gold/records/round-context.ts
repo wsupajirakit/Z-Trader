@@ -25,6 +25,8 @@ export interface ConfigSnapshot {
         exit: string | null;
         /** a waiting order of this mode is cancelled once the rule no longer proposes it */
         cancel_stale: boolean;
+        /** minutes a setup of this mode may wait for its fill before it is dropped; 0 = the rule's own validity only */
+        max_wait_min: number;
     };
     engine: 'ta' | 'ai';
     data_source: string;

@@ -76,9 +76,10 @@ read. It records the method, the results and how to re-run every number.
 - **2 Dec 2026: profiles for accounts of $50 and $100** (addendum I): four built-in profiles with
   their strategy and an account floor, each with the odds the replay gave it. The loop's selection
   of modes and instruments now survives a restart; whether the loop runs never does.
-- **2 Dec 2026: a waiting order no longer outlives its reason** (addendum H). A swing or position
-  order is cancelled when the rule stops proposing it, and every waiting entry order is cancelled
-  once the loop has been off for five minutes.
+- **2 Dec 2026: a waiting order no longer outlives its reason** (addenda H and J). A swing or
+  position order is cancelled when the rule stops proposing it, a swing setup that has waited 12
+  hours is dropped, and every waiting entry order is cancelled once the loop has been off for five
+  minutes.
 - **1 Dec 2026: swing orders on the DEMO go out with a near target and a wide stop**
   (`GOLD_EXIT_SWING=0.5:2`), at the owner's request: about 80% of swing trades close in profit, at
   the same mean result. Intraday keeps the rule's own exit, because a near target costs it 0.03R a
@@ -463,6 +464,51 @@ no longer proposed the trade cancelled nothing, and neither did stopping the loo
   years, -0.016R in validation and -0.036R in 2025-2026. Swing is not the exception it looked like
   in the one-at-a-time replay.
 
+### How long a setup may wait (addendum J, 2 Dec)
+
+The owner said a waiting order should be closed when it has not filled within some hours, because
+the thesis has changed by then. Addendum H removes an order the rule has dropped; an order the rule
+keeps proposing at the same level could still wait a day or more (the two orders of 1-2 Dec were
+proposed again every hour for 23 hours).
+
+Setup age = the time since the first round of an unbroken run of rounds in which the rule proposed
+the same side at the same level (within the 3 pips of the duplicate guard).
+
+| Swing, traded pairs, replay with stacking, training years | Share of the fills | Mean R |
+|---|---|---|
+| setup under 1 hour old | 71% | +0.029 |
+| 1-3 hours | 9% | +0.053 |
+| 3-6 hours | 4% | +0.307 |
+| 6-12 hours | 6% | +0.153 |
+| 12-24 hours | 4% | +0.130 |
+| over 24 hours | 5% | +0.045 |
+
+- **Most fills come at once: 71% within the first hour, 91% within 12 hours.** A setup older than
+  that fills rarely.
+- **The old fills were not worse.** Setups of 6 hours and more against younger ones: +0.061R
+  (t 0.5) in training, -0.228R (t -1.3) in validation, +0.145R in 2025-2026; on the untuned pairs
+  +0.138R, -0.038R, -0.005R. The claim that a late fill loses is not supported by the replay; the
+  only bucket that looks bad is "over 24 hours" in validation and 2025-2026 (-0.58R and -0.26R on
+  14 and 20 trades), after +0.05R in training.
+- **The cap, chosen by where the fills are, not by which cap made most money:** the smallest of
+  1, 3, 6, 12, 24 hours by which at least 90% of the training fills had happened = 12 hours.
+
+| Cap on the setup's wait | Traded: fills | Total R, train / validation | Untuned: fills | Total R, train / validation |
+|---|---|---|---|---|
+| none | 1,536 | +47.0 / -27.7 | 3,139 | -165.5 / -71.1 |
+| 24 hours | 1,504 | +41.3 / -22.0 | 3,075 | -166.1 / -67.1 |
+| 12 hours | 1,468 | +37.4 / -24.0 | 3,018 | -168.3 / -62.0 |
+| 6 hours | 1,426 | +35.0 / -17.9 | 2,961 | -176.3 / -64.9 |
+
+- No cap changes the result by more than noise (every difference of the mean has |t| under 0.3):
+  4% fewer fills at 12 hours, and far fewer orders sent (23,000 against 60,000 in nine years).
+- **The bot now drops a swing setup that has waited 12 hours** (`GOLD_MAX_WAIT_MIN_SWING`, default
+  720; a setting per mode): its order is cancelled and the setup is not sent again until the rule
+  proposes another level or side. The order's expiry at the broker is the earlier of the rule's
+  validity and that moment, so it ends on time even when no round runs. Scalp and intraday orders
+  already live two hours by the rule; position has no replayed fills. Like the cancel of addendum
+  H this is tidiness and less unattended exposure, not a better result.
+
 ### Small accounts: $50 and $100 (addendum I, 2 Dec)
 
 The owner asked for a risk profile and a strategy for an account of $50 and one of $100, then added
@@ -678,6 +724,11 @@ node tools/replay/ta_replay.js $H --modes intraday --symbols EURUSD,GBPUSD,USDJP
 for m in intraday scalp swing; do node tools/replay/ta_replay.js $H --modes $m --symbols EURUSD,GBPUSD,USDJPY,XAUUSD --quiet --out /tmp/i/$m.jsonl; done
 node tools/replay/ta_replay.js $H --modes swing --symbols EURUSD,GBPUSD,USDJPY --exit swing=0.5:2 --quiet --out /tmp/i/swing-near.jsonl
 python3 -I tools/replay/small_accounts.py /tmp/i /tmp/i/result.json
+# addendum J: setup age at the fill, then the caps
+node tools/replay/ta_replay.js $H --modes swing --symbols EURUSD,GBPUSD,USDJPY --max-open 4 --cancel-stale swing --quiet --out /tmp/j/traded-nocap.jsonl
+node tools/replay/ta_replay.js $H --modes swing --symbols EURUSD,GBPUSD,USDJPY --max-open 4 --cancel-stale swing --max-wait swing=720 --quiet --out /tmp/j/traded-cap720.jsonl
+python3 -I tools/replay/wait_age.py /tmp/j
+python3 -I tools/replay/wait_age.py /tmp/j "cap 12 h=traded=traded-cap720.jsonl"
 # addendum H: stale orders cancelled
 node tools/replay/ta_replay.js $H --modes swing --symbols EURUSD,GBPUSD,USDJPY --max-open 4 --cancel-stale swing --quiet
 

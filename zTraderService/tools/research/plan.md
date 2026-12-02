@@ -474,3 +474,39 @@ without an edge on a small account, and says so.
   the loop's selection is saved across restarts (never whether it runs). Tool:
   tools/replay/small_accounts.py.
 
+## Addendum J — registered 2 Dec 2026 17:56 +07 (system clock), before any of these numbers was computed
+Reason: the owner said a waiting order should be closed when it has not filled within some minutes
+or hours, because by then the thesis has changed and it would lose. Addendum H cancels an order the
+rule no longer proposes; but an order the rule keeps proposing at the same level can still wait for
+a day or more (the two orders of 1-2 Dec were proposed again every hour for 23 hours).
+- Setup age: the time since the first round of an unbroken run of rounds in which the rule proposed
+  the same side at the same level (within the 3 pips of the duplicate guard) for that mode and
+  instrument. A round in which the rule proposes nothing, the other side or another level starts a
+  new run. Rounds that did not run the rule leave the age as it is.
+- Cap: once the age of a setup reaches the cap, its working order is cancelled and the setup is not
+  sent again for as long as that run lasts. The broker expiry of an order is the earlier of the
+  rule's own validity and the moment the cap is reached.
+- J1 (description and test). Swing, full replay with stacking and stale orders cancelled
+  (--max-open 4 --cancel-stale swing), no cap: fills by setup age (under 1 h, 1-3, 3-6, 6-12,
+  12-24, over 24 h): count and mean R, traded and untuned pairs, training / validation / 2025-2026
+  (shown, not blind). The owner's claim holds if fills of setups older than 6 hours are worse than
+  younger ones with a day-clustered t <= -2 in training and the same sign in validation.
+- J2 (the default). The owner wants a cap, so one goes in; its default is not chosen by which cap
+  made most money (the rules have no edge and that would fit noise) but by where the fills are:
+  the smallest of 1, 3, 6, 12, 24 hours by which at least 90% of the uncapped fills of the traded
+  pairs in training had happened. That cap, the one below and the one above it are then run
+  through the full replay on both groups of pairs. The chosen cap is moved one step up if the
+  replay shows it costing money: mean R below the uncapped rule with t <= -2 on the traded pairs in
+  training, or total R lower in both training and validation on both groups.
+- Scalp and intraday orders already live 2 hours by the rule; position has no fills in the replay.
+  Both keep the rule's validity; the setting exists per mode.
+- Result (2 Dec 2026 18:05 +07, system clock; registered 17:56, uncapped replays written 17:58-17:59,
+  capped ones 18:00-18:04 by their file times). J1: 71% of the swing fills of the traded pairs in
+  training came within an hour of the setup's first proposal, 81% within 3 h, 85% within 6 h, 91%
+  within 12 h, 95% within 24 h. Setups of 6 hours and more against younger ones: +0.061R (t 0.5)
+  in training, -0.228R (t -1.3) in validation, +0.145R in 2025-2026; untuned +0.138R, -0.038R,
+  -0.005R. The owner's claim is not supported. J2: the 90% rule gives 12 hours. Full replay, cap
+  12 h against none: traded mean -0.009R (t -0.1) in training, total R -9.6 / +3.7; untuned total
+  R -2.8 / +9.1. Neither stop condition holds, so 12 hours stays (6 h and 24 h run too: nothing
+  beyond noise). Built: GOLD_MAX_WAIT_MIN_<MODE>, swing 720 by default.
+
