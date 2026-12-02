@@ -24,6 +24,8 @@
  *                                           skipped while a position of the mode is open. The live loop has no such
  *                                           rule, only the exposure cap and the 3-pip duplicate guard: 4 with the
  *                                           Balanced profile. With more than 1 the duplicate guard is replayed too.
+ *   --cancel-stale swing,position           as GOLD_CANCEL_STALE: in these modes a round in which the rule ran and no
+ *                                           longer proposes the working order's trade cancels that order
  *   --exit swing=0.5:2,intraday=0.5:1       as GOLD_EXIT_<MODE>: orders of that mode go out with the target at 0.5x and
  *                                           the stop at 2x the rule's stop distance (default: the rule's own levels).
  *                                           R is then counted on the stop really used, as the lot size is
@@ -86,6 +88,7 @@ const EXIT = Object.fromEntries(
         }),
 );
 const MAX_OPEN = parseInt(opt('max-open', '1'), 10);
+const CANCEL_STALE = new Set((opt('cancel-stale', '') || '').split(',').filter(Boolean));
 const DUPLICATE_PIPS = 3; // as in gold-automate.service: the same side this close to an open position is the same setup
 const N_REASONS = parseInt(opt('reasons', '10'), 10);
 const OUT = opt('out');
@@ -268,7 +271,14 @@ function replay(symbol, mode, data, sink) {
     const sets = spec.sets.filter((s) => s.symbol === p.key);
     const m5 = data[BASE];
     const period = PERIOD_MIN[mode] * 60_000;
-    const stats = { rounds: 0, gated: 0, reasons: new Map(), signals: 0, lowConf: 0, busy: 0, cooldown: 0, laterBreak: 0, chased: 0, duplicate: 0 };
+    const stats = { rounds: 0, gated: 0, reasons: new Map(), signals: 0, lowConf: 0, busy: 0, cooldown: 0, laterBreak: 0, chased: 0, duplicate: 0, cancelled: 0 };
+    // the rule ran and does not propose the working order's trade any more: the order goes (live: cancelStale())
+    const dropStale = (t) => {
+        if (!order || !CANCEL_STALE.has(mode)) return;
+        trades.push({ ...order, outcome: 'cancelled', r: 0, exitTs: t });
+        order = null;
+        stats.cancelled++;
+    };
     const count = (m, k) => m.set(k, (m.get(k) ?? 0) + 1);
     const trades = [];
     let order = null; // the working order of this mode; once filled it moves to `positions`
@@ -336,14 +346,17 @@ function replay(symbol, mode, data, sink) {
         }
         if (d.order_type === 'NO_TRADE') {
             count(stats.reasons, d.reason.replace(/-?\d+(\.\d+)?/g, 'N').slice(0, 110));
+            dropStale(t);
             continue;
         }
         stats.signals++;
         if (d.confidence < MIN_CONF) {
             stats.lowConf++;
+            dropStale(t);
             continue;
         }
         const dir = d.order_type.startsWith('BUY') ? 1 : -1;
+        if (order && order.dir !== dir) dropStale(t); // the rule now proposes the other side
         if (isRangeBreak(d.playbook_ref)) {
             const key = `${dir}:${new Date(t).toISOString().slice(0, 10)}`;
             if (breakDay.has(key)) {
@@ -432,7 +445,7 @@ const all = [];
 for (const mode of MODES) {
     const perMode = [];
     const reasons = new Map();
-    const agg = { rounds: 0, gated: 0, signals: 0, lowConf: 0, busy: 0, cooldown: 0, laterBreak: 0, chased: 0, duplicate: 0 };
+    const agg = { rounds: 0, gated: 0, signals: 0, lowConf: 0, busy: 0, cooldown: 0, laterBreak: 0, chased: 0, duplicate: 0, cancelled: 0 };
     let weeks = 0;
     for (const symbol of SYMBOLS) {
         const p = INSTRUMENTS[symbol];
@@ -447,10 +460,10 @@ for (const mode of MODES) {
         const { stats, trades } = replay(symbol, mode, data, (t) => out?.write(JSON.stringify(t) + '\n'));
         for (const k of Object.keys(agg)) agg[k] += stats[k];
         for (const [r, n] of stats.reasons) reasons.set(r, (reasons.get(r) ?? 0) + n);
-        perMode.push(...trades);
+        for (const tr of trades) perMode.push(tr); // not push(...trades): a long run exceeds the argument limit
         if (!QUIET) console.log('  ' + line(`${mode} ${symbol}`, trades, weeks));
     }
-    all.push(...perMode);
+    for (const tr of perMode) all.push(tr);
     console.log(line(`== ${mode} (all)`, perMode, weeks));
     for (const pb of [...new Set(perMode.map((t) => t.playbook))].sort()) {
         console.log('  ' + line(`   ${pb}`, perMode.filter((t) => t.playbook === pb), weeks));
@@ -458,7 +471,7 @@ for (const mode of MODES) {
     if (!QUIET) {
         console.log(
             `   rounds ${agg.rounds} (gated out ${agg.gated}) · TA signals ${agg.signals} · below min confidence ${agg.lowConf}` +
-                ` · later break same side ${agg.laterBreak} · not chased ${agg.chased} · position open ${agg.busy} · cooldown ${agg.cooldown} · duplicate ${agg.duplicate}`,
+                ` · later break same side ${agg.laterBreak} · not chased ${agg.chased} · position open ${agg.busy} · cooldown ${agg.cooldown} · duplicate ${agg.duplicate} · cancelled stale ${agg.cancelled}`,
         );
         const noTrade = [...reasons.values()].reduce((a, b) => a + b, 0);
         for (const [r, n] of [...reasons].sort((a, b) => b[1] - a[1]).slice(0, N_REASONS)) {

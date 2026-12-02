@@ -252,6 +252,8 @@ Every key is listed and commented in [.env.example](.env.example). The ones that
 | `GOLD_RISK_USD_PER_TRADE`, `GOLD_DAILY_MAX_LOSS_USD`, `GOLD_MAX_OPEN_POSITIONS*`, `GOLD_MAX_LOT*` | | risk limits (also editable from the dashboard) |
 | `GOLD_SCALP_FLAT_ET` | `16:50` | New York time at which a scalp position is closed on the day it was opened; `off` = no time exit |
 | `GOLD_EXIT_SCALP` / `_INTRADAY` / `_SWING` / `_POSITION` | unset | exit shape of a mode, `<target>:<stop>` in multiples of the rule's stop distance (`0.5:2`). More winning trades, not more profit: see [docs/strategy-research.md](docs/strategy-research.md) |
+| `GOLD_CANCEL_STALE` | `swing,position` | modes whose waiting order is cancelled once the rule no longer proposes that trade; `off` = none |
+| `GOLD_CANCEL_ON_STOP` | `true` | with the loop off for five minutes, the bot's waiting entry orders are cancelled; open positions keep their stop, target and management |
 | `GOLD_SWAP_MAX_COST_R` | `0.1` | a swing or position trade is skipped when the swap of its side over a typical hold costs more than this share of the stop; `0` = off |
 | `GOLD_ENGINE`, `GOLD_AI_MODE`, `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `GOLD_AI_MAX_CALLS_PER_DAY` | `ta`, `off` | AI engine, role and budget |
 | `GOLD_ARCHIVE_DIR`, `GOLD_SETTINGS_FILE` | `./archive`, `./data/runtime-settings.json` | on-disk state; mount these in containers. `day-state.json` is written next to the settings file: today's first-break signals, breakouts placed and scalp count, so a restart does not enter the same break twice |

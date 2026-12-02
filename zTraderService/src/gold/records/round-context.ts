@@ -23,6 +23,8 @@ export interface ConfigSnapshot {
         flat_et: string | null;
         /** exit shape "<target>:<stop>" in multiples of the rule's stop distance; null = the rule's own levels */
         exit: string | null;
+        /** a waiting order of this mode is cancelled once the rule no longer proposes it */
+        cancel_stale: boolean;
     };
     engine: 'ta' | 'ai';
     data_source: string;

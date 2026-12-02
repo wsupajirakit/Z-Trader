@@ -345,3 +345,50 @@ pairs EURUSD, GBPUSD, USDJPY; the seven untuned pairs are reported next to it.
   later entries are taken. The paired re-simulation of addendum E has the same weakness; every
   variant failed there, so no decision rests on it.
 
+## Addendum H — registered 2 Dec 2026 16:03 +07 (system clock), before any of these numbers was computed
+Reason: the owner looked at two swing SELL LIMIT orders that had been waiting for 22 hours about 100
+pips from the market and asked whether the bot just leaves them there when the direction has changed.
+It does: a working order lives until it fills or its 24 hours run out; a round in which the rule no
+longer proposes the trade cancels nothing. The owner's claim: an order that fills after its reason
+has gone is a bad trade.
+- H1 (description and test). Swing fills of the standard replay with stacking (runs/f/stack-swing-std,
+  2018-2026 on EURUSD, GBPUSD, USDJPY; the file exists, its fills have not been looked at by age).
+  A fill is "fresh" when it comes before the next round after the order was last issued (the rule
+  still proposed it at the last look), "stale" otherwise. Reported: share of stale fills, mean R of
+  each, by age (1-3, 4-11, 12-24 rounds), train 2018-2022 / validation 2023-2024 / 2025-2026 (the
+  last one labelled: those years are not blind). The claim holds if stale < fresh with a
+  day-clustered t <= -2 in training and the same sign in validation.
+- H2 (the rule, full replay, --max-open 4). Variant: a round in which the rule ran and does not
+  propose a trade of the working order's side cancels that order (rounds that did not run the rule
+  — position cap, cooldown — cancel nothing). Swing on the three traded pairs and on the seven
+  untuned pairs; scalp and intraday are run too and reported, but their STOP entries with a 2-hour
+  life are a different question and are not changed by this addendum.
+- Decision, fixed now. An order should exist only while its reason does, so the burden of proof is
+  on KEEPING stale orders: the bot gets the cancel for swing and position unless the replay shows it
+  costing money, i.e. unless the variant's mean R is below the standard rule's with a day-clustered
+  t <= -2 on the traded pairs in training, or its total R is lower in both training and validation
+  on both groups of pairs. Whatever comes out it is reported as what it is: fewer fills and less
+  unattended exposure. It is called an improvement of the result only if the variant beats the
+  standard rule with t >= 2 in training and the same sign in validation.
+- Result (2 Dec 2026 16:12 +07, system clock; registered 16:03, H1 computed right after, replays written 16:04-16:09 by their file times):
+  H1: 26% of the swing fills (451 of 1,733) came from an order the rule had stopped proposing; most
+  of them within three rounds, only 15 in nine years after 12 rounds or more. Stale fills +0.004R,
+  fresh +0.025R: difference -0.020R (t -0.3); training -0.047R (t -0.5), validation -0.023R
+  (t -0.1), 2025-2026 +0.037R. The claim that a stale fill is a worse trade is not supported;
+  the sign is the owner's, the size is noise.
+  H2 (--cancel-stale swing --max-open 4): traded pairs 1,536 fills against 1,733, mean R +0.003
+  against +0.019; by period the mean differs by -0.001 (t 0.0) in training and -0.069 (t -0.6) in
+  validation, total R -6.9 and -21.9. Untuned pairs 3,139 fills against 3,573, mean -0.086 against
+  -0.084, total R +6.5 and +8.8 (less lost). Neither stop condition holds (no t <= -2; the totals
+  are lower on the traded pairs and higher on the untuned ones), so by the decision fixed above the
+  bot gets the cancel for swing and position. It is not an improvement of the result: about 11%
+  fewer fills at the same mean.
+- Found while answering: the two orders in question were NOT stale. The rule proposed both again at
+  every hourly round up to 16:00 on 2 Dec; the AI vetoed each re-issue as a duplicate of the order
+  already working, so the order was never renewed. What was unattended was the night: the loop was
+  off from about 23:00 to 15:34 and the orders stayed at the broker. The bot therefore also cancels
+  its waiting entry orders once the loop has been off for five minutes (GOLD_CANCEL_ON_STOP).
+- By-product: with stacking the standard swing rule made +0.056R (t 1.1) in training, -0.016R in
+  validation and -0.036R in 2025-2026 on the traded pairs, and -0.084R (t -4.4) over 2018-2026 on
+  the untuned pairs.
+

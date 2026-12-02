@@ -69,6 +69,7 @@ export class Order {
     @Prop() confidence?: number;
     @Prop() archiveFile?: string; // archive/<mode>/<ts>_<mode>.json of the round
     @Prop() timeExitAt?: Date; // when the bot asked to close the position at its time exit
+    @Prop() cancelReason?: string; // why the bot cancelled this order before it filled
     @Prop() analysisSummary?: string; // TA summary at entry time
     // ---- configuration the order was placed under (see src/gold/records/round-context.ts) ----
     @Prop({ index: true }) configHash?: string; // groups orders placed under identical settings

@@ -51,6 +51,7 @@ function bot({ now, position, order, settings = {}, closeFails = false }) {
     o.overrides = new Map(Object.entries(settings));
     o.posMgr = new Map();
     o.flatTried = new Map();
+    o.runtimeEnabled = true; // the loop runs: its waiting orders are not this test's subject
     o.instruments = { profileBySymbolId: (id) => (id === 1 ? EUR : null) };
     o.ctraderService = {
         isAuthorized: true,

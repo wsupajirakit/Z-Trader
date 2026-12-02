@@ -73,6 +73,9 @@ read. It records the method, the results and how to re-run every number.
   position selected. Addendum E found no rule value worth changing.
 - **1 Dec 2026: the broker's swap rates are read at start-up** and a swing or position trade whose
   side pays too much swap is skipped (`domain/swap.ts`, `GOLD_SWAP_MAX_COST_R`, addendum F).
+- **2 Dec 2026: a waiting order no longer outlives its reason** (addendum H). A swing or position
+  order is cancelled when the rule stops proposing it, and every waiting entry order is cancelled
+  once the loop has been off for five minutes.
 - **1 Dec 2026: swing orders on the DEMO go out with a near target and a wide stop**
   (`GOLD_EXIT_SWING=0.5:2`), at the owner's request: about 80% of swing trades close in profit, at
   the same mean result. Intraday keeps the rule's own exit, because a near target costs it 0.03R a
@@ -421,6 +424,42 @@ side that pays 1.5 pips a night or more on an 80-pip stop is. It cannot be repla
 swap history): it removes a known cost, nothing else. An unknown rate, or one of a size no swap
 has, judges nothing.
 
+### Orders that outlive their reason (addendum H, 2 Dec)
+
+Two swing SELL LIMIT orders had waited 22 hours about 100 pips from the market, and the owner asked
+whether the bot just leaves an order there when the direction has changed. It did: a working order
+lived until it filled or its 24 hours (120 for a position order) ran out. A round in which the rule
+no longer proposed the trade cancelled nothing, and neither did stopping the loop.
+
+| Swing, replay with stacking, 2018-2026 | Fills | Mean R | t |
+|---|---|---|---|
+| traded pairs, fills while the rule still proposed the order | 1,282 | +0.025 | 0.6 |
+| traded pairs, fills after the rule had stopped proposing it | 451 | +0.004 | 0.1 |
+| traded pairs, stale orders cancelled (`--cancel-stale swing`) | 1,536 | +0.003 | 0.1 |
+| traded pairs, standard | 1,733 | +0.019 | 0.7 |
+| untuned pairs, stale orders cancelled | 3,139 | -0.086 | -4.2 |
+| untuned pairs, standard | 3,573 | -0.084 | -4.4 |
+
+- **A quarter of the swing fills came from an order the rule had already dropped**, most of them
+  within three hours; only 15 in nine years after twelve hours or more. They were not measurably
+  worse (-0.020R, t -0.3): the worry has the right sign and a size that is noise.
+- **Cancelling them changes nothing that can be measured**: about 11% fewer fills at the same mean
+  (difference t 0.0 in training, -0.6 in validation; total R lower on the traded pairs, higher on
+  the untuned ones). The decision had been fixed before the run: an order should exist only while
+  its reason does, so the cancel goes in unless the replay shows it costing money. It does not.
+- **The bot now cancels a waiting swing or position order** in the round in which the rule looked
+  and no longer proposes that trade, or proposes the other side (`GOLD_CANCEL_STALE`). It keeps an
+  order the rule still proposes, and it cancels nothing when the rule could not look or while the
+  AI may place orders of its own.
+- **The two orders that started this were not stale.** The rule proposed both again every hour; the
+  AI vetoed each re-issue as a duplicate of the order already working. What nobody was watching was
+  the night: the loop was off for sixteen hours and the orders stayed at the broker. With the loop
+  off for five minutes the bot now cancels every waiting entry order it placed
+  (`GOLD_CANCEL_ON_STOP`); open positions keep their stop, target and management.
+- With stacking, the standard swing rule on the traded pairs made +0.056R (t 1.1) in the training
+  years, -0.016R in validation and -0.036R in 2025-2026. Swing is not the exception it looked like
+  in the one-at-a-time replay.
+
 ### Win rate against expectancy (training / validation years)
 
 | Variant | Win rate | Mean R | Trades (training) |
@@ -551,6 +590,8 @@ node tools/replay/ta_replay.js $H --modes swing --symbols EURUSD,GBPUSD,USDJPY -
 node tools/replay/ta_replay.js $H --modes swing --symbols EURUSD,GBPUSD,USDJPY --max-open 4 --quiet
 node tools/replay/ta_replay.js $H --modes swing --symbols EURUSD,GBPUSD,USDJPY --max-open 4 --exit swing=0.5:2 --quiet
 node tools/replay/ta_replay.js $H --modes intraday --symbols EURUSD,GBPUSD,USDJPY,XAUUSD --max-open 4 --exit intraday=0.5:1 --quiet
+# addendum H: stale orders cancelled
+node tools/replay/ta_replay.js $H --modes swing --symbols EURUSD,GBPUSD,USDJPY --max-open 4 --cancel-stale swing --quiet
 
 # addendum E: management and the confidence gate on the saved replay orders
 # (ta_replay.js --scalp-flat off --out ... for the traded pairs and for the cloned pairs, gzipped

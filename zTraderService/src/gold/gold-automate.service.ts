@@ -57,6 +57,7 @@ import {
     workingEntries,
     type ReconcileLike,
     type SentOrder,
+    type WorkingEntry,
 } from './domain/working-orders';
 import { mergeTick, type Tick } from './domain/ticks';
 import { parseFlatTime, scalpFlatAt } from './domain/time-exit';
@@ -170,6 +171,8 @@ const PLACE_WAIT_MS = 60_000;
 const SENT_ORDER_TTL_MS = 3_600_000;
 /** pause between two attempts to close the same position at its time exit */
 const FLAT_RETRY_MS = 5 * 60_000;
+/** the loop may be off this long (a restart, a change of the selection) before its waiting orders are cancelled */
+const LOOP_OFF_GRACE_MS = 5 * 60_000;
 
 @Injectable()
 export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
@@ -214,6 +217,8 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
     private placeChain: Promise<unknown> = Promise.resolve();
     /** time exits asked for: positionId -> time of the last attempt and whether a failure was reported */
     private flatTried = new Map<number, { at: number; told: boolean }>();
+    /** when the position manager first saw the loop off; null while it runs */
+    private loopOffSince: number | null = null;
 
     constructor(
         private configService: ConfigService,
@@ -1356,6 +1361,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                 flat_et:
                     mode === 'scalp' && this.scalpFlatMinute() != null ? this.cfg('GOLD_SCALP_FLAT_ET', '16:50') : null,
                 exit: this.exitShapeFor(mode) ? this.cfg(`GOLD_EXIT_${mode.toUpperCase()}`, '').trim() : null,
+                cancel_stale: this.cancelStaleModes().includes(mode),
             },
             engine: this.engine(),
             data_source: this.configService.get<string>('GOLD_DATA_SOURCE', 'local').toLowerCase(),
@@ -1525,6 +1531,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
         if (!this.ctraderService.isAuthorized) return;
         const num = (v: any) => (typeof v === 'number' ? v : Number(v?.toString?.() ?? v ?? 0));
         const rec = await this.ctraderService.getPositions();
+        await this.cancelUnattended(rec as ReconcileLike | null);
         const all = (rec?.position ?? []) as any[];
         for (const id of [...this.flatTried.keys()]) {
             if (!all.some((pos) => num(pos.positionId) === id)) this.flatTried.delete(id);
@@ -1620,6 +1627,96 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                 this.logger.error(`[${tag} BE/TRAIL] amend failed for ${pid}: ${errorMessage(e)}`);
             }
             this.posMgr.set(pid, stt);
+        }
+    }
+
+    /** modes whose waiting order is cancelled once the rule no longer proposes it (GOLD_CANCEL_STALE; "off" = none) */
+    private cancelStaleModes(): GoldMode[] {
+        return this.cfg('GOLD_CANCEL_STALE', 'swing,position')
+            .split(',')
+            .map((m) => m.trim().toLowerCase())
+            .filter((m): m is GoldMode => m in MODE_CFG);
+    }
+
+    /**
+     * Cancel this mode's waiting order when the rule, having just looked, no longer proposes that
+     * trade: no setup any more, or a setup on the other side.
+     *
+     * A swing LIMIT order lives 24 hours (a position order 120) and nothing used to take it away
+     * when its reason went: it could fill long after the trend it was built on had turned. In the
+     * replay a quarter of the swing fills came from such orders; they did no better than the others
+     * (docs/strategy-research.md, addendum H).
+     *
+     * Not cancelled: an order the rule still proposes (even when the AI vetoes sending it again),
+     * anything while the AI may place orders of its own (lead / AI only: the rule's silence says
+     * nothing about those), and anything when the rule could not look (no data, an error) or the
+     * broker could not be read.
+     */
+    private async cancelStale(mode: GoldMode, p: InstrumentProfile, symbolId: number, rule: GoldDecision) {
+        if (!this.cancelStaleModes().includes(mode)) return;
+        const ai = this.aiMode();
+        if (ai === 'lead' || ai === 'ai_only') return;
+        const noTrade = rule.order_type === 'NO_TRADE';
+        if (noTrade && /^(TA error|Not enough)/.test(rule.reason ?? '')) return;
+        const wanted = noTrade ? null : rule.order_type.startsWith('BUY') ? 'BUY' : 'SELL';
+        let rec: ReconcileLike | null;
+        try {
+            rec = (await this.ctraderService.getPositions()) as ReconcileLike | null;
+        } catch (e) {
+            this.logger.warn(`[${p.key}/${mode}] could not read working orders (${errorMessage(e)}) — none cancelled`);
+            return;
+        }
+        const stale = workingEntries(rec, symbolId).filter(
+            (w) => w.kind === 'pending' && w.clientOrderId.startsWith(`gold-${mode}-`) && w.side !== wanted,
+        );
+        const why = wanted
+            ? `the ${mode} rule now proposes a ${wanted}`
+            : `the ${mode} rule no longer proposes this trade`;
+        for (const w of stale) await this.cancelWaiting(w, p.key, mode, why);
+    }
+
+    /**
+     * With the loop off nobody looks at the market, yet its waiting orders would still fill. Once
+     * the loop has been off for a few minutes (longer than a restart or a change of the selection)
+     * every waiting entry order this bot placed is cancelled. Positions are left alone: they keep
+     * their stop, target and management. GOLD_CANCEL_ON_STOP=false keeps the orders.
+     */
+    private async cancelUnattended(rec: ReconcileLike | null) {
+        if (this.isEnabled()) {
+            this.loopOffSince = null;
+            return;
+        }
+        if (this.cfg('GOLD_CANCEL_ON_STOP', 'true').toLowerCase() !== 'true') return;
+        const now = Date.now();
+        this.loopOffSince ??= now;
+        if (now - this.loopOffSince < LOOP_OFF_GRACE_MS) return;
+        for (const key of INSTRUMENT_KEYS) {
+            const id = this.instruments.cachedSymbolId(INSTRUMENTS[key]);
+            if (!id) continue;
+            for (const w of workingEntries(rec, id)) {
+                if (w.kind !== 'pending' || !w.clientOrderId.startsWith('gold-')) continue;
+                const mode = w.clientOrderId.split('-')[1] ?? '';
+                await this.cancelWaiting(w, key, mode, 'the loop is off, so nobody is watching this order');
+            }
+        }
+    }
+
+    private async cancelWaiting(w: WorkingEntry, key: string, mode: string, why: string) {
+        try {
+            await this.ctraderService.cancelOrder(w.id);
+        } catch (e) {
+            this.logger.warn(`[${key}/${mode}] could not cancel waiting order ${w.id}: ${errorMessage(e)}`);
+            return;
+        }
+        const text = `cancelled the waiting ${w.side} order @ ${w.price}: ${why}`;
+        this.logger.log(`[${key}/${mode}] ${text}`);
+        this.activity.push('info', text, `${key}/${mode}`);
+        if (w.clientOrderId) {
+            await this.ordersService
+                .updateOrderStatus(w.clientOrderId, 'CANCELLED', { cancelReason: why })
+                .catch((e) =>
+                    this.logger.warn(`could not mark order ${w.clientOrderId} cancelled: ${errorMessage(e)}`),
+                );
         }
     }
 
@@ -2296,6 +2393,8 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                 if (!data.series) throw new Error('TA engine requires locally-built series (GOLD_DATA_SOURCE=local)');
                 decision = this.goldTaService.analyze(mode, data.series, { rrMin: cfg.rrMin, sizeCap, profile: p });
                 trace.base_decision = structuredClone(decision);
+                // an order waiting from an earlier round has no reason left once the rule stops proposing it
+                if (!dryRun && !demo) await this.cancelStale(mode, p, symbolId, decision);
                 decision = this.firstBreakOnly(decision, mode, p, !dryRun && !demo);
 
                 // AI assist — ชั้นเสริมบน TA (เปิด/ปิดได้จากหน้า start loop)
