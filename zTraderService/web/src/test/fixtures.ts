@@ -162,6 +162,7 @@ export function settings(over: Partial<BotSettings> = {}): BotSettings {
     max_lot: 0.5,
     max_lot_by_instrument: { XAUUSD: 0.5, EURUSD: 2, GBPUSD: 2, USDJPY: 2 },
     loss_cooldown_bars: 3,
+    min_balance_usd: 0,
     sizing: 'risk',
     ai_assist: false,
     ai_mode: 'off',

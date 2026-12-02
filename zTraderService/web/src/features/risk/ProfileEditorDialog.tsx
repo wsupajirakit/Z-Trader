@@ -131,7 +131,17 @@ export function ProfileEditorDialog({
   const form = useForm({
     defaultValues: toForm(initial),
     onSubmit: ({ value }) => {
-      onSubmit(fromForm(value));
+      // the floor and the strategy of a profile are not edited here: they are carried over as they are
+      const out = fromForm(value);
+      const keep = initial.values;
+      onSubmit({
+        ...out,
+        values: {
+          ...out.values,
+          ...(keep.min_balance ? { min_balance: keep.min_balance } : {}),
+          ...(keep.strategy ? { strategy: keep.strategy } : {}),
+        },
+      });
     },
   });
 

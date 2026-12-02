@@ -153,15 +153,64 @@ describe('risk profiles', () => {
         await t.resetData();
     });
 
-    it('lists the 4 built-ins; % profiles cannot resolve without a balance', async () => {
+    it('lists the built-ins; % profiles cannot resolve without a balance', async () => {
         const { agent } = await admin();
         const res = await agent.get('/api/risk-profiles').expect(200);
         const names = res.body.profiles.filter((p: any) => p.builtIn).map((p: any) => p.name);
-        assert.deepEqual(names, ['Conservative', 'Balanced', 'Aggressive', 'Micro account']);
+        assert.deepEqual(names, [
+            'Conservative',
+            'Balanced',
+            'Aggressive',
+            'Port $50',
+            'Port $50 · high risk',
+            'Port $100',
+            'Port $100 · high risk',
+            'Micro account',
+        ]);
         const byName = Object.fromEntries(res.body.profiles.map((p: any) => [p.name, p]));
         assert.equal(byName['Balanced'].resolved, null);
         assert.equal(byName['Micro account'].resolved.risk_usd_per_trade, 10);
         assert.equal(res.body.active, null);
+    });
+
+    it('a small-account profile sets its limits, floor and selection, and never starts the loop', async () => {
+        const op = await admin();
+        const res = await op.agent
+            .post('/api/risk-profiles/builtin:port50/apply')
+            .set('x-csrf-token', op.csrf)
+            .expect(201);
+        assert.deepEqual(res.body.strategy, { modes: ['intraday'], instruments: ['EURUSD', 'GBPUSD', 'USDJPY'] });
+        assert.equal(res.body.applied.min_balance_usd, 10);
+        const s = (await op.agent.get('/api/dashboard/settings').expect(200)).body;
+        assert.equal(s.risk_usd_per_trade, 1.5);
+        assert.equal(s.min_balance_usd, 10);
+        assert.deepEqual(s.risk_profile, { id: 'builtin:port50', name: 'Port $50', modified: false, changed: [] });
+        const st = (await op.agent.get('/api/dashboard/status').expect(200)).body;
+        assert.equal(st.enabled, false, 'applying a profile never starts the loop');
+        assert.deepEqual(st.modes, ['intraday']);
+        assert.deepEqual(st.enabled_instruments, ['EURUSD', 'GBPUSD', 'USDJPY']);
+
+        // under a running loop the profile is refused whole: neither limits nor selection change
+        await op.agent
+            .post('/api/dashboard/automate')
+            .set('x-csrf-token', op.csrf)
+            .send({ enabled: true, modes: ['swing'], instruments: ['EURUSD'] })
+            .expect(201);
+        const refused = await op.agent
+            .post('/api/risk-profiles/builtin:port100-high/apply')
+            .set('x-csrf-token', op.csrf)
+            .expect(409);
+        assert.match(refused.body.message, /Stop the loop first/);
+        const s2 = (await op.agent.get('/api/dashboard/settings').expect(200)).body;
+        assert.equal(s2.risk_usd_per_trade, 1.5);
+        await op.agent
+            .post('/api/dashboard/automate')
+            .set('x-csrf-token', op.csrf)
+            .send({ enabled: false })
+            .expect(201);
+        // a profile without a floor clears the floor
+        await op.agent.post('/api/risk-profiles/builtin:micro/apply').set('x-csrf-token', op.csrf).expect(201);
+        assert.equal((await op.agent.get('/api/dashboard/settings').expect(200)).body.min_balance_usd, 0);
     });
 
     it('apply goes through the validated settings path, persists the marker and audits', async () => {

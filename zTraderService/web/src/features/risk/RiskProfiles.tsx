@@ -38,6 +38,9 @@ function currentAsValues(s: BotSettings): RiskProfileValues {
     loss_cooldown_bars: s.loss_cooldown_bars,
     scalp_max_per_day: s.scalp_max_per_day,
     max_lot: { ...s.max_lot_by_instrument },
+    ...(s.min_balance_usd > 0
+      ? { min_balance: { unit: 'usd' as const, value: s.min_balance_usd } }
+      : {}),
   };
 }
 
@@ -66,7 +69,12 @@ export function RiskProfiles({ compact = false }: { compact?: boolean }) {
     profile: RiskProfile | null;
     initial: { name: string; description: string; values: RiskProfileValues };
   } | null>(null);
-  const invalidate = [qk.riskProfiles, qk.dashboard.settings];
+  // a profile with a strategy also changes the selection shown on the Bot page
+  const invalidate = [
+    qk.riskProfiles,
+    qk.dashboard.settings,
+    qk.dashboard.status,
+  ];
 
   const apply = useAction({
     fn: (p: RiskProfile) => riskProfilesApi.apply(p.id),
@@ -121,6 +129,15 @@ export function RiskProfiles({ compact = false }: { compact?: boolean }) {
             ? ' (your manual changes are overwritten)'
             : ''}
           .
+          {p.values.strategy ? (
+            <>
+              {' '}
+              The loop selection becomes{' '}
+              <b>{p.values.strategy.modes.join(', ')}</b> on{' '}
+              <b>{p.values.strategy.instruments.join(', ')}</b>. The loop is not
+              started.
+            </>
+          ) : null}
         </>
       ),
       details: (
@@ -319,6 +336,21 @@ export function RiskProfiles({ compact = false }: { compact?: boolean }) {
                 <span>
                   {v.loss_cooldown_bars} bars · {v.scalp_max_per_day}/day
                 </span>
+                {v.min_balance ? (
+                  <>
+                    <Box sx={{ color: 'text.secondary' }}>Stops below</Box>
+                    <span>{amount(v.min_balance)}</span>
+                  </>
+                ) : null}
+                {v.strategy ? (
+                  <>
+                    <Box sx={{ color: 'text.secondary' }}>Trades</Box>
+                    <span>
+                      {v.strategy.modes.join(', ')} ·{' '}
+                      {v.strategy.instruments.join(', ')}
+                    </span>
+                  </>
+                ) : null}
                 {v.max_lot && Object.keys(v.max_lot).length ? (
                   <>
                     <Box sx={{ color: 'text.secondary' }}>Lot caps</Box>

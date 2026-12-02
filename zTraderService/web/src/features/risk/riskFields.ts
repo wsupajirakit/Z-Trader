@@ -34,6 +34,16 @@ export const RISK_FIELDS: readonly RiskField[] = [
     read: (s) => s.daily_max_loss_usd,
   },
   {
+    key: 'min_balance_usd',
+    label: 'Account floor',
+    min: 0,
+    max: 10_000_000,
+    step: 1,
+    unit: 'USD',
+    help: 'No new trades while the account balance is below this (0 = no floor).',
+    read: (s) => s.min_balance_usd,
+  },
+  {
     key: 'max_open_positions',
     label: 'Open trades / instrument',
     min: 1,

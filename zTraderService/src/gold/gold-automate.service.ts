@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { ConfigService } from '@nestjs/config';
 import { randomUUID } from 'crypto';
+import { AccountService } from '../account/account.service';
 import { CtraderService } from '../ctrader/ctrader.service';
 import { ExecutionService } from '../execution/execution.service';
 import { OrdersService } from '../orders/orders.service';
@@ -235,6 +236,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
         private activity: GoldActivityService,
         private instruments: GoldInstrumentService,
         private deals: DealCacheService,
+        private account: AccountService,
     ) {}
 
     /** โปรไฟล์ตราสารที่เลือกอยู่ (ทอง/คู่เงิน) */
@@ -432,6 +434,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
 
     onModuleInit() {
         this.restoreOverrides();
+        this.settingsLoaded = true;
         this.restoreDayState();
         this.logger.log(
             this.isEnabled()
@@ -944,6 +947,8 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
 
     /** set once the start-up restore has run: a service built outside the app (unit tests) never writes */
     private dayStateLoaded = false;
+    /** the same for the saved settings: set once restoreOverrides() has run at start-up */
+    private settingsLoaded = false;
 
     private persistDayState() {
         if (!this.dayStateLoaded || demoContext.active) return;
@@ -1049,6 +1054,8 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             daily_max_loss_usd: parseFloat(this.cfg('GOLD_DAILY_MAX_LOSS_USD', '4000')),
             max_open_positions: parseInt(this.cfg('GOLD_MAX_OPEN_POSITIONS', '20'), 10),
             max_open_positions_total: parseInt(this.cfg('GOLD_MAX_OPEN_POSITIONS_TOTAL', '0'), 10),
+            // account floor: no new trade while the balance is below this (0 = off)
+            min_balance_usd: this.minBalanceUsd(),
             // สถานะ daily stop ให้ dashboard แสดง (pnl มาจากแคช อาจเป็น null ถ้ายังไม่เคยอ่าน)
             daily_pnl: this.pnlCache?.value ?? null,
             daily_stop_reset_at: this.activeDailyStopReset()?.ts
@@ -1113,6 +1120,8 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             max_lot_gbpusd: { key: 'GOLD_MAX_LOT_GBPUSD', min: 0.01, max: 100 },
             max_lot_usdjpy: { key: 'GOLD_MAX_LOT_USDJPY', min: 0.01, max: 100 },
             loss_cooldown_bars: { key: 'GOLD_LOSS_COOLDOWN_BARS', min: 0, max: 100 },
+            // account floor: below this balance the loop opens nothing new · 0 = no floor
+            min_balance_usd: { key: 'GOLD_MIN_BALANCE_USD', min: 0, max: 10_000_000 },
         };
         const given = (v: unknown) => v !== undefined && v !== null && v !== '';
         // ---- 1) validate only: nothing below may touch live state until every field has passed ----
@@ -1379,6 +1388,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                 max_lot: this.maxLotFor(p),
                 risk_tolerance: parseFloat(this.cfg('GOLD_RISK_TOLERANCE', '1.2')),
                 swap_max_cost_r: this.swapMaxCostR(),
+                min_balance_usd: this.minBalanceUsd(),
             },
             ai: {
                 mode_selected: selected || this.aiMode(),
@@ -1435,6 +1445,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             scalp_max_per_day: parseInt(this.cfg('GOLD_SCALP_MAX_PER_DAY', '40'), 10),
             min_confidence: parseInt(this.cfg('GOLD_MIN_CONFIDENCE', '7'), 10),
             loss_cooldown_bars: parseInt(this.cfg('GOLD_LOSS_COOLDOWN_BARS', '3'), 10),
+            min_balance_usd: this.minBalanceUsd(),
             max_lot_xauusd: lot('XAUUSD'),
             max_lot_eurusd: lot('EURUSD'),
             max_lot_gbpusd: lot('GBPUSD'),
@@ -1502,13 +1513,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
     setAutomate(enabled: boolean, modes?: GoldMode[], instruments?: string[]) {
         demoContext.assertNotDemo('Starting or stopping the loop');
         this.runtimeEnabled = enabled;
-        if (modes?.length) this.runtimeModes = modes;
-        // เช็ค .length เหมือน modes ข้างบน — [] ต้องแปลว่า "ไม่ได้ส่งมาจริง ๆ คงค่าเดิม"
-        // ไม่ใช่ "รีเซ็ตกลับเป็นตัว active เดียว" (array ว่างเป็น truthy ใน JS เช็คแค่ if(instruments) ไม่พอ)
-        if (instruments?.length) {
-            const keys = instruments.map((k) => String(k).trim().toUpperCase()).filter((k) => isInstrumentKey(k));
-            if (keys.length) this.runtimeInstruments = keys.join(',');
-        }
+        this.select(modes, instruments);
         this.logger.log(
             `automate ${enabled ? 'STARTED' : 'STOPPED'} ` +
                 `(modes: ${this.enabledModes().join(', ')} · instruments: ${this.enabledInstruments()
@@ -1516,6 +1521,41 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                     .join(', ')})`,
         );
         return this.getStatus();
+    }
+
+    /**
+     * What the loop trades — modes and instruments — without starting or stopping it. A risk
+     * profile that carries a strategy sets it through here. Refused while the loop runs: what a
+     * running loop trades changes only by stopping it first.
+     */
+    setSelection(modes: GoldMode[], instruments: string[]) {
+        demoContext.assertNotDemo('Changing what the loop trades');
+        if (this.isEnabled()) throw new DomainError('Stop the loop before changing what it trades');
+        this.select(modes, instruments);
+        this.logger.log(
+            `loop selection set (modes: ${this.enabledModes().join(', ')} · instruments: ${this.enabledInstruments()
+                .map((p) => p.key)
+                .join(', ')}) — the loop stays off`,
+        );
+        return this.getStatus();
+    }
+
+    /**
+     * Keep a selection, in memory and in the settings file: a restart used to fall back to the
+     * .env selection, and the boxes on the Bot page had to be ticked again every time. Only the
+     * selection is kept. Whether the loop runs is never saved: after a restart it is off.
+     * An empty list means "not given": the selection stays as it is.
+     */
+    private select(modes?: GoldMode[], instruments?: string[]) {
+        const m = (modes ?? []).filter((x) => x in MODE_CFG);
+        if (m.length) this.runtimeModes = m;
+        const keys = (instruments ?? []).map((k) => String(k).trim().toUpperCase()).filter((k) => isInstrumentKey(k));
+        if (keys.length) this.runtimeInstruments = keys.join(',');
+        // a service built outside the app (unit tests) never writes the settings file
+        if (!this.settingsLoaded || (!m.length && !keys.length)) return;
+        if (m.length) this.overrides.set('GOLD_MODES', m.join(','));
+        if (keys.length) this.overrides.set('GOLD_INSTRUMENTS', keys.join(','));
+        this.persistOverrides();
     }
 
     onModuleDestroy() {
@@ -1628,6 +1668,31 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             }
             this.posMgr.set(pid, stt);
         }
+    }
+
+    /** account floor (GOLD_MIN_BALANCE_USD): below this balance no new trade is opened; 0 = no floor */
+    private minBalanceUsd(): number {
+        const v = parseFloat(this.cfg('GOLD_MIN_BALANCE_USD', '0'));
+        return Number.isFinite(v) && v > 0 ? v : 0;
+    }
+
+    /**
+     * Why the account floor stops new trades right now, or null. Below the floor nothing new is
+     * opened until the owner changes the setting; open positions keep their stop and target. A
+     * balance that cannot be read counts as below it (as with the daily stop: unknown = no trading).
+     */
+    private async accountFloorBlock(trace?: RoundTrace): Promise<string | null> {
+        const floor = this.minBalanceUsd();
+        if (!(floor > 0)) return null;
+        const { balance } = await this.account.summary(60_000);
+        if (trace) trace.guards.balance_usd = balance;
+        if (balance == null) {
+            return `the account balance cannot be read, and this account has a floor of ${floor} USD — no new trades`;
+        }
+        if (balance < floor) {
+            return `the balance ${balance.toFixed(2)} USD is below the account floor of ${floor} USD — no new trades until the floor is changed`;
+        }
+        return null;
     }
 
     /** modes whose waiting order is cancelled once the rule no longer proposes it (GOLD_CANCEL_STALE; "off" = none) */
@@ -1787,8 +1852,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
 
     enabledModes(): GoldMode[] {
         if (this.runtimeModes?.length) return this.runtimeModes;
-        return this.configService
-            .get<string>('GOLD_MODES', 'swing')
+        return this.cfg('GOLD_MODES', 'swing')
             .split(',')
             .map((m) => m.trim().toLowerCase())
             .filter((m): m is GoldMode => m in MODE_CFG);
@@ -1832,7 +1896,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
      * "ตราสารที่เลือกดูบนหน้าเว็บ/สั่งรันเอง" ตัวนี้คือ "ตราสารที่ loop อัตโนมัติจะวนเทรด"
      */
     enabledInstruments(): InstrumentProfile[] {
-        const raw = this.runtimeInstruments ?? this.configService.get<string>('GOLD_INSTRUMENTS', '');
+        const raw = this.runtimeInstruments ?? this.cfg('GOLD_INSTRUMENTS', '');
         if (!raw) return [this.profile];
         const keys = raw
             .split(',')
@@ -2298,6 +2362,10 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                     ));
                 }
             }
+
+            // guard: account floor (a small account that keeps losing is not traded to zero)
+            const floorBlock = await this.accountFloorBlock(trace);
+            if (floorBlock) return (archResult = finish(null, `skipped: ${floorBlock}`));
 
             // guard: daily loss stop
             const dailyStop = parseFloat(this.cfg('GOLD_DAILY_MAX_LOSS_USD', '4000'));

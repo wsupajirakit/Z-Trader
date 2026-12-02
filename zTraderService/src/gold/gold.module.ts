@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { AccountModule } from '../account/account.module';
 import { AuditModule } from '../audit/audit.module';
 import { CtraderModule } from '../ctrader/ctrader.module';
 import { ExecutionModule } from '../execution/execution.module';
@@ -18,7 +19,7 @@ import { GoldAutomateService } from './gold-automate.service';
 import { GoldController } from './gold.controller';
 
 @Module({
-    imports: [CtraderModule, ExecutionModule, OrdersModule, TelegramModule, AuditModule],
+    imports: [CtraderModule, ExecutionModule, OrdersModule, TelegramModule, AuditModule, AccountModule],
     providers: [
         GoldDataService,
         GoldBuilderService,

@@ -363,6 +363,8 @@ export interface BotSettings {
   max_lot: number;
   max_lot_by_instrument: Record<string, number>;
   loss_cooldown_bars: number;
+  /** account floor: no new trade while the balance is below this (0 = no floor) */
+  min_balance_usd: number;
   sizing: string;
   ai_assist: boolean;
   /** mode in effect (off when the provider key is missing) */
@@ -399,6 +401,7 @@ export interface RiskSettingsUpdate {
   max_lot_usdjpy?: number;
   max_lot_xauusd?: number;
   loss_cooldown_bars?: number;
+  min_balance_usd?: number;
 }
 
 export interface AiSettingsUpdate {
@@ -627,6 +630,10 @@ export interface RiskProfileValues {
   loss_cooldown_bars: number;
   scalp_max_per_day: number;
   max_lot?: Partial<Record<string, number>>;
+  /** the modes and instruments that go with these limits; applying the profile ticks them (the loop is not started) */
+  strategy?: { modes: GoldMode[]; instruments: string[] };
+  /** account floor: below this balance nothing new is opened */
+  min_balance?: Amount;
 }
 
 export interface RiskProfile {
@@ -663,6 +670,8 @@ export interface RiskProfileInput {
 export interface ApplyProfileResult {
   profile: { id: string; name: string };
   applied: Record<string, number>;
+  /** the loop selection the profile set, when it carries one */
+  strategy?: { modes: GoldMode[]; instruments: string[] } | null;
   settings: BotSettings;
 }
 

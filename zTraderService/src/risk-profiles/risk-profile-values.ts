@@ -9,6 +9,15 @@ export interface Amount {
 export const PROFILE_INSTRUMENTS = ['XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY'] as const;
 export type ProfileInstrument = (typeof PROFILE_INSTRUMENTS)[number];
 
+export const PROFILE_MODES = ['scalp', 'intraday', 'swing', 'position'] as const;
+export type ProfileMode = (typeof PROFILE_MODES)[number];
+
+/** what the loop trades under a profile: applying the profile ticks these on the Bot page (it never starts the loop) */
+export interface ProfileStrategy {
+    modes: ProfileMode[];
+    instruments: ProfileInstrument[];
+}
+
 /** what a risk profile sets; risk and daily stop may be a % of the account balance */
 export interface RiskProfileValues {
     risk_per_trade: Amount;
@@ -20,6 +29,10 @@ export interface RiskProfileValues {
     scalp_max_per_day: number;
     /** optional lot caps per instrument; missing = left as they are */
     max_lot?: Partial<Record<ProfileInstrument, number>>;
+    /** optional: the modes and instruments that go with these limits; missing = the selection is left alone */
+    strategy?: ProfileStrategy;
+    /** optional account floor: below this balance nothing new is opened; missing = no floor */
+    min_balance?: Amount;
 }
 
 export interface BuiltInProfile {
@@ -80,6 +93,85 @@ export const BUILT_IN_PROFILES: readonly BuiltInProfile[] = [
             scalp_max_per_day: 16,
         },
     },
+    // Small accounts (docs/strategy-research.md, addendum I). At 0.01 lot the risk budget does not set
+    // the size of a trade, it decides which trades are taken: one whose stop costs more than 1.2 x the
+    // budget is skipped. The figures in the descriptions are 94 one-year runs of the replay 2018-2026.
+    {
+        id: 'builtin:port50',
+        name: 'Port $50',
+        description:
+            'About $50, meant to last: 0.01 lot, intraday on the three FX pairs, only trades whose stop costs up to $1.80 ' +
+            '(about one a week), one at a time, nothing new below $10. Replay 2018-2026, 94 one-year runs: none doubled, ' +
+            'none fell below $10, half ended below the start (-29% to +28% for the middle 80%).',
+        values: {
+            risk_per_trade: usd(1.5),
+            daily_max_loss: usd(4.5),
+            max_open_positions: 1,
+            max_open_positions_total: 1,
+            min_confidence: 6,
+            loss_cooldown_bars: 1,
+            scalp_max_per_day: 1,
+            min_balance: usd(10),
+            strategy: { modes: ['intraday'], instruments: ['EURUSD', 'GBPUSD', 'USDJPY'] },
+        },
+    },
+    {
+        id: 'builtin:port50-high',
+        name: 'Port $50 · high risk',
+        description:
+            'About $50, taking risk on purpose: about $5 (10%) a trade, intraday and swing, one at a time, nothing new ' +
+            'below $10. Replay 2018-2026, 94 one-year runs: 26% doubled, 59% fell below $10, median -81%. The rules have ' +
+            'no measured edge: more risk widens the outcomes, it does not raise the average.',
+        values: {
+            risk_per_trade: usd(5),
+            daily_max_loss: usd(15),
+            max_open_positions: 1,
+            max_open_positions_total: 1,
+            min_confidence: 6,
+            loss_cooldown_bars: 1,
+            scalp_max_per_day: 1,
+            min_balance: usd(10),
+            strategy: { modes: ['intraday', 'swing'], instruments: ['XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY'] },
+        },
+    },
+    {
+        id: 'builtin:port100',
+        name: 'Port $100',
+        description:
+            'About $100, meant to last: 0.01 lot, intraday on the three FX pairs, only trades whose stop costs up to $2.40 ' +
+            '(about three a week), two at a time, nothing new below $20. Replay 2018-2026, 94 one-year runs: none ' +
+            'doubled, none fell below $20, 29% ended below the start (-47% to +54% for the middle 80%).',
+        values: {
+            risk_per_trade: usd(2),
+            daily_max_loss: usd(6),
+            max_open_positions: 1,
+            max_open_positions_total: 2,
+            min_confidence: 6,
+            loss_cooldown_bars: 1,
+            scalp_max_per_day: 1,
+            min_balance: usd(20),
+            strategy: { modes: ['intraday'], instruments: ['EURUSD', 'GBPUSD', 'USDJPY'] },
+        },
+    },
+    {
+        id: 'builtin:port100-high',
+        name: 'Port $100 · high risk',
+        description:
+            'About $100, taking risk on purpose: about $10 (10%) a trade, intraday, one at a time, nothing new below ' +
+            '$20. Replay 2018-2026, 94 one-year runs: 28% doubled, 60% fell below $20, median -81%. The rules have no ' +
+            'measured edge: more risk widens the outcomes, it does not raise the average.',
+        values: {
+            risk_per_trade: usd(10),
+            daily_max_loss: usd(30),
+            max_open_positions: 1,
+            max_open_positions_total: 1,
+            min_confidence: 6,
+            loss_cooldown_bars: 1,
+            scalp_max_per_day: 1,
+            min_balance: usd(20),
+            strategy: { modes: ['intraday'], instruments: ['XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY'] },
+        },
+    },
     {
         id: 'builtin:micro',
         name: 'Micro account',
@@ -105,9 +197,11 @@ const INT_FIELDS: Record<string, [number, number]> = {
     loss_cooldown_bars: [0, 100],
     scalp_max_per_day: [1, 50],
 };
-const AMOUNT_LIMITS: Record<'risk_per_trade' | 'daily_max_loss', Record<AmountUnit, [number, number]>> = {
+type AmountField = 'risk_per_trade' | 'daily_max_loss' | 'min_balance';
+const AMOUNT_LIMITS: Record<AmountField, Record<AmountUnit, [number, number]>> = {
     risk_per_trade: { usd: [1, 100_000], pct: [0.01, 10] },
     daily_max_loss: { usd: [0, 1_000_000], pct: [0, 50] },
+    min_balance: { usd: [0, 10_000_000], pct: [0, 100] },
 };
 
 /** validates a profile body coming from the dashboard; throws a 400 naming the first bad field */
@@ -116,7 +210,7 @@ export function parseProfileValues(raw: unknown): RiskProfileValues {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw))
         throw new BadRequestException('values must be an object');
     const r = raw as Record<string, any>;
-    const amount = (k: 'risk_per_trade' | 'daily_max_loss'): Amount => {
+    const amount = (k: AmountField): Amount => {
         const a = r[k];
         if (!a || typeof a !== 'object') throw bad(`${k} must be { unit: 'usd' | 'pct', value }`);
         if (a.unit !== 'usd' && a.unit !== 'pct') throw bad(`${k}.unit must be usd or pct`);
@@ -146,6 +240,24 @@ export function parseProfileValues(raw: unknown): RiskProfileValues {
         }
         if (Object.keys(lots).length) out.max_lot = lots;
     }
+    if (r.min_balance != null) out.min_balance = amount('min_balance');
+    if (r.strategy != null) {
+        const st = r.strategy;
+        if (typeof st !== 'object' || Array.isArray(st)) throw bad('strategy must be an object');
+        const list = <T extends string>(k: 'modes' | 'instruments', allowed: readonly T[]): T[] => {
+            const v = st[k];
+            if (!Array.isArray(v) || !v.length) throw bad(`strategy.${k} must be a list with at least one entry`);
+            const seen = new Set<T>();
+            for (const x of v) {
+                const name = (k === 'instruments' ? String(x).toUpperCase() : String(x).toLowerCase()) as T;
+                if (!allowed.includes(name))
+                    throw bad(`strategy.${k}: ${String(x)} is not one of ${allowed.join(', ')}`);
+                seen.add(name);
+            }
+            return allowed.filter((a) => seen.has(a));
+        };
+        out.strategy = { modes: list('modes', PROFILE_MODES), instruments: list('instruments', PROFILE_INSTRUMENTS) };
+    }
     return out;
 }
 
@@ -163,7 +275,8 @@ export function resolveProfile(values: RiskProfileValues, balance: number | null
     };
     const risk = toUsd(values.risk_per_trade, 1);
     const daily = toUsd(values.daily_max_loss, 0);
-    if (risk == null || daily == null) return null;
+    const floorUsd = values.min_balance ? toUsd(values.min_balance, 0) : 0;
+    if (risk == null || daily == null || floorUsd == null) return null;
     const body: Record<string, number> = {
         risk_usd_per_trade: risk,
         daily_max_loss_usd: daily,
@@ -172,6 +285,8 @@ export function resolveProfile(values: RiskProfileValues, balance: number | null
         min_confidence: values.min_confidence,
         loss_cooldown_bars: values.loss_cooldown_bars,
         scalp_max_per_day: values.scalp_max_per_day,
+        // always set: a profile without a floor clears the floor of the one applied before it
+        min_balance_usd: floorUsd,
     };
     for (const [k, v] of Object.entries(values.max_lot ?? {})) body[`max_lot_${k.toLowerCase()}`] = v;
     return body;

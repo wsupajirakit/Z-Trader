@@ -405,6 +405,7 @@ function replay(symbol, mode, data, sink) {
             risk,
             rr: d.rr_tp1,
             confidence: d.confidence,
+            size: d.size, // the rule's size (full / half / quarter): the lot size follows it
             signalTs: t,
             expires: d.valid_until_utc ? Date.parse(d.valid_until_utc) : t + 2 * 3_600_000,
             reason: d.reason,

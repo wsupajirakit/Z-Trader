@@ -3,7 +3,13 @@ import { InjectModel } from '@nestjs/mongoose';
 import { isValidObjectId, Model } from 'mongoose';
 import { AccountService } from '../account/account.service';
 import { GoldAutomateService } from '../gold/gold-automate.service';
-import { BUILT_IN_PROFILES, parseProfileValues, resolveProfile, type RiskProfileValues } from './risk-profile-values';
+import {
+    BUILT_IN_PROFILES,
+    parseProfileValues,
+    resolveProfile,
+    type ProfileStrategy,
+    type RiskProfileValues,
+} from './risk-profile-values';
 import { RiskProfile, RiskProfileDocument } from './schemas/risk-profile.schema';
 import type { CreateRiskProfileDto, UpdateRiskProfileDto } from './risk-profiles.dto';
 
@@ -107,10 +113,20 @@ export class RiskProfilesService {
     }
 
     /** resolve against the live balance and apply through setSettings (validated all-or-nothing, persisted) */
-    async apply(
-        id: string,
-    ): Promise<{ profile: { id: string; name: string }; applied: Record<string, number>; settings: unknown }> {
+    async apply(id: string): Promise<{
+        profile: { id: string; name: string };
+        applied: Record<string, number>;
+        strategy: ProfileStrategy | null;
+        settings: unknown;
+    }> {
         const { id: pid, name, values } = await this.profileById(id);
+        // a profile with a strategy also changes what the loop trades: never under a running loop,
+        // and checked before anything is set so that the profile applies whole or not at all
+        if (values.strategy && this.automate.isEnabled()) {
+            throw new ConflictException(
+                'Stop the loop first: this profile also sets the modes and instruments it trades',
+            );
+        }
         const { balance } = await this.account.summary(0);
         const body = resolveProfile(values, balance);
         if (!body) {
@@ -119,7 +135,9 @@ export class RiskProfilesService {
             );
         }
         const settings = this.automate.setSettings(body, { riskProfile: { id: pid, name, applied: body } });
-        return { profile: { id: pid, name }, applied: body, settings };
+        // the selection only: the loop is not started here, the owner presses Start
+        if (values.strategy) this.automate.setSelection(values.strategy.modes, values.strategy.instruments);
+        return { profile: { id: pid, name }, applied: body, strategy: values.strategy ?? null, settings };
     }
 
     private async profileById(id: string): Promise<{ id: string; name: string; values: RiskProfileValues }> {

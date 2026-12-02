@@ -73,6 +73,9 @@ read. It records the method, the results and how to re-run every number.
   position selected. Addendum E found no rule value worth changing.
 - **1 Dec 2026: the broker's swap rates are read at start-up** and a swing or position trade whose
   side pays too much swap is skipped (`domain/swap.ts`, `GOLD_SWAP_MAX_COST_R`, addendum F).
+- **2 Dec 2026: profiles for accounts of $50 and $100** (addendum I): four built-in profiles with
+  their strategy and an account floor, each with the odds the replay gave it. The loop's selection
+  of modes and instruments now survives a restart; whether the loop runs never does.
 - **2 Dec 2026: a waiting order no longer outlives its reason** (addendum H). A swing or position
   order is cancelled when the rule stops proposing it, and every waiting entry order is cancelled
   once the loop has been off for five minutes.
@@ -460,6 +463,87 @@ no longer proposed the trade cancelled nothing, and neither did stopping the loo
   years, -0.016R in validation and -0.036R in 2025-2026. Swing is not the exception it looked like
   in the one-at-a-time replay.
 
+### Small accounts: $50 and $100 (addendum I, 2 Dec)
+
+The owner asked for a risk profile and a strategy for an account of $50 and one of $100, then added
+that risk is acceptable ("otherwise you do not get rich") as long as it is clear. So this reports
+odds, not a recommendation to trade small.
+
+**What the code and the account say.**
+
+- The lot size has a floor and a step of 0.01. A trade is skipped when its risk at the lot really
+  sent exceeds 1.2 x the risk budget. On a small account the budget therefore decides which trades
+  are taken, not how large they are.
+- There is no minimum commission ($0.06 for 0.01 lot of EURUSD in and out), so the cost in R is
+  the same at any size: about $0.09 a trade at 0.01 lot with the spread.
+- The DEMO account has 1:1000 leverage: 0.01 lot of EURUSD ties up about $1.1. At 1:30 it would be
+  $36, and a $50 account could hold exactly one position.
+- The old built-in "Micro account" profile risks $10 a trade with a $30 daily stop "for accounts
+  around $100": 10% and 30% of such an account.
+
+**What one trade risks at 0.01 lot** (median stop of the replayed trades):
+
+| Mode | EURUSD | GBPUSD | USDJPY | XAUUSD |
+|---|---|---|---|---|
+| scalp | $1.84 | $2.60 | $1.66 | - |
+| intraday | $2.20 | $3.02 | $2.16 | $7.73 |
+| swing | $8.26 | $10.54 | $7.99 | - |
+| swing, exit 0.5:2 | $15.88 | $21.80 | $15.98 | - |
+
+An intraday trade is 4-6% of a $50 account and 2-3% of a $100 one before anything is chosen. A
+swing trade is 16-21% of $50.
+
+**Simulation.** An account of $50 or $100 is opened on the first day of a month and run for 12
+months, for each of the 94 start months from March 2018 to December 2025, on the trades of the
+full replay (one position per mode and instrument). Sizing as the bot does it; the budget B fixed
+in dollars; at most N positions at once; no new trade on a day that has lost 3 B; the account is
+out when it falls below 20% of its start. Grid and choice rule registered first.
+
+Intraday only, one position at a time. Each cell: share of the one-year runs that doubled / share
+that went out / median result.
+
+| Budget a trade | $50: 2018-2022 | 2023-2024 | 2025 | $100: 2018-2022 | 2023-2024 | 2025 |
+|---|---|---|---|---|---|---|
+| 2-3% of the start | 0% / 0% / -13% | 0% / 0% / +28% | 0% / 0% / -8% | 0% / 0% / -3% | 0% / 0% / +35% | 0% / 0% / +30% |
+| 5% | 0% / 53% / -81% | 62% / 31% / +112% | 0% / 0% / -4% | 2% / 36% / -44% | 8% / 0% / +59% | 0% / 8% / +15% |
+| 10% | 2% / 87% / -84% | 54% / 38% / +108% | 17% / 67% / -82% | 4% / 89% / -83% | 69% / 31% / +181% | 8% / 58% / -81% |
+| 20% | 2% / 98% / -88% | 46% / 54% / -82% | 8% / 92% / -88% | 2% / 96% / -89% | 54% / 46% / +375% | 25% / 75% / -86% |
+| 40% | 2% / 98% / -91% | 23% / 77% / -91% | 25% / 75% / -90% | 2% / 98% / -93% | 23% / 77% / -92% | 33% / 67% / -82% |
+
+- **More risk bought going out, not doubling.** In the training years a $50 account risking 5% a
+  trade went out in half of the runs and never doubled; at 10% it went out in 87%. The years in
+  which accounts doubled (2023-2024) are the years in which the intraday rule happened to be
+  positive, and nothing measured says which kind of year comes next.
+- **At 2-3% a trade no run doubled and none went out.** That is the budget that only takes the
+  trades with the tightest stops: about one a week for $50, three a week for $100.
+- **The registered rule** (largest share doubled minus share out in the training windows, budgets up
+  to 20%) therefore picked the lowest budget for both sizes. A second profile per size was added
+  after seeing the table, because the owner asked for risk with clarity: the level with the largest
+  share of doubled runs over all 94.
+
+**The four built-in profiles** (all 94 one-year runs, 2018-2026):
+
+| Profile | Budget, daily stop, floor | Trades | A week | Doubled | Ended below the start | Went out | Median, middle 80% |
+|---|---|---|---|---|---|---|---|
+| Port $50 | $1.5, $4.5, $10 | intraday, three FX pairs, one at a time | 1.1 | 0% | 50% | 0% | 0%, -29% to +28% |
+| Port $50 · high risk | $5, $15, $10 | intraday and swing, one at a time | 2.3 | 26% | 67% | 59% | -81%, -87% to +202% |
+| Port $100 | $2, $6, $20 | intraday, three FX pairs, two at a time | 2.9 | 0% | 29% | 0% | +15%, -47% to +54% |
+| Port $100 · high risk | $10, $30, $20 | intraday, one at a time | 2.6 | 28% | 64% | 60% | -81%, -87% to +249% |
+
+- A profile now carries its strategy: applying it sets the limits and ticks the modes and
+  instruments on the Bot page. It never starts the loop, and it is refused while the loop runs.
+- The account floor is a setting of the bot (`GOLD_MIN_BALANCE_USD`, "Account floor" on the risk
+  form): below it the loop opens nothing new until the owner changes it. It is what "went out"
+  means in the table, so the end of such an account is a rule and not a surprise.
+- The high-risk profiles are a bet with these odds: about one run in four doubled, about three in
+  five ended at the floor. The mean over all runs is near zero (+1% and +10%), carried by a few
+  very large years; the median is -81%.
+- At 0.01 lot the costs alone are about $0.09 a trade: roughly 10-14% of such an account a year at
+  one to three trades a week.
+
+Not in the simulation: the AI's vetoes, the companion step on the confidence, a minimum confidence
+above 6, margin at a lower leverage, and anything a broker does differently for a real $50 account.
+
 ### Win rate against expectancy (training / validation years)
 
 | Variant | Win rate | Mean R | Trades (training) |
@@ -590,6 +674,10 @@ node tools/replay/ta_replay.js $H --modes swing --symbols EURUSD,GBPUSD,USDJPY -
 node tools/replay/ta_replay.js $H --modes swing --symbols EURUSD,GBPUSD,USDJPY --max-open 4 --quiet
 node tools/replay/ta_replay.js $H --modes swing --symbols EURUSD,GBPUSD,USDJPY --max-open 4 --exit swing=0.5:2 --quiet
 node tools/replay/ta_replay.js $H --modes intraday --symbols EURUSD,GBPUSD,USDJPY,XAUUSD --max-open 4 --exit intraday=0.5:1 --quiet
+# addendum I: small accounts (trade files of the current rules, then the account simulation)
+for m in intraday scalp swing; do node tools/replay/ta_replay.js $H --modes $m --symbols EURUSD,GBPUSD,USDJPY,XAUUSD --quiet --out /tmp/i/$m.jsonl; done
+node tools/replay/ta_replay.js $H --modes swing --symbols EURUSD,GBPUSD,USDJPY --exit swing=0.5:2 --quiet --out /tmp/i/swing-near.jsonl
+python3 -I tools/replay/small_accounts.py /tmp/i /tmp/i/result.json
 # addendum H: stale orders cancelled
 node tools/replay/ta_replay.js $H --modes swing --symbols EURUSD,GBPUSD,USDJPY --max-open 4 --cancel-stale swing --quiet
 

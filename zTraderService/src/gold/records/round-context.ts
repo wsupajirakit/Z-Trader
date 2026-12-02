@@ -44,6 +44,8 @@ export interface ConfigSnapshot {
         risk_tolerance: number;
         /** a swing/position trade is skipped when the swap of its side costs more than this share of the stop; 0 = off */
         swap_max_cost_r: number;
+        /** no new trade while the account balance is below this; 0 = no floor */
+        min_balance_usd: number;
     };
     ai: {
         mode_selected: string;
@@ -83,6 +85,8 @@ export interface RoundTrace {
         open_positions?: number;
         open_positions_total?: number;
         daily_pnl_usd?: number | null;
+        /** account balance read for the account floor (only when a floor is set) */
+        balance_usd?: number | null;
         last_loss_close_utc?: string | null;
         size_cap?: string | null;
         ai_mode_this_round?: string;

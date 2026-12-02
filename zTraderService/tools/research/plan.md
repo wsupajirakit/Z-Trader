@@ -392,3 +392,85 @@ has gone is a bad trade.
   validation and -0.036R in 2025-2026 on the traded pairs, and -0.084R (t -4.4) over 2018-2026 on
   the untuned pairs.
 
+## Addendum I — registered 2 Dec 2026 17:09 +07 (system clock), before any of these numbers was computed
+Reason: the owner asked for a risk profile and a strategy that suit an account of $50 and one of
+$100, from research and a reading of the code, not from a guess.
+What the code and the account say (read before this was written; no result of the rules involved):
+- the lot size has a floor and a step of 0.01; a trade is skipped when its risk at the lot really
+  sent exceeds 1.2 x the risk budget (GOLD_RISK_TOLERANCE), so on a small account the budget
+  decides WHICH trades are taken, not how large they are;
+- no minimum commission (ledger: $0.06 for 0.01 lot of EURUSD in and out), so the cost in R is the
+  same at any size;
+- the DEMO account has 1:1000 leverage: 0.01 lot of EURUSD ties up about $1.1; at 1:30 it would
+  be $36, which a $50 account can hold once;
+- the built-in "Micro account" profile is $10 risk a trade and a $30 daily stop "for accounts
+  around $100", i.e. 10% and 30% of the account.
+Question: with rules that have no measured edge, which settings let a $50 and a $100 account trade
+at all and lose the least when the year goes badly? Not: which settings make it profitable.
+Data: the current rules through the full replay 2018-2026, one position per mode and instrument
+(--max-open 1): intraday on EURUSD, GBPUSD, USDJPY, XAUUSD; scalp and swing on the three FX pairs;
+swing also with the exit shape 0.5:2. The money result of a trade at 0.01 lot = its R x its stop
+distance x the value of 0.01 lot (costs are inside R and scale with size).
+Simulation: an account of $50 or $100 opened on the first day of a month and run for 12 months,
+for every start month. Always 0.01 lot. Trades in time order, taken unless the policy says no:
+modes allowed; risk budget B (skip when the stop at 0.01 lot costs more than 1.2 B); at most N
+positions open at once over all instruments; no new trade on a UTC day once that day has lost 3 B.
+The account is "out" when it falls below 20% of its start (no further trades in that window).
+Grid, fixed now: modes [intraday] / [intraday, scalp] / [intraday, swing] / [intraday, swing 0.5:2];
+B = 1.5, 2.5, 4 dollars for $50 and 2, 3, 5, 10 dollars for $100; N = 1, 2. Instruments: all the
+replay has; the budget decides (gold at 0.01 lot risks $30-40 a trade).
+Reported per policy and split (windows wholly inside 2018-2022 = training, starting 2023-01 ..
+2024-01 = validation, starting 2025 = shown, not blind): trades a week, mean risk per trade as a
+share of the start, median and 10th / 90th percentile of the 12-month result, share of windows that
+end below their start, that lose 30% or more at their worst point, 50% or more, and that go out.
+Choice, fixed now: per account size, among the policies that trade at least once a week in the
+training windows, the one with the smallest share of training windows losing 30% or more at the
+worst point; ties by the smaller share ending below the start, then the higher median. The chosen
+policy is then read on validation and on 2025. It becomes the built-in profile whatever the
+numbers are, and the numbers go in its description: this picks the least bad way to run rules
+without an edge on a small account, and says so.
+- Change of aim (2 Dec 2026 17:11 +07, system clock, still before any number was computed; the
+  first replay was stopped by the owner before it wrote anything): the owner said that risk is
+  acceptable — "otherwise you do not get rich" — but that it must be clear. The choice rule above
+  (smallest share of windows losing 30%) is withdrawn. Replaced by:
+  - Sizing as the bot does it: lots = max(0.01, round(B x size factor / (stop x value per lot), 2)),
+    the trade skipped when its risk at those lots exceeds 1.2 B. B is fixed in dollars for the
+    whole window, as a profile applied once. The size factor (full, half) comes from the rule and
+    is recorded by the replay.
+  - Budgets: 5%, 10%, 20% and 40% of the start for each size ($2.5, 5, 10, 20 for $50; $5, 10, 20,
+    40 for $100), plus the smallest that still trades ($1.5 for $50, $2 for $100). Modes and N as
+    above. Daily stop 3 B.
+  - Reported for every policy, as shares of the 12-month windows: ending at +100% or more
+    (doubled), at +50% or more, below the start, at -50% or less, and out (below 20% of the
+    start); the median, the mean, trades a week. The mean is the honest number: the rules have no
+    edge, so more risk buys a wider spread of outcomes, not a higher average.
+  - Choice, fixed now: per account size, among the policies that trade at least once a week and
+    risk at most 20% of the start a trade, the one with the largest (share doubled - share out)
+    in the training windows; ties by the higher median. It is read on validation and on 2025, and
+    becomes the built-in profile with those shares in its description. The whole table goes in
+    the document, so the owner can pick another level knowingly.
+- Result of the registered choice (2 Dec 2026 17:17 +07, system clock; replays finished 17:14, table
+  computed 17:15): the rule picks the LOWEST budget for both sizes, because in the training
+  windows more risk never bought doubling, only going out. $50: intraday, budget $1.5 (3% of the
+  start), one position: 1.4 trades a week, no window doubled, none out, median -13% (training),
+  +28% (validation), -8% (2025). $100: intraday, budget $2 (2%), two positions: 3.3 trades a week,
+  none doubled, none out, median -3% / +45% / +28%. At 5% a trade the $50 account went out in 53%
+  of the training windows and doubled in 62% of the validation ones; at 10% it went out in 87% /
+  38% / 67% and doubled in 2% / 54% / 17%; at 20% and more it went out in 92-98% of the training
+  windows. The $100 account: 5% out 36% / 0% / 8%; 10% out 89% / 31% / 58%, doubled 4% / 69% / 8%.
+- Second profile per size, added AFTER seeing that table (not blind, labelled so), because the
+  owner asked for risk with clarity: the policy with the largest share of doubled windows over
+  ALL windows 2018-2026, among budgets of 5% to 20% of the start; ties by the smaller share out.
+  Its description carries both shares. The account floor used by the simulation (out below 20%
+  of the start) becomes a setting of the bot, so that the end of such an account is a rule and
+  not a surprise.
+- Second profile, by the rule above (2 Dec 2026 17:26 +07, system clock): $50: intraday and swing, budget $5, one
+  position: 26% of the 94 runs doubled, 59% went out, median -81%. $100: intraday, budget $10, one
+  position: 28% doubled, 60% went out, median -81%. The registered choices over all 94 runs: $50
+  none doubled, none out, half below the start (middle 80% -29% to +28%); $100 none doubled, none
+  out, 29% below the start (-47% to +54%).
+- Built: four built-in profiles (Port $50, Port $50 high risk, Port $100, Port $100 high risk); a
+  profile may carry a strategy (modes, instruments) and an account floor; GOLD_MIN_BALANCE_USD;
+  the loop's selection is saved across restarts (never whether it runs). Tool:
+  tools/replay/small_accounts.py.
+
