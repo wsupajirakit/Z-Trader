@@ -44,7 +44,8 @@ balance and the date at which you stop.
 - It has **almost no live fills behind it**. Code that has never met the broker's real answers is where
   the surprises of the first weeks will come from, as they did in November (one signal opening the same
   position five times, stop-loss hits mislabelled, a wrong message number that dropped the feed).
-- The token renewal in particular has never run against cTrader itself. Its first real renewal is due when
+- The token renewal in particular has never run against cTrader itself (the request it sends has the shape
+  of the renewal that was done by hand on 30 Nov 2026 and worked). Its first real renewal is due when
   the token set on 30 Nov 2026 expires, about 30 Dec 2026, unless the drill in section 4 is done first.
 
 **Therefore a DEMO run of one to two weeks comes first**: on the server, with the build, the profile, the
@@ -70,9 +71,17 @@ modes and the instruments that the real account will use.
 - [ ] **Risk before anything else.** A new data volume starts with the defaults in the code, which were sized
       for a large demo account: $1,500 risk a trade, 20 positions per instrument, a $4,000 daily stop, no
       account floor. Apply your risk profile on the dashboard and read the result on the Bot page before the
-      loop is ever started. Applying a profile never starts the loop.
-      _Placeholder, to be confirmed: a machine route that applies a risk profile with the API key, so that
-      this step can be scripted._
+      loop is ever started. Applying a profile never starts the loop. A profile is the whole set-up: its
+      limits and account floor, the modes and instruments it trades, the AI check and the order rules
+      (what each built-in sets is in `src/risk-profiles/built-in-profiles.ts`). Every built-in carries the
+      AI check, which needs `GEMINI_API_KEY` on the server: without the key the profile applies with the
+      AI off and says so. The step can be scripted with the API key; the answer lists what was applied
+      and any note, and `GET /gold/settings` shows the result:
+
+      ```bash
+      curl -fsS -X POST -H "x-api-key: $API_KEY" -H 'content-type: application/json' \
+           -d '{"id": "builtin:port100"}' https://trader.example.com/gold/risk-profiles/apply
+      ```
 - [ ] Something outside the server watches `GET /health/ready`. That probe covers the HTTP server and
       MongoDB only. It does not say whether the bot is signed in to cTrader: for that read
       `ctraderAuthorized` in `GET /gold/status` (API key), or the `Live feed` / `Offline` indicator in the
@@ -89,9 +98,12 @@ least once on the server, in the log, the ledger and the cTrader app:
       was off for five minutes).
 - [ ] A redeploy while a position is open: the service signs in again, the position is still managed, the
       settings and the selection are the ones saved, and **the loop is off** until you start it.
-      _Placeholder, to be confirmed: `GOLD_RESUME_LOOP=true` is an opt-in setting (default off) that makes
-      the loop come back on after a restart if it was running. With the default, every restart, crash or
-      server reboot leaves the loop off until someone presses Start._
+      That is the default: every restart, crash or server reboot leaves the loop off until someone
+      presses Start. With `GOLD_RESUME_LOOP=true` in the environment a loop that was running when the
+      service stopped runs again when it comes back, and one you stopped stays stopped (the state is
+      `loop-state.json` in the data volume). It says so in the log (`Loop resumed after a restart`), in
+      the activity feed and on Telegram. Decide which of the two you want for the real account, and see
+      it happen once on DEMO.
 - [ ] The account floor: set it above the balance for a moment and see `below the account floor` instead of
       a new trade; set it back.
 - [ ] A Telegram message for a trade, and one for a refusal or an error.
@@ -118,7 +130,8 @@ LIVE needs both variables. `CTRADER_ACCOUNT_MODE=LIVE` without `CTRADER_ALLOW_LI
 `CTRADER_ALLOW_LIVE=true` on its own changes nothing.
 
 - [ ] Stop the loop. Close or note what is open on the DEMO account: after the switch the service looks at
-      another account.
+      another account. With `GOLD_RESUME_LOOP=true` this is not optional: a loop left running on DEMO
+      starts by itself on the real account at the first boot.
 - [ ] `LIVE_ACCOUNT_ID` is the real account, and the token pair is granted for it. A sign-in that the account
       rejects shows as `cTrader error …` once a minute in the log; a token that was renewed and is still
       rejected is reported as `cTrader rejects the token it issued at …`.
@@ -144,15 +157,15 @@ Automatic while the service runs:
 - the limits of the profile: risk a trade, positions per instrument and in total, the daily loss stop, the
   cooldown after a loss, the account floor
 - managing open positions (breakeven and trailing, the scalp time exit), also while the loop is off
-- cancelling waiting entry orders that have lost their reason, and all of them five minutes after the loop
-  is switched off (`GOLD_CANCEL_ON_STOP`)
+- cancelling waiting entry orders that have lost their reason, those of a mode or instrument taken out of
+  the selection, and all of them five minutes after the loop is switched off (`GOLD_CANCEL_ON_STOP`)
 - saving settings and today's trade memory to the data volume; gzipping and deleting old archive rounds
 - restarting the container after a crash (`restart: unless-stopped`)
 
 Not automatic:
 
-- **Starting the loop after a restart.** By default the loop is off after every restart (see the placeholder
-  in section 4).
+- **Starting the loop after a restart.** By default the loop is off after every restart; with
+  `GOLD_RESUME_LOOP=true` it comes back if it was running (section 4).
 - Anything while the service is down. Positions keep the stop and the target they have at the broker;
   nothing moves a stop, closes a scalp at 16:50 New York or cancels a waiting order until the service is
   back. Waiting orders still expire at the broker at the time the rule gave them.
@@ -196,7 +209,8 @@ In order of force. Know all of them before the first real trade.
 - The number of open positions and waiting orders against the caps of the profile.
 - The log for `error` lines, `cTrader error …`, `reconnecting to cTrader` in a loop, and
   `could not be renewed`. `ctraderAuthorized` should be true whenever you look.
-- After any restart: the loop is off until you start it; the settings and the selection are the saved ones.
+- After any restart: the loop is off until you start it (or running again, with `GOLD_RESUME_LOOP=true`);
+  the settings and the selection are the saved ones.
 - Disk: the `archive` and `data` volumes, and one `archive housekeeping` line a day.
 - Your own stop rule from section 1. The research says the likely path is a slow decline; a faster one is a
   defect to find, not a streak to wait out.

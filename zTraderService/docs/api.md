@@ -170,7 +170,7 @@ These are the same handlers that used to live under `/ui/api/*`. Only the prefix
 | GET | `/api/dashboard/ai/models` | viewer | Gemini + Claude models with the AI modes each can serve |
 | GET | `/api/dashboard/account` | viewer | `{ available, accountId, mode, balance, currency, leverage }` |
 | POST | `/api/dashboard/instrument` | operator | `{ symbol }` |
-| POST | `/api/dashboard/settings` | operator | partial settings (risk limits, `ai_mode` off/assist/lead/ai_only, `ai_model`, `ai_thinking`, `ai_strictness` normal/strict/very_strict/maximum, `ai_gate`) |
+| POST | `/api/dashboard/settings` | operator | partial settings (risk limits, `ai_mode` off/assist/lead/ai_only, `ai_model`, `ai_thinking`, `ai_strictness` normal/strict/very_strict/maximum, `ai_gate`, and the order rules below) |
 | POST | `/api/dashboard/daily-stop/reset` | operator | |
 | POST | `/api/dashboard/ai/reset-calls` | operator | |
 | POST | `/api/dashboard/automate` | operator | `{ enabled, modes?, instruments? }` |
@@ -185,12 +185,35 @@ Every operator action is written to the audit log.
 stricter setups and Gemini's temperature is capped. Claude models (`claude-*`) serve the `ai_only` mode only.
 Range breaks (scalp #2 / intraday #2) are the exception at every level: their measured levels stand, a doubt makes the position smaller (half; quarter at very strict / maximum) and only a `major_news` or `data_error` veto cancels them (see [breakout-entry.md](breakout-entry.md)).
 
+**Order rules.** `GET /api/dashboard/settings` reports how orders are handled as
+`rules: { exit, max_wait_min, swap_max_cost_r, scalp_flat_et, cancel_stale, cancel_on_stop }` (`exit` and
+`max_wait_min` keyed by mode). Each can be set through the settings body, alone or together:
+
+| Field | Value | Meaning |
+|---|---|---|
+| `exit_scalp`, `exit_intraday`, `exit_swing`, `exit_position` | `rule` or `<target>:<stop>` (target 0.1–5, stop 0.5–4) | exit shape of the mode, in multiples of the rule's stop distance; `rule` = the rule's own stop and target |
+| `max_wait_min_<mode>` | 0–43200 | minutes a setup may wait for its fill; 0 = no cap |
+| `swap_max_cost_r` | 0–10 | share of the stop distance the swap of a swing/position trade may cost; 0 = no check |
+| `scalp_flat_et` | `HH:MM` or `off` | New York time at which a scalp position goes flat |
+| `cancel_stale` | list of modes, or `off` | modes whose waiting order is cancelled once the rule stops proposing it |
+| `cancel_on_stop` | `true` / `false` | waiting entry orders are cancelled once the loop has been off for five minutes, or their mode or instrument is taken out of the selection |
+
 ### `/api/risk-profiles`
 
-Built-in profiles (`builtin:conservative`, `builtin:balanced`, `builtin:aggressive`, `builtin:micro`) plus profiles
-saved in MongoDB. Risk per trade and the daily stop can be USD or a % of the account balance. Applying a profile goes
-through the same all-or-nothing settings path as `POST /api/dashboard/settings` and is persisted with the other
-overrides; `GET /api/dashboard/settings` then reports `risk_profile: { id, name, modified, changed }`.
+Built-in profiles (`builtin:conservative`, `builtin:balanced`, `builtin:aggressive`, `builtin:port50`,
+`builtin:port50-high`, `builtin:port100`, `builtin:port100-high`, `builtin:micro`) plus profiles saved in MongoDB.
+A profile is the whole set-up: its limits (risk per trade and the daily stop in USD or a % of the account balance, an
+optional account floor), and optionally what it trades (`strategy: { modes, instruments }`), the AI check
+(`ai: { mode: off | assist, strictness? }`; a profile never switches on `lead` or `ai_only`) and the order rules
+(`rules`, shaped like the `rules` of the settings; a key left out gets its built-in value). Every built-in carries all
+of it; they are defined in `src/risk-profiles/built-in-profiles.ts`. A block a saved profile does not carry is left as
+it is.
+
+Applying a profile goes through the same all-or-nothing settings path as `POST /api/dashboard/settings` and is
+persisted with the other overrides; `GET /api/dashboard/settings` then reports
+`risk_profile: { id, name, modified, changed }`. It never starts the loop. A profile that would change what a running
+loop trades is refused (`409`) until the loop is stopped. A profile with the AI check applied on a service without
+the Gemini key applies with the AI off and says so in `notes`.
 
 | Method | Path | Role | Notes |
 |---|---|---|---|
@@ -198,7 +221,7 @@ overrides; `GET /api/dashboard/settings` then reports `risk_profile: { id, name,
 | POST | `/api/risk-profiles` | operator | `{ name, description?, values }` |
 | PATCH | `/api/risk-profiles/:id` | operator | saved profiles only |
 | DELETE | `/api/risk-profiles/:id` | admin | saved profiles only |
-| POST | `/api/risk-profiles/:id/apply` | operator | resolves % against the live balance |
+| POST | `/api/risk-profiles/:id/apply` | operator | resolves % against the live balance; `{ profile, applied, strategy, notes, settings }` |
 
 ### `/api/chart` — candles for the terminal chart
 
@@ -232,8 +255,11 @@ The paths are unchanged, because zTraderActor and external scripts call them. `A
 surrounding whitespace and must then be at least 32 characters. The key is compared in constant time.
 
 - `/gold/*`, `POST /orders`, `GET /history`, `GET /history/stat`, `/api/v1/klines/*`
+- `GET /gold/risk-profiles` lists the risk profiles and `POST /gold/risk-profiles/apply { "id": "builtin:port100" }`
+  applies one, exactly as the dashboard does (limits, AI, rules, selection, marker; the loop is not started). With
+  `POST /gold/automate` this sets a server up without opening the dashboard.
 - Every machine write (`POST /gold/settings`, `/gold/run`, `/gold/automate`, `/gold/instrument`,
-  `/gold/daily-stop/reset`, `/gold/ai/reset-calls`, `/gold/claude/*`, `POST /orders`) is written to the
+  `/gold/risk-profiles/apply`, `/gold/daily-stop/reset`, `/gold/ai/reset-calls`, `/gold/claude/*`, `POST /orders`) is written to the
   audit log, success or failure (validation failures included), with `actor: null` and
   `detail.via = 'api-key'`. zTraderActor sends `X-Actor-User: <username>` on the writes it proxies for
   a signed-in user; it is recorded as `detail.actorUser`, reduced to lower-case `[a-z0-9._-]` and at

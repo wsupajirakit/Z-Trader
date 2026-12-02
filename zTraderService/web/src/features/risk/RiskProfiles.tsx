@@ -10,6 +10,10 @@ import { qk } from '../../api/queryKeys';
 import { riskProfilesApi } from '../../api/terminal';
 import type {
   BotSettings,
+  GoldMode,
+  ProfileAi,
+  ProfileRules,
+  ProfileSetting,
   RiskProfile,
   RiskProfileInput,
   RiskProfileValues,
@@ -23,7 +27,7 @@ import { capsLabel } from '../../theme/theme';
 import { useCan, useCurrentUser } from '../auth/session';
 import { hasRole } from '../auth/roles';
 import { ProfileEditorDialog } from './ProfileEditorDialog';
-import { SETTING_LABEL } from './riskFields';
+import { RULE_LABEL, SETTING_LABEL } from './riskFields';
 
 const amount = (a: { unit: 'usd' | 'pct'; value: number }) =>
   a.unit === 'pct' ? `${a.value}%` : usd(a.value, a.value % 1 ? 2 : 0);
@@ -41,23 +45,85 @@ function currentAsValues(s: BotSettings): RiskProfileValues {
     ...(s.min_balance_usd > 0
       ? { min_balance: { unit: 'usd' as const, value: s.min_balance_usd } }
       : {}),
+    // a saved profile keeps the AI check and the rules it was saved under; the lead and AI-only
+    // modes are not part of a profile and are left out
+    ...(currentAi(s) ? { ai: currentAi(s) } : {}),
+    ...(s.rules ? { rules: s.rules } : {}),
   };
 }
 
+function currentAi(s: BotSettings): ProfileAi | undefined {
+  const mode = s.ai_mode_selected ?? s.ai_mode;
+  if (mode === 'off') return { mode: 'off' };
+  if (mode === 'assist')
+    return { mode: 'assist', strictness: s.ai_strictness ?? 'normal' };
+  return undefined;
+}
+
+/** the value in force for a settings key a profile sets, to show before → after */
 function settingValue(
   s: BotSettings | undefined,
   key: string,
-): number | undefined {
+): ProfileSetting | undefined {
   if (!s) return undefined;
   if (key.startsWith('max_lot_'))
     return s.max_lot_by_instrument[key.slice(8).toUpperCase()];
+  if (key === 'ai_mode') return s.ai_mode_selected ?? s.ai_mode;
+  if (key === 'ai_strictness') return s.ai_strictness;
+  const r = s.rules;
+  if (key.startsWith('exit_')) return r?.exit[key.slice(5) as GoldMode];
+  if (key.startsWith('max_wait_min_'))
+    return r?.max_wait_min[key.slice(13) as GoldMode];
+  if (key === 'cancel_stale')
+    return r ? r.cancel_stale.join(',') || 'off' : undefined;
+  if (key === 'swap_max_cost_r') return r?.swap_max_cost_r;
+  if (key === 'scalp_flat_et') return r?.scalp_flat_et;
+  if (key === 'cancel_on_stop') return r?.cancel_on_stop;
   const v = (s as unknown as Record<string, unknown>)[key];
   return typeof v === 'number' ? v : undefined;
 }
 
+const hours = (min: number) =>
+  min % 60 === 0 ? `${String(min / 60)} h` : `${String(min)} min`;
+
+/** one line for the AI a profile carries */
+function aiSummary(ai: ProfileAi): string {
+  if (ai.mode === 'off') return 'off — the rules alone';
+  const lv = ai.strictness ?? 'normal';
+  return lv === 'normal'
+    ? 'checks every trade'
+    : `checks every trade · ${lv.replace('_', ' ')}`;
+}
+
+/** one line for the rules a profile carries, for the modes it trades */
+function rulesSummary(r: ProfileRules, modes?: GoldMode[]): string {
+  const traded = (m: string) => !modes || modes.includes(m as GoldMode);
+  const parts: string[] = [];
+  const exits = Object.entries(r.exit ?? {}).filter(
+    ([m, v]) => traded(m) && v !== 'rule',
+  );
+  parts.push(
+    exits.length
+      ? `exit ${exits.map(([m, v]) => `${m} ${v}`).join(', ')}`
+      : 'the rule’s own exits',
+  );
+  const waits = Object.entries(r.max_wait_min ?? {}).filter(
+    ([m, v]) => traded(m) && v > 0,
+  );
+  if (waits.length)
+    parts.push(
+      `waits up to ${waits.map(([m, v]) => `${hours(v)} (${m})`).join(', ')}`,
+    );
+  // the swap check is for trades held overnight: swing and position
+  if (r.swap_max_cost_r && (traded('swing') || traded('position')))
+    parts.push(`swap up to ${String(r.swap_max_cost_r)}R`);
+  return parts.join(' · ');
+}
+
 /**
- * Risk profiles: built-in and saved sets of risk limits. Apply shows the before → after values
- * for the current balance and sets them all at once (audited); operators save their own.
+ * Risk profiles: built-in and saved sets of limits, each with what it trades, its AI check and
+ * its order rules. Apply shows the before → after values for the current balance and sets them
+ * all at once (audited); operators save their own.
  */
 export function RiskProfiles({ compact = false }: { compact?: boolean }) {
   const q = useQuery(riskProfilesQuery);
@@ -79,7 +145,8 @@ export function RiskProfiles({ compact = false }: { compact?: boolean }) {
   const apply = useAction({
     fn: (p: RiskProfile) => riskProfilesApi.apply(p.id),
     invalidate,
-    success: (r) => `Risk profile applied: ${r.profile.name}`,
+    success: (r) =>
+      `Risk profile applied: ${r.profile.name}${r.notes?.length ? ` — ${r.notes.join(' ')}` : ''}`,
     failure: (m, p) => `Could not apply ${p.name}: ${m}`,
     tag: 'risk',
   });
@@ -119,12 +186,19 @@ export function RiskProfiles({ compact = false }: { compact?: boolean }) {
 
   const confirmApply = async (p: RiskProfile) => {
     if (!p.resolved) return;
-    const rows = Object.entries(p.resolved);
+    // the limits are always listed; the AI and the rules only where the profile changes them
+    const rows = Object.entries(p.resolved).filter(
+      ([k, v]) => !(k in RULE_LABEL) || settingValue(s, k) !== v,
+    );
     const ok = await dialogs.confirm({
       title: `Apply “${p.name}”`,
       message: (
         <>
-          These risk limits will replace the current ones at once
+          These limits
+          {p.values.ai || p.values.rules
+            ? ', with the AI check and the order rules of the profile,'
+            : ''}{' '}
+          will replace the current ones at once
           {s?.risk_profile?.modified
             ? ' (your manual changes are overwritten)'
             : ''}
@@ -164,7 +238,7 @@ export function RiskProfiles({ compact = false }: { compact?: boolean }) {
                     className="num"
                     sx={{ textAlign: 'right', color: 'text.secondary' }}
                   >
-                    {before ?? '—'}
+                    {before === undefined ? '—' : String(before)}
                   </Box>
                   <Box
                     component="td"
@@ -181,7 +255,7 @@ export function RiskProfiles({ compact = false }: { compact?: boolean }) {
                       color: changed ? 'primary.main' : undefined,
                     }}
                   >
-                    {v}
+                    {String(v)}
                   </Box>
                 </tr>
               );
@@ -312,7 +386,7 @@ export function RiskProfiles({ compact = false }: { compact?: boolean }) {
                   {v.risk_per_trade.unit === 'pct' && p.resolved ? (
                     <Box component="span" sx={{ color: 'text.secondary' }}>
                       {' '}
-                      = {usd(p.resolved.risk_usd_per_trade ?? null)}
+                      = {usd(Number(p.resolved.risk_usd_per_trade))}
                     </Box>
                   ) : null}
                 </span>
@@ -322,7 +396,7 @@ export function RiskProfiles({ compact = false }: { compact?: boolean }) {
                   {v.daily_max_loss.unit === 'pct' && p.resolved ? (
                     <Box component="span" sx={{ color: 'text.secondary' }}>
                       {' '}
-                      = {usd(p.resolved.daily_max_loss_usd ?? null)}
+                      = {usd(Number(p.resolved.daily_max_loss_usd))}
                     </Box>
                   ) : null}
                 </span>
@@ -349,6 +423,18 @@ export function RiskProfiles({ compact = false }: { compact?: boolean }) {
                       {v.strategy.modes.join(', ')} ·{' '}
                       {v.strategy.instruments.join(', ')}
                     </span>
+                  </>
+                ) : null}
+                {v.ai ? (
+                  <>
+                    <Box sx={{ color: 'text.secondary' }}>AI</Box>
+                    <span>{aiSummary(v.ai)}</span>
+                  </>
+                ) : null}
+                {v.rules ? (
+                  <>
+                    <Box sx={{ color: 'text.secondary' }}>Orders</Box>
+                    <span>{rulesSummary(v.rules, v.strategy?.modes)}</span>
                   </>
                 ) : null}
                 {v.max_lot && Object.keys(v.max_lot).length ? (

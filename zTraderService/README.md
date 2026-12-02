@@ -32,9 +32,12 @@ service trades a **DEMO** account by default. LIVE needs two explicit switches (
   that a restart can never silently fall back to looser `.env` values. **Risk profiles** (built-in
   Conservative / Balanced / Aggressive / Micro account, Port $50 and Port $100 each in a lasting and a
   high-risk version, plus saved ones; amounts in USD or % of the balance) apply a whole set at once through
-  the same validated path, and are audited. A profile may carry its strategy (modes and instruments) and an
-  account floor; applying it never starts the loop. The loop's selection survives a restart; whether it
-  runs does not.
+  the same validated path, and are audited. A profile is the whole set-up: its limits and account floor,
+  what it trades (modes and instruments), whether the AI checks its trades, and how its orders are handled
+  (exit shape and wait cap per mode, swap check, time exit, order clean-up). Every built-in carries all of
+  it, in one file written to be edited (`src/risk-profiles/built-in-profiles.ts`); applying one never
+  starts the loop. The loop's selection survives a restart; whether it runs does not, unless
+  `GOLD_RESUME_LOOP=true`.
 - **Broker rate limits.** Historical requests (deal lists, trendbars) share one limiter under cTrader's
   per-second cap and retry "rate limited" answers with backoff. The daily-stop and loss-cooldown guards read
   one cached deal list. When it cannot be read, both guards skip the round.
@@ -222,6 +225,7 @@ npm run typecheck && npm run lint
 | `test/breakout-ta.test.js` | The Asian-range break is a STOP past the closing bar with the SL beyond the broken edge (scalp #2, intraday #2); a close that has run too far is not chased; RVOL adds confidence and never vetoes. |
 | `test/breakout-entry.test.js` | `placeOrder` for STOP entries: a STOP while the market is below the level, market when already a little through, skipped past 25% of the SL distance, a stale tick cannot vouch for the market, one breakout trade per side per day. |
 | `test/ctrader-watchdog.test.js` | Against a local stub broker: a socket that never authorizes is dropped and retried, a sign-in error is logged and retried with backoff, a healthy sign-in stays up, a token-invalidated event reconnects. |
+| `test/profile-bundles.test.js` | A risk profile is the whole set-up: every built-in carries its strategy, the AI check and every order rule and passes the validation of a saved one; applying one sets every rule over whatever `.env` says; a rule or the AI changed by hand marks the profile as modified; without the Gemini key a profile still applies, with the AI off and a note; `GOLD_RESUME_LOOP` brings a running loop back after a restart and keeps a stopped one stopped. |
 | `test/ctrader-token.test.js` | The access token renews itself (the token endpoint is replaced, never called): both tokens are saved with mode 0600 before they are used and read back after a restart, the rotated refresh token is the one sent next, a failed or malformed answer changes nothing on disk, one attempt in ten minutes, the store wins over the environment unless `ACCESS_TOKEN` was set anew, a known expiry under five days renews on the timer, the socket signs in again with the new token, and no token reaches a log line or an event. |
 | `test/archive-housekeeping.test.js` | Rounds are gzipped after a day and deleted after 30 and stay readable under their public name, a blank setting is the default and `0` is never, nothing but round files in the mode folders is touched (other names, sub-folders, links), the work runs in batches with pauses, one summary line. |
 | `test/session-gate.test.js` | Session windows (scalp 02–05 ET, intraday 02:30–07:00 ET, blackouts, Friday cutoff), when trading resumes, and the one-line NO TRADING / TRADING OPEN log. |
@@ -266,6 +270,7 @@ Every key is listed and commented in [.env.example](.env.example). The ones that
 | `DEMO_ACCOUNT_ID` / `LIVE_ACCOUNT_ID` | | cTrader account ids |
 | `CTRADER_HOST` | unset | endpoint override only (tests). Unset = derived from the mode |
 | `GOLD_AUTOMATE_ENABLED` | `false` | start the loop at boot |
+| `GOLD_RESUME_LOOP` | `false` | `true`: a loop that was running when the service stopped runs again when it comes back, and one that was stopped stays stopped (the state is in `loop-state.json` beside the settings file). For a server; a restart there happens with nobody at the dashboard. Read from the environment only |
 | `GOLD_INSTRUMENTS`, `GOLD_MODES`, `TRADE_INSTRUMENT` | | what to trade |
 | `GOLD_RISK_USD_PER_TRADE`, `GOLD_DAILY_MAX_LOSS_USD`, `GOLD_MAX_OPEN_POSITIONS*`, `GOLD_MAX_LOT*` | | risk limits (also editable from the dashboard) |
 | `GOLD_SCALP_FLAT_ET` | `16:50` | New York time at which a scalp position is closed on the day it was opened; `off` = no time exit |
@@ -273,7 +278,7 @@ Every key is listed and commented in [.env.example](.env.example). The ones that
 | `GOLD_MIN_BALANCE_USD` | `0` | account floor: no new trade while the balance is below it (also "Account floor" on the risk form; set by the small-account profiles) |
 | `GOLD_MAX_WAIT_MIN_SCALP` / `_INTRADAY` / `_SWING` / `_POSITION` | swing `720` | minutes a setup may wait for its fill, from the first round that proposed it; then its order is cancelled and it is not sent again. `0` = no cap |
 | `GOLD_CANCEL_STALE` | `swing,position` | modes whose waiting order is cancelled once the rule no longer proposes that trade; `off` = none |
-| `GOLD_CANCEL_ON_STOP` | `true` | with the loop off for five minutes, the bot's waiting entry orders are cancelled; open positions keep their stop, target and management |
+| `GOLD_CANCEL_ON_STOP` | `true` | with the loop off for five minutes, the bot's waiting entry orders are cancelled, and so are those of a mode or instrument taken out of the selection; open positions keep their stop, target and management |
 | `GOLD_SWAP_MAX_COST_R` | `0.1` | a swing or position trade is skipped when the swap of its side over a typical hold costs more than this share of the stop; `0` = off |
 | `GOLD_ENGINE`, `GOLD_AI_MODE`, `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `GOLD_AI_MAX_CALLS_PER_DAY` | `ta`, `off` | AI engine, role and budget |
 | `GOLD_ARCHIVE_DIR`, `GOLD_SETTINGS_FILE` | `./archive`, `./data/runtime-settings.json` | on-disk state; mount these in containers. `day-state.json` is written next to the settings file: today's first-break signals, breakouts placed and scalp count, so a restart does not enter the same break twice. The cTrader token store is written there too |
@@ -298,10 +303,11 @@ Every key is listed and commented in [.env.example](.env.example). The ones that
 
 - **Single instance.** The loop scheduler, pending approvals, per-day counters, the breakeven manager and the
   cTrader socket are all in-process, so two replicas would double-trade. Run exactly one.
-- **Runtime loop state is in memory.** A restart stops the loop (unless `GOLD_AUTOMATE_ENABLED=true`) and drops
-  pending approvals. Risk settings changed from the dashboard survive in `GOLD_SETTINGS_FILE`, which is a
+- **Runtime loop state is in memory.** A restart stops the loop (unless `GOLD_AUTOMATE_ENABLED=true`, or
+  `GOLD_RESUME_LOOP=true` and it was running) and drops pending approvals. Risk settings changed from the dashboard survive in `GOLD_SETTINGS_FILE`, which is a
   local file, not MongoDB, so mount it as a volume.
-- **The token renewal has only met a stub.** Its tests replace the token endpoint; the first renewal against
+- **The token renewal has only met a stub.** Its tests replace the token endpoint, and the request has the
+  shape of the renewal done by hand on 30 Nov 2026; the first renewal against
   the broker itself is due when the token set on 30 Nov 2026 expires (about 30 Dec 2026). A renewal whose
   answer is lost on the way leaves no working token: the service says so, and a new `ACCESS_TOKEN` and
   `REFRESH_TOKEN` have to be set by hand.

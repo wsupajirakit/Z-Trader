@@ -376,6 +376,129 @@ describe('machine writes are audited', () => {
     });
 });
 
+describe('machine risk profiles (setting a server up without the dashboard)', () => {
+    const key = { 'x-api-key': API_KEY };
+    const audit = async () =>
+        (await t.get<any>('audit/audit.service.js#AuditService').list(200)).items as Array<Record<string, any>>;
+
+    before(async () => {
+        await t.resetData();
+    });
+
+    it('needs the key', async () => {
+        await request(t.server).get('/gold/risk-profiles').expect(401);
+        await request(t.server).post('/gold/risk-profiles/apply').send({ id: 'builtin:port100' }).expect(401);
+    });
+
+    it('lists the profiles, each with everything it sets', async () => {
+        const res = await request(t.server).get('/gold/risk-profiles').set(key).expect(200);
+        const p = res.body.profiles.find((x: any) => x.id === 'builtin:port100-high');
+        assert.deepEqual(p.values.strategy, {
+            modes: ['intraday'],
+            instruments: ['XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY'],
+        });
+        assert.deepEqual(p.values.ai, { mode: 'assist', strictness: 'normal' });
+        assert.equal(p.values.rules.exit.swing, 'rule');
+        assert.equal(p.resolved.ai_mode, 'assist');
+        assert.equal(p.resolved.max_wait_min_swing, 720);
+    });
+
+    it('applies a profile whole — limits, AI, rules, selection, marker — and leaves the loop off', async () => {
+        // a rule set by hand before: the profile must put its own value back
+        await request(t.server)
+            .post('/gold/settings')
+            .set(key)
+            .send({ exit_swing: '0.5:2', cancel_stale: 'off' })
+            .expect(201);
+        const before = (await request(t.server).get('/gold/settings').set(key).expect(200)).body;
+        assert.equal(before.rules.exit.swing, '0.5:2');
+        assert.deepEqual(before.rules.cancel_stale, []);
+
+        const res = await request(t.server)
+            .post('/gold/risk-profiles/apply')
+            .set(key)
+            .set('X-Actor-User', 'deploy')
+            .send({ id: 'builtin:port100-high' })
+            .expect(201);
+        assert.equal(res.body.profile.name, 'Port $100 · high risk');
+        assert.equal(res.body.applied.risk_usd_per_trade, 10);
+        // the profile carries the AI check; this service has no Gemini key, so it applies with the AI
+        // off and says so instead of refusing the limits
+        assert.equal(res.body.applied.ai_mode, 'off');
+        assert.match(res.body.notes[0], /GEMINI_API_KEY is not set: applied with the AI off/);
+
+        const s = (await request(t.server).get('/gold/settings').set(key).expect(200)).body;
+        assert.equal(s.risk_usd_per_trade, 10);
+        assert.equal(s.daily_max_loss_usd, 30);
+        assert.equal(s.min_balance_usd, 20);
+        assert.equal(s.ai_mode, 'off');
+        assert.deepEqual(s.rules, {
+            exit: { scalp: 'rule', intraday: 'rule', swing: 'rule', position: 'rule' },
+            max_wait_min: { scalp: 0, intraday: 0, swing: 720, position: 0 },
+            swap_max_cost_r: 0.1,
+            scalp_flat_et: '16:50',
+            cancel_stale: ['swing', 'position'],
+            cancel_on_stop: true,
+        });
+        assert.deepEqual(s.risk_profile, {
+            id: 'builtin:port100-high',
+            name: 'Port $100 · high risk',
+            modified: false,
+            changed: [],
+        });
+        const st = (await request(t.server).get('/gold/status').set(key).expect(200)).body;
+        assert.equal(st.enabled, false, 'applying a profile never starts the loop');
+        assert.deepEqual(st.modes, ['intraday']);
+        assert.deepEqual(st.enabled_instruments, ['XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY']);
+
+        const ev = (await audit()).find((e) => e.action === 'risk_profile.apply');
+        assert.ok(ev, 'audited');
+        assert.equal(ev.target, 'builtin:port100-high');
+        assert.equal(ev.success, true);
+        assert.equal(ev.detail.via, 'api-key');
+        assert.equal(ev.detail.actorUser, 'deploy');
+
+        // a rule changed by hand afterwards shows on the marker
+        await request(t.server).post('/gold/settings').set(key).send({ max_wait_min_swing: 60 }).expect(201);
+        const s2 = (await request(t.server).get('/gold/settings').set(key).expect(200)).body;
+        assert.deepEqual(s2.risk_profile.changed, ['max_wait_min_swing']);
+    });
+
+    it('refuses a profile that would change what a running loop trades, and says why', async () => {
+        await request(t.server)
+            .post('/gold/automate')
+            .set(key)
+            .send({ enabled: true, modes: ['swing'], instruments: ['EURUSD'] })
+            .expect(201);
+        const res = await request(t.server)
+            .post('/gold/risk-profiles/apply')
+            .set(key)
+            .send({ id: 'builtin:port50' })
+            .expect(409);
+        assert.match(res.body.message, /Stop the loop first/);
+        await request(t.server).post('/gold/automate').set(key).send({ enabled: false }).expect(201);
+    });
+
+    it('an unknown profile is a 404 and a body without an id a 400, both audited as failures', async () => {
+        await request(t.server).post('/gold/risk-profiles/apply').set(key).send({ id: 'builtin:nope' }).expect(404);
+        await request(t.server).post('/gold/risk-profiles/apply').set(key).send({}).expect(400);
+        const failed = (await audit()).filter((e) => e.action === 'risk_profile.apply' && e.success === false);
+        assert.ok(failed.length >= 2);
+    });
+
+    it('a bad rule value is refused with its reason, and nothing changes', async () => {
+        const res = await request(t.server).post('/gold/settings').set(key).send({ exit_swing: '9:9' }).expect(400);
+        assert.match(res.body.message, /exit_swing must be "rule"/);
+        await request(t.server)
+            .post('/gold/settings')
+            .set(key)
+            .send({ scalp_flat_et: '15:00', cancel_on_stop: 'perhaps' })
+            .expect(400);
+        const s = (await request(t.server).get('/gold/settings').set(key).expect(200)).body;
+        assert.equal(s.rules.scalp_flat_et, '16:50');
+    });
+});
+
 describe('socket.io /klines', () => {
     let url: string;
     before(async () => {

@@ -8,6 +8,7 @@
  *
  *  - cancelStale: a round in which the rule looked and no longer proposes the trade cancels it
  *  - cancelUnattended: the loop off for five minutes cancels every waiting entry order of the bot
+ *  - cancelDeselected: a mode or instrument taken out of the selection loses its waiting orders
  *
  * Uses dist/ (no broker, no network): npm run build:api && node --test test/stale-orders.test.js
  */
@@ -189,5 +190,63 @@ test('GOLD_CANCEL_ON_STOP=false keeps the orders', async () => {
     const { o, calls } = bot({ enabled: false, orders: [order(11, 'gold-swing-aaa')], settings: { GOLD_CANCEL_ON_STOP: 'false' } });
     await manage(o, T0);
     await manage(o, T0 + 60 * 60_000);
+    assert.deepEqual(calls.cancelled, []);
+});
+
+// ---- taken out of the selection ----
+// 2 Dec 2026: a profile now sets what the loop trades. Going from "intraday and swing" to "intraday"
+// left the swing order waiting with the loop on: no swing round ran any more, so neither the stale
+// check nor the wait cap looked at it, and the unattended rule only fires with the loop off.
+function selecting({ orders, settings = {} }) {
+    const { o, calls } = bot({ orders, settings, enabled: false });
+    o.instruments.active = EUR;
+    o.runtimeModes = ['intraday', 'swing'];
+    o.runtimeInstruments = 'EURUSD';
+    o.settingsLoaded = false; // a harness never writes the settings file
+    o.getStatus = () => ({});
+    return { o, calls };
+}
+
+test('a mode taken out of the selection loses its waiting orders at the next look at the broker; the others stay', async () => {
+    const { o, calls } = selecting({ orders: [order(41, 'gold-swing-aaa'), order(42, 'gold-intraday-bbb'), order(43, 'manual-swing')] });
+    o.setSelection(['intraday'], ['EURUSD']);
+    o.setAutomate(true); // the loop runs: the unattended rule is out of the picture
+    await o.manageOpenPositions();
+    assert.deepEqual(calls.cancelled, [41]);
+    assert.match(calls.marked[0].details.cancelReason, /no longer trades swing on EURUSD/);
+    // once: a swing order placed by hand afterwards is not the loop's to take away
+    calls.cancelled.length = 0;
+    await o.manageOpenPositions();
+    assert.deepEqual(calls.cancelled, []);
+});
+
+test('an instrument taken out of the selection loses its waiting orders too', async () => {
+    const { o, calls } = selecting({ orders: [order(51, 'gold-swing-aaa'), order(52, 'gold-intraday-bbb')] });
+    o.setSelection(['intraday', 'swing'], ['GBPUSD']);
+    o.setAutomate(true);
+    await o.manageOpenPositions();
+    assert.deepEqual(calls.cancelled.sort(), [51, 52]);
+});
+
+test('the same selection again, or the mode selected back before the next look, cancels nothing', async () => {
+    const same = selecting({ orders: [order(61, 'gold-swing-aaa')] });
+    same.o.setSelection(['swing', 'intraday'], ['EURUSD']);
+    same.o.setAutomate(true);
+    await same.o.manageOpenPositions();
+    assert.deepEqual(same.calls.cancelled, []);
+
+    const back = selecting({ orders: [order(62, 'gold-swing-aaa')] });
+    back.o.setSelection(['intraday'], ['EURUSD']);
+    back.o.setSelection(['intraday', 'swing'], ['EURUSD']);
+    back.o.setAutomate(true);
+    await back.o.manageOpenPositions();
+    assert.deepEqual(back.calls.cancelled, []);
+});
+
+test('GOLD_CANCEL_ON_STOP=false keeps the orders of a deselected mode as well', async () => {
+    const { o, calls } = selecting({ orders: [order(71, 'gold-swing-aaa')], settings: { GOLD_CANCEL_ON_STOP: 'false' } });
+    o.setSelection(['intraday'], ['EURUSD']);
+    o.setAutomate(true);
+    await o.manageOpenPositions();
     assert.deepEqual(calls.cancelled, []);
 });

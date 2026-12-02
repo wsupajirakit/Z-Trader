@@ -125,6 +125,11 @@ services:
       # (an empty value is the default; 0 = never)
       GOLD_ARCHIVE_GZIP_AFTER_DAYS: ${GOLD_ARCHIVE_GZIP_AFTER_DAYS:-}
       GOLD_ARCHIVE_KEEP_DAYS: ${GOLD_ARCHIVE_KEEP_DAYS:-}
+      # true: a loop that was running when the container stopped (a redeploy, a crash, a reboot) runs
+      # again when it comes back, and one that was stopped stays stopped. Unset = off after every restart.
+      # The state is loop-state.json in the data volume. Everything else the loop needs comes with the
+      # risk profile (applied on the dashboard or with POST /gold/risk-profiles/apply).
+      GOLD_RESUME_LOOP: ${GOLD_RESUME_LOOP:-}
     volumes:
       - archive:/app/archive
       - data:/app/data

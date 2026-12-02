@@ -216,11 +216,14 @@ over the resource network.
    | `TV_AUTH_TOKEN` or `TV_USERNAME` / `TV_PASSWORD` | no | TradingView sign-in for chart data |
    | `CTRADER_ACCOUNT_MODE`, `CTRADER_ALLOW_LIVE` | no | stay `DEMO` / `false` until you mean real money (see below) |
    | `GOLD_ARCHIVE_GZIP_AFTER_DAYS`, `GOLD_ARCHIVE_KEEP_DAYS` | no | [archive housekeeping](#archive-housekeeping): `1` and `30` when left empty |
+   | `GOLD_RESUME_LOOP` | no | `true`: a loop that was running when the container stopped runs again when it comes back, and a stopped one stays stopped. Left empty, the loop is off after every restart ([go-live.md](go-live.md), section 4) |
 
    The root compose file hands the app the variables it names under `environment:`. Whether Coolify also
    passes a variable that the file does not name depends on the Coolify version: after a deploy, check the
    container's environment before relying on a `GOLD_*` variable that is not in that list. Risk settings and
-   profiles do not need a variable: they are set on the dashboard and saved in the `data` volume.
+   profiles do not need a variable: a profile carries its limits, what it trades, the AI check and the order
+   rules, is applied on the dashboard or with `POST /gold/risk-profiles/apply` (API key), and is saved in the
+   `data` volume.
 
    `TRUST_PROXY=1` is fixed in the compose file: Traefik is one hop in front, so the app sees HTTPS, issues the
    `__Host-` Secure session cookie and logs real client IPs. A missing required value stops the deploy with

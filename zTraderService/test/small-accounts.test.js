@@ -88,10 +88,15 @@ test('an account floor is an amount in dollars or in % of the balance', () => {
 });
 
 // ---- applying ----
-function service({ running = false, balance = 50 } = {}) {
+const SAVED_ID = '507f1f77bcf86cd799439011';
+function service({ running = false, balance = 50, selection = null } = {}) {
     const calls = [];
+    const same = (a, b) => [...a].sort().join() === [...b].sort().join();
     const automate = {
         isEnabled: () => running,
+        // the selection the loop has now: null = something no profile asks for
+        selectionIs: (modes, instruments) => !!selection && same(selection.modes, modes) && same(selection.instruments, instruments),
+        aiAssistBlocker: () => null,
         setSettings: (body, opts) => {
             calls.push(['setSettings', body, opts]);
             return { ok: true };
@@ -99,7 +104,9 @@ function service({ running = false, balance = 50 } = {}) {
         setSelection: (modes, instruments) => calls.push(['setSelection', modes, instruments]),
         riskProfileState: () => null,
     };
-    const svc = new RiskProfilesService({}, automate, { summary: async () => ({ balance }) });
+    // one saved profile, as the dashboard stores it: limits only, no strategy
+    const model = { findById: async (id) => (id === SAVED_ID ? { _id: id, name: 'Saved limits', values: { ...BASE } } : null) };
+    const svc = new RiskProfilesService(model, automate, { summary: async () => ({ balance }) });
     return { svc, calls };
 }
 
@@ -107,7 +114,9 @@ test('applying a small-account profile sets the limits, then the selection — a
     const { svc, calls } = service();
     const out = await svc.apply('builtin:port50');
     assert.deepEqual(calls.map((c) => c[0]), ['setSettings', 'setSelection']);
-    assert.deepEqual(calls[0][1], {
+    // the limits; the AI and the order rules that come with the profile are in test/profile-bundles.test.js
+    const limits = Object.fromEntries(Object.entries(calls[0][1]).filter(([k]) => !/^(ai_|exit_|max_wait_|swap_|scalp_flat|cancel_)/.test(k)));
+    assert.deepEqual(limits, {
         risk_usd_per_trade: 1.5,
         daily_max_loss_usd: 4.5,
         max_open_positions: 1,
@@ -130,9 +139,22 @@ test('a profile with a strategy is refused whole while the loop runs', async () 
 
 test('a profile without a strategy applies under a running loop and leaves the selection alone', async () => {
     const { svc, calls } = service({ running: true, balance: 10_000 });
-    const out = await svc.apply('builtin:balanced');
+    const out = await svc.apply(SAVED_ID);
     assert.deepEqual(calls.map((c) => c[0]), ['setSettings']);
     assert.equal(out.strategy, null);
+    assert.equal(out.profile.name, 'Saved limits');
+});
+
+test('a profile whose selection is the one already running applies under the loop: its limits change, the selection is not touched', async () => {
+    const port100 = byId('builtin:port100').values.strategy;
+    const { svc, calls } = service({ running: true, selection: port100 });
+    const out = await svc.apply('builtin:port100');
+    assert.deepEqual(calls.map((c) => c[0]), ['setSettings'], 'setSelection is refused under a running loop, and is not needed');
+    assert.equal(calls[0][1].risk_usd_per_trade, 2);
+    assert.deepEqual(out.strategy, port100);
+    // one instrument more than the loop trades: refused whole
+    await assert.rejects(svc.apply('builtin:port100-high'), ConflictException);
+    assert.equal(calls.length, 1);
 });
 
 // ---- the loop's selection ----

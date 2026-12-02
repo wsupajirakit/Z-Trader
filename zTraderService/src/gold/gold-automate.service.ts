@@ -68,6 +68,7 @@ import { errorMessage } from '../common/utils/errors';
 import { DomainError, OrderSkipped } from './domain/domain-error';
 import { demoContext } from '../common/demo/demo-context';
 import { AI_STRICTNESS_LEVELS, type AiStrictness, STRICTNESS_MIN_AI_CONFIDENCE } from './ai/ai-strictness';
+import { EXIT_RULE, RULE_DEFAULTS, RULE_MODES } from './domain/rule-defaults';
 import { isRangeBreak, RANGE_BREAK_DOUBT_SIZE, RANGE_BREAK_HARD_VETO } from './ai/range-break-rules';
 
 /** off = TA only · assist = TA, then the AI confirms/vetoes · lead = assist + the AI proposes when TA finds nothing · ai_only = the AI decides every round */
@@ -80,7 +81,7 @@ export interface RiskProfileMarker {
     id: string;
     name: string;
     /** the settings body the profile resolved to when applied; any later difference = "modified" */
-    applied: Record<string, number>;
+    applied: Record<string, number | string | boolean>;
 }
 
 interface ModeConfig {
@@ -174,12 +175,8 @@ const SENT_ORDER_TTL_MS = 3_600_000;
 const FLAT_RETRY_MS = 5 * 60_000;
 /** the loop may be off this long (a restart, a change of the selection) before its waiting orders are cancelled */
 const LOOP_OFF_GRACE_MS = 5 * 60_000;
-/**
- * Minutes a setup may wait for its fill, by mode, unless GOLD_MAX_WAIT_MIN_<MODE> says otherwise.
- * Swing: the time by which nine in ten of the replayed swing fills had happened (addendum J).
- * Scalp and intraday orders live two hours by the rule already; position has no replayed fills.
- */
-const MAX_WAIT_DEFAULT_MIN: Partial<Record<GoldMode, string>> = { swing: '720' };
+/** the longest wait a setting may give a setup: 30 days, in minutes */
+const MAX_WAIT_LIMIT_MIN = 43_200;
 
 @Injectable()
 export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
@@ -226,6 +223,8 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
     private flatTried = new Map<number, { at: number; told: boolean }>();
     /** when the position manager first saw the loop off; null while it runs */
     private loopOffSince: number | null = null;
+    /** "KEY/mode" pairs taken out of the selection since the last look at the broker (see cancelDeselected) */
+    private deselected: Set<string> | undefined;
     /** the setup each instrument:mode is proposing now, and since which round without a break (setupAge) */
     private setups = new Map<string, { side: 'BUY' | 'SELL'; entry: number; since: number }>();
 
@@ -444,6 +443,19 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
         this.restoreOverrides();
         this.settingsLoaded = true;
         this.restoreDayState();
+        if (this.restoreLoopState()) {
+            const what = `${this.enabledModes().join(', ')} on ${this.enabledInstruments()
+                .map((p) => p.key)
+                .join(', ')}`;
+            this.logger.warn(`Loop resumed after a restart (GOLD_RESUME_LOOP): ${what}`);
+            this.activity.push(
+                'warn',
+                `▶️ Loop resumed after a restart: it was running when the service stopped (${what})`,
+            );
+            void this.telegramService
+                .notifyOrderSuccess(`▶️ Loop resumed after a restart (${this.esc(what)})`)
+                .catch((e) => this.logger.warn(`could not send the resume notice: ${errorMessage(e)}`));
+        }
         this.logger.log(
             this.isEnabled()
                 ? `Gold automate enabled for modes: ${this.enabledModes().join(', ')}`
@@ -1090,9 +1102,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             // AI assist — ตัวช่วยหาจุดเข้า (เปิด/ปิดได้จากหน้า start loop)
             ai_assist: this.aiAssistEnabled(),
             ai_mode: this.aiMode(), // off | assist | lead | ai_only (effective: off when the key is missing)
-            ai_mode_selected: (AI_MODES as readonly string[]).includes(this.cfg('GOLD_AI_MODE', '').toLowerCase())
-                ? this.cfg('GOLD_AI_MODE', '').toLowerCase()
-                : this.aiMode(),
+            ai_mode_selected: this.aiModeSelected(),
             ai_provider: this.aiProvider(),
             ai_strictness: this.aiStrictness(),
             ai_strictness_min_confidence: STRICTNESS_MIN_AI_CONFIDENCE[this.aiStrictness()],
@@ -1103,6 +1113,8 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             },
             engine: this.engine(),
             risk_profile: this.riskProfileState(),
+            // how orders are handled: exit shape and wait cap per mode, swap check, time exit, order clean-up
+            rules: this.rulesState(),
             ai_gate: this.aiGate(), // near_miss | always | setup_only
             ai_max_calls_per_day: parseInt(this.cfg('GOLD_AI_MAX_CALLS_PER_DAY', '10'), 10),
             ai_calls: this.goldGeminiService.usage(parseInt(this.cfg('GOLD_AI_MAX_CALLS_PER_DAY', '10'), 10)),
@@ -1141,7 +1153,17 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             loss_cooldown_bars: { key: 'GOLD_LOSS_COOLDOWN_BARS', min: 0, max: 100 },
             // account floor: below this balance the loop opens nothing new · 0 = no floor
             min_balance_usd: { key: 'GOLD_MIN_BALANCE_USD', min: 0, max: 10_000_000 },
+            // share of the stop distance the swap of a swing/position trade may cost · 0 = no check
+            swap_max_cost_r: { key: 'GOLD_SWAP_MAX_COST_R', min: 0, max: 10 },
         };
+        // minutes a setup may wait for its fill, per mode · 0 = no cap
+        for (const mode of RULE_MODES) {
+            map[`max_wait_min_${mode}`] = {
+                key: `GOLD_MAX_WAIT_MIN_${mode.toUpperCase()}`,
+                min: 0,
+                max: MAX_WAIT_LIMIT_MIN,
+            };
+        }
         const given = (v: unknown) => v !== undefined && v !== null && v !== '';
         // ---- 1) validate only: nothing below may touch live state until every field has passed ----
         const staged = new Map<string, string>(); // override key → value (later fields win, e.g. ai_mode over ai_assist)
@@ -1266,6 +1288,52 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             logs.push(`AI mode → ${m} from dashboard`);
         }
 
+        // ---- how orders are handled: a risk profile sets all of these, each can also be set alone ----
+        // exit shape of a mode: "rule" = the rule's own stop and target, or "<target>:<stop>"
+        for (const mode of RULE_MODES) {
+            const field = `exit_${mode}`;
+            if (!given(body[field])) continue;
+            const text = String(body[field]).trim().toLowerCase();
+            if (text !== EXIT_RULE && !parseExitShape(text)) {
+                throw new DomainError(
+                    `${field} must be "${EXIT_RULE}" (the rule's own stop and target) or "<target>:<stop>" such as 0.5:2 (target 0.1–5, stop 0.5–4)`,
+                );
+            }
+            staged.set(`GOLD_EXIT_${mode.toUpperCase()}`, text);
+            applied.push(`${field}=${text}`);
+        }
+        // New York time at which a scalp position goes flat
+        if (given(body.scalp_flat_et)) {
+            const text = String(body.scalp_flat_et).trim().toLowerCase();
+            if (text !== 'off' && parseFlatTime(text) == null) {
+                throw new DomainError('scalp_flat_et must be "HH:MM" (New York time) or "off"');
+            }
+            staged.set('GOLD_SCALP_FLAT_ET', text);
+            applied.push(`scalp_flat_et=${text}`);
+        }
+        // modes whose waiting order is cancelled once the rule stops proposing it: a list, or "off"
+        if (given(body.cancel_stale)) {
+            const raw: unknown[] = Array.isArray(body.cancel_stale)
+                ? body.cancel_stale
+                : String(body.cancel_stale).split(',');
+            const list = raw.map((x) => String(x).trim().toLowerCase()).filter(Boolean);
+            const none = list.length === 0 || (list.length === 1 && list[0] === 'off');
+            const unknown = none ? undefined : list.find((m) => !(m in MODE_CFG));
+            if (unknown !== undefined) {
+                throw new DomainError(`cancel_stale must be a list of modes (${RULE_MODES.join(', ')}) or "off"`);
+            }
+            const value = none ? 'off' : RULE_MODES.filter((m) => list.includes(m)).join(',');
+            staged.set('GOLD_CANCEL_STALE', value);
+            applied.push(`cancel_stale=${value}`);
+        }
+        // waiting entry orders are cancelled once the loop has been off for five minutes
+        if (given(body.cancel_on_stop)) {
+            const text = String(body.cancel_on_stop).toLowerCase();
+            if (text !== 'true' && text !== 'false') throw new DomainError('cancel_on_stop must be true or false');
+            staged.set('GOLD_CANCEL_ON_STOP', text);
+            applied.push(`cancel_on_stop=${text}`);
+        }
+
         for (const [field, spec] of Object.entries(map)) {
             if (!given(body[field])) continue;
             const v = Number(body[field]);
@@ -1388,7 +1456,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                 tradable_modes: this.tradableModesFor(p),
                 flat_et:
                     mode === 'scalp' && this.scalpFlatMinute() != null
-                        ? this.cfgOr('GOLD_SCALP_FLAT_ET', '16:50')
+                        ? this.cfgOr('GOLD_SCALP_FLAT_ET', RULE_DEFAULTS.scalp_flat_et)
                         : null,
                 exit: this.exitShapeFor(mode) ? this.cfg(`GOLD_EXIT_${mode.toUpperCase()}`, '').trim() : null,
                 cancel_stale: this.cancelStaleModes().includes(mode),
@@ -1446,14 +1514,74 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
         if (!raw) return null;
         try {
             const m = JSON.parse(raw) as RiskProfileMarker;
-            const now = this.getSettingsNumbers();
+            const now = this.profileComparable();
+            const same = (a: number | string | boolean, b: number | string | boolean) =>
+                typeof b === 'number' ? Number(a) === b : String(a) === String(b);
             const changed = Object.entries(m.applied)
-                .filter(([k, v]) => k in now && Number(now[k]) !== Number(v))
+                .filter(([k, v]) => k in now && !same(now[k], v))
                 .map(([k]) => k);
             return { id: m.id, name: m.name, modified: changed.length > 0, changed };
         } catch {
             return null;
         }
+    }
+
+    /** the AI mode chosen (dashboard, profile or environment), whether or not its key is there to run it */
+    private aiModeSelected(): AiMode {
+        const raw = this.cfg('GOLD_AI_MODE', '').toLowerCase();
+        return (AI_MODES as readonly string[]).includes(raw) ? (raw as AiMode) : this.aiMode();
+    }
+
+    /** why the AI check (assist) cannot be switched on right now, or null: it runs on Gemini and needs its key */
+    aiAssistBlocker(): string | null {
+        if (this.aiProvider() === 'claude') return 'the AI provider is Claude, which works in AI-only mode only';
+        if (!this.goldGeminiService.apiKey) return 'GEMINI_API_KEY is not set';
+        return null;
+    }
+
+    /** how orders are handled right now, shaped like the `rules` block of a risk profile */
+    rulesState(): {
+        exit: Record<GoldMode, string>;
+        max_wait_min: Record<GoldMode, number>;
+        swap_max_cost_r: number;
+        scalp_flat_et: string;
+        cancel_stale: GoldMode[];
+        cancel_on_stop: boolean;
+    } {
+        const perMode = <T>(read: (mode: GoldMode) => T) =>
+            Object.fromEntries(RULE_MODES.map((m) => [m, read(m)])) as Record<GoldMode, T>;
+        return {
+            exit: perMode((m) =>
+                this.exitShapeFor(m) ? this.cfg(`GOLD_EXIT_${m.toUpperCase()}`, '').trim().toLowerCase() : EXIT_RULE,
+            ),
+            max_wait_min: perMode((m) => this.maxWaitMin(m)),
+            swap_max_cost_r: this.swapMaxCostR(),
+            scalp_flat_et:
+                this.scalpFlatMinute() == null
+                    ? 'off'
+                    : this.cfgOr('GOLD_SCALP_FLAT_ET', RULE_DEFAULTS.scalp_flat_et).toLowerCase(),
+            cancel_stale: this.cancelStaleModes(),
+            cancel_on_stop: this.cancelOnStop(),
+        };
+    }
+
+    /** every setting a risk profile may set, keyed like the setSettings body, to compare against the profile applied */
+    private profileComparable(): Record<string, number | string | boolean> {
+        const r = this.rulesState();
+        const out: Record<string, number | string | boolean> = {
+            ...this.getSettingsNumbers(),
+            ai_mode: this.aiModeSelected(),
+            ai_strictness: this.aiStrictness(),
+            swap_max_cost_r: r.swap_max_cost_r,
+            scalp_flat_et: r.scalp_flat_et,
+            cancel_stale: r.cancel_stale.join(',') || 'off',
+            cancel_on_stop: r.cancel_on_stop,
+        };
+        for (const m of RULE_MODES) {
+            out[`exit_${m}`] = r.exit[m];
+            out[`max_wait_min_${m}`] = r.max_wait_min[m];
+        }
+        return out;
     }
 
     /** the numeric risk settings keyed like the setSettings body (used to compare against a profile) */
@@ -1536,6 +1664,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
         demoContext.assertNotDemo('Starting or stopping the loop');
         this.runtimeEnabled = enabled;
         this.select(modes, instruments);
+        this.persistLoopState(enabled);
         this.logger.log(
             `automate ${enabled ? 'STARTED' : 'STOPPED'} ` +
                 `(modes: ${this.enabledModes().join(', ')} · instruments: ${this.enabledInstruments()
@@ -1543,6 +1672,66 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                     .join(', ')})`,
         );
         return this.getStatus();
+    }
+
+    /** true when the loop's selection is exactly these modes and instruments */
+    selectionIs(modes: readonly string[], instruments: readonly string[]): boolean {
+        const key = (list: readonly string[]) => [...new Set(list.map((x) => x.trim().toUpperCase()))].sort().join(',');
+        return (
+            key(this.enabledModes()) === key(modes) &&
+            key(this.enabledInstruments().map((p) => p.key)) === key(instruments)
+        );
+    }
+
+    /**
+     * GOLD_RESUME_LOOP=true: a loop that was running when the service stopped is running again when
+     * it comes back, and one that was stopped stays stopped. Meant for a server, where a restart
+     * (a deploy, a crash, a reboot) happens with nobody at the dashboard. Off by default: without
+     * it the loop is off after every restart unless GOLD_AUTOMATE_ENABLED=true. Read from the
+     * environment only; the dashboard cannot switch it.
+     */
+    private resumeLoop(): boolean {
+        return (
+            (this.configService?.get<string>('GOLD_RESUME_LOOP', 'false') ?? 'false').trim().toLowerCase() === 'true'
+        );
+    }
+
+    /** next to the settings file, and apart from it: the round records hash the settings, not whether the loop runs */
+    private get loopStateFile(): string {
+        return path.join(path.dirname(this.settingsFile), 'loop-state.json');
+    }
+
+    private persistLoopState(running: boolean) {
+        // a service built outside the app (unit tests) never writes
+        if (!this.settingsLoaded || !this.resumeLoop()) return;
+        try {
+            const f = this.loopStateFile;
+            fs.mkdirSync(path.dirname(f), { recursive: true });
+            fs.writeFileSync(f, JSON.stringify({ running, at: new Date().toISOString() }, null, 2));
+        } catch (e) {
+            this.logger.error(
+                `Failed to save the loop state (${errorMessage(e)}) — after a restart the loop will be ${running ? 'off' : 'as the environment says'}`,
+            );
+        }
+    }
+
+    /** start-up, after the saved settings (and so the selection) are back; true when the loop was switched back on */
+    private restoreLoopState(): boolean {
+        if (!this.resumeLoop()) return false;
+        try {
+            const f = this.loopStateFile;
+            // never started or stopped under this setting: the environment decides, as without it
+            if (!fs.existsSync(f)) return false;
+            const raw = JSON.parse(fs.readFileSync(f, 'utf8')) as { running?: unknown } | null;
+            if (typeof raw?.running !== 'boolean') throw new Error('no "running" flag in it');
+            this.runtimeEnabled = raw.running;
+            return raw.running;
+        } catch (e) {
+            // what was running is not known: stay off and say so, whatever the environment says
+            this.runtimeEnabled = false;
+            this.logger.error(`Could not read the loop state (${errorMessage(e)}) — the loop stays off`);
+            return false;
+        }
     }
 
     /**
@@ -1565,14 +1754,19 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
     /**
      * Keep a selection, in memory and in the settings file: a restart used to fall back to the
      * .env selection, and the boxes on the Bot page had to be ticked again every time. Only the
-     * selection is kept. Whether the loop runs is never saved: after a restart it is off.
+     * selection is kept. Whether the loop runs is not saved here: after a restart it is off, unless
+     * GOLD_RESUME_LOOP is on (see resumeLoop).
      * An empty list means "not given": the selection stays as it is.
      */
     private select(modes?: GoldMode[], instruments?: string[]) {
+        const before = this.watchedPairs();
         const m = (modes ?? []).filter((x) => x in MODE_CFG);
         if (m.length) this.runtimeModes = m;
         const keys = (instruments ?? []).map((k) => String(k).trim().toUpperCase()).filter((k) => isInstrumentKey(k));
         if (keys.length) this.runtimeInstruments = keys.join(',');
+        // what the loop stops looking at: its waiting orders are taken away at the next look at the broker
+        const after = new Set(this.watchedPairs());
+        for (const pair of before) if (!after.has(pair)) (this.deselected ??= new Set()).add(pair);
         // a service built outside the app (unit tests) never writes the settings file
         if (!this.settingsLoaded || (!m.length && !keys.length)) return;
         if (m.length) this.overrides.set('GOLD_MODES', m.join(','));
@@ -1594,6 +1788,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
         const num = (v: any) => (typeof v === 'number' ? v : Number(v?.toString?.() ?? v ?? 0));
         const rec = await this.ctraderService.getPositions();
         await this.cancelUnattended(rec as ReconcileLike | null);
+        await this.cancelDeselected(rec as ReconcileLike | null);
         const all = (rec?.position ?? []) as any[];
         for (const id of [...this.flatTried.keys()]) {
             if (!all.some((pos) => num(pos.positionId) === id)) this.flatTried.delete(id);
@@ -1719,7 +1914,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
 
     /** modes whose waiting order is cancelled once the rule no longer proposes it (GOLD_CANCEL_STALE; "off" = none) */
     private cancelStaleModes(): GoldMode[] {
-        return this.cfgOr('GOLD_CANCEL_STALE', 'swing,position')
+        return this.cfgOr('GOLD_CANCEL_STALE', RULE_DEFAULTS.cancel_stale.join(','))
             .split(',')
             .map((m) => m.trim().toLowerCase())
             .filter((m): m is GoldMode => m in MODE_CFG);
@@ -1762,9 +1957,16 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
         for (const w of stale) await this.cancelWaiting(w, p.key, mode, why);
     }
 
+    /** waiting entry orders are cancelled once the loop has been off for five minutes (GOLD_CANCEL_ON_STOP) */
+    private cancelOnStop(): boolean {
+        return this.cfgOr('GOLD_CANCEL_ON_STOP', String(RULE_DEFAULTS.cancel_on_stop)).toLowerCase() === 'true';
+    }
+
     /** minutes a setup of this mode may wait for its fill (GOLD_MAX_WAIT_MIN_<MODE>); 0 = no cap */
     private maxWaitMin(mode: GoldMode): number {
-        const v = parseFloat(this.cfgOr(`GOLD_MAX_WAIT_MIN_${mode.toUpperCase()}`, MAX_WAIT_DEFAULT_MIN[mode] ?? '0'));
+        const v = parseFloat(
+            this.cfgOr(`GOLD_MAX_WAIT_MIN_${mode.toUpperCase()}`, String(RULE_DEFAULTS.max_wait_min[mode])),
+        );
         return Number.isFinite(v) && v > 0 ? v : 0;
     }
 
@@ -1839,6 +2041,43 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
         };
     }
 
+    /** every "KEY/mode" the loop runs rounds for under the present selection */
+    private watchedPairs(): string[] {
+        return this.enabledInstruments().flatMap((p) => this.tradableModesFor(p).map((m) => `${p.key}/${m}`));
+    }
+
+    /**
+     * A change of the selection (another profile, other boxes ticked) can leave a waiting order
+     * behind for a mode or an instrument the loop no longer trades. No round looks at that order
+     * again: neither the stale check nor the wait cap runs for it, and with the loop on the
+     * unattended rule below does not fire either. So the waiting orders of what was just
+     * deselected are cancelled, once, at the next look at the broker. An order placed by hand
+     * later for such a mode is not touched. GOLD_CANCEL_ON_STOP=false keeps the orders.
+     */
+    private async cancelDeselected(rec: ReconcileLike | null) {
+        const dropped = this.deselected;
+        if (!dropped?.size || !rec) return;
+        this.deselected = undefined;
+        if (!this.cancelOnStop()) return;
+        const watched = new Set(this.watchedPairs());
+        for (const pair of dropped) {
+            if (watched.has(pair)) continue; // selected again in the meantime
+            const [key, mode] = pair.split('/');
+            if (!isInstrumentKey(key)) continue;
+            const id = this.instruments.cachedSymbolId(INSTRUMENTS[key]);
+            if (!id) continue;
+            for (const w of workingEntries(rec, id)) {
+                if (w.kind !== 'pending' || !w.clientOrderId.startsWith(`gold-${mode}-`)) continue;
+                await this.cancelWaiting(
+                    w,
+                    key,
+                    mode,
+                    `the loop no longer trades ${mode} on ${key}, so nobody is watching this order`,
+                );
+            }
+        }
+    }
+
     /**
      * With the loop off nobody looks at the market, yet its waiting orders would still fill. Once
      * the loop has been off for a few minutes (longer than a restart or a change of the selection)
@@ -1850,7 +2089,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             this.loopOffSince = null;
             return;
         }
-        if (this.cfgOr('GOLD_CANCEL_ON_STOP', 'true').toLowerCase() !== 'true') return;
+        if (!this.cancelOnStop()) return;
         const now = Date.now();
         this.loopOffSince ??= now;
         if (now - this.loopOffSince < LOOP_OFF_GRACE_MS) return;
@@ -1891,13 +2130,13 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
 
     /** share of the stop distance the swap of a swing/position trade may cost (GOLD_SWAP_MAX_COST_R); 0 = no check */
     private swapMaxCostR(): number {
-        const v = parseFloat(this.cfgOr('GOLD_SWAP_MAX_COST_R', '0.1'));
+        const v = parseFloat(this.cfgOr('GOLD_SWAP_MAX_COST_R', String(RULE_DEFAULTS.swap_max_cost_r)));
         return Number.isFinite(v) && v > 0 ? v : 0;
     }
 
     /** New York minute of the scalp time exit (GOLD_SCALP_FLAT_ET, "HH:MM"); null = no time exit ("off") */
     private scalpFlatMinute(): number | null {
-        return parseFlatTime(this.cfgOr('GOLD_SCALP_FLAT_ET', '16:50'));
+        return parseFlatTime(this.cfgOr('GOLD_SCALP_FLAT_ET', RULE_DEFAULTS.scalp_flat_et));
     }
 
     /**
@@ -1921,7 +2160,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
         if (!marketStatus(new Date(now), prof.hours).open) return true;
         const tried = this.flatTried.get(pid);
         if (tried && now - tried.at < FLAT_RETRY_MS) return true;
-        const at = this.cfgOr('GOLD_SCALP_FLAT_ET', '16:50');
+        const at = this.cfgOr('GOLD_SCALP_FLAT_ET', RULE_DEFAULTS.scalp_flat_et);
         try {
             // the trade ledger reads this mark to label the close TIME instead of MANUAL
             await this.ordersService.attachMeta(o.uuid, { timeExitAt: new Date(now) });

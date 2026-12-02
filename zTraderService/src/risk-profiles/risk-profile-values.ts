@@ -1,4 +1,8 @@
 import { BadRequestException } from '@nestjs/common';
+import { AI_STRICTNESS_LEVELS, type AiStrictness } from '../gold/ai/ai-strictness';
+import { parseExitShape } from '../gold/domain/exit-shape';
+import { EXIT_RULE, RULE_DEFAULTS } from '../gold/domain/rule-defaults';
+import { parseFlatTime } from '../gold/domain/time-exit';
 
 export type AmountUnit = 'usd' | 'pct';
 export interface Amount {
@@ -18,6 +22,36 @@ export interface ProfileStrategy {
     instruments: ProfileInstrument[];
 }
 
+/** the AI modes a profile may carry: lead and AI-only are switched on by hand, never by a profile */
+export const PROFILE_AI_MODES = ['off', 'assist'] as const;
+
+/** whether the AI checks the trades the rules propose (it never adds one) */
+export interface ProfileAi {
+    mode: (typeof PROFILE_AI_MODES)[number];
+    /** how readily the AI vetoes; read only when the mode is assist; missing = normal */
+    strictness?: AiStrictness;
+}
+
+/**
+ * How orders are handled under a profile. Every key is optional in a saved profile: a key that is
+ * missing gets its built-in value (domain/rule-defaults.ts), so a profile with a `rules` block sets
+ * all of them and leaves nothing behind from the profile applied before it.
+ */
+export interface ProfileRules {
+    /** exit shape per mode: "<target>:<stop>" in multiples of the rule's stop distance, or "rule" = the rule's own stop and target */
+    exit?: Partial<Record<ProfileMode, string>>;
+    /** minutes a setup may wait for its fill, per mode; 0 = no cap */
+    max_wait_min?: Partial<Record<ProfileMode, number>>;
+    /** share of the stop distance the swap of a swing or position trade may cost; 0 = no check */
+    swap_max_cost_r?: number;
+    /** New York time ("HH:MM") at which a scalp position goes flat, or "off" */
+    scalp_flat_et?: string;
+    /** modes whose waiting order is cancelled once the rule stops proposing it; an empty list = none */
+    cancel_stale?: ProfileMode[];
+    /** waiting entry orders are cancelled once the loop has been off for five minutes */
+    cancel_on_stop?: boolean;
+}
+
 /** what a risk profile sets; risk and daily stop may be a % of the account balance */
 export interface RiskProfileValues {
     risk_per_trade: Amount;
@@ -33,6 +67,10 @@ export interface RiskProfileValues {
     strategy?: ProfileStrategy;
     /** optional account floor: below this balance nothing new is opened; missing = no floor */
     min_balance?: Amount;
+    /** optional: the AI that goes with these limits; missing = the AI settings are left alone */
+    ai?: ProfileAi;
+    /** optional: how orders are handled; missing = the rule settings are left alone */
+    rules?: ProfileRules;
 }
 
 export interface BuiltInProfile {
@@ -42,152 +80,8 @@ export interface BuiltInProfile {
     values: RiskProfileValues;
 }
 
-const pct = (value: number): Amount => ({ unit: 'pct', value });
-const usd = (value: number): Amount => ({ unit: 'usd', value });
-
-/**
- * Built-in profiles. Balanced is the old dashboard formula (1% risk, daily stop = 4 trades of risk,
- * 4 open trades, conf 7); Micro account is the old tiny-account preset (risk $10 = 0.01 lot of gold
- * at the median scalp stop).
- */
-export const BUILT_IN_PROFILES: readonly BuiltInProfile[] = [
-    {
-        id: 'builtin:conservative',
-        name: 'Conservative',
-        description: '0.5% risk per trade, 2% daily stop, few open trades and a high confidence bar.',
-        values: {
-            risk_per_trade: pct(0.5),
-            daily_max_loss: pct(2),
-            max_open_positions: 2,
-            max_open_positions_total: 3,
-            min_confidence: 8,
-            loss_cooldown_bars: 6,
-            scalp_max_per_day: 4,
-        },
-    },
-    {
-        id: 'builtin:balanced',
-        name: 'Balanced',
-        description: '1% risk per trade, 4% daily stop, up to 4 open trades per instrument.',
-        values: {
-            risk_per_trade: pct(1),
-            daily_max_loss: pct(4),
-            max_open_positions: 4,
-            max_open_positions_total: 6,
-            min_confidence: 7,
-            loss_cooldown_bars: 3,
-            scalp_max_per_day: 8,
-        },
-    },
-    {
-        id: 'builtin:aggressive',
-        name: 'Aggressive',
-        description: '2% risk per trade, 6% daily stop, more open trades and a lower confidence bar.',
-        values: {
-            risk_per_trade: pct(2),
-            daily_max_loss: pct(6),
-            max_open_positions: 6,
-            max_open_positions_total: 10,
-            min_confidence: 6,
-            loss_cooldown_bars: 1,
-            scalp_max_per_day: 16,
-        },
-    },
-    // Small accounts (docs/strategy-research.md, addendum I). At 0.01 lot the risk budget does not set
-    // the size of a trade, it decides which trades are taken: one whose stop costs more than 1.2 x the
-    // budget is skipped. The figures in the descriptions are 94 one-year runs of the replay 2018-2026.
-    {
-        id: 'builtin:port50',
-        name: 'Port $50',
-        description:
-            'About $50, meant to last: 0.01 lot, intraday on the three FX pairs, only trades whose stop costs up to $1.80 ' +
-            '(about one a week), one at a time, nothing new below $10. Replay 2018-2026, 94 one-year runs: none doubled, ' +
-            'none fell below $10, half ended below the start (-29% to +28% for the middle 80%).',
-        values: {
-            risk_per_trade: usd(1.5),
-            daily_max_loss: usd(4.5),
-            max_open_positions: 1,
-            max_open_positions_total: 1,
-            min_confidence: 6,
-            loss_cooldown_bars: 1,
-            scalp_max_per_day: 1,
-            min_balance: usd(10),
-            strategy: { modes: ['intraday'], instruments: ['EURUSD', 'GBPUSD', 'USDJPY'] },
-        },
-    },
-    {
-        id: 'builtin:port50-high',
-        name: 'Port $50 · high risk',
-        description:
-            'About $50, taking risk on purpose: about $5 (10%) a trade, intraday and swing, one at a time, nothing new ' +
-            'below $10. Replay 2018-2026, 94 one-year runs: 26% doubled, 59% fell below $10, median -81%. The rules have ' +
-            'no measured edge: more risk widens the outcomes, it does not raise the average.',
-        values: {
-            risk_per_trade: usd(5),
-            daily_max_loss: usd(15),
-            max_open_positions: 1,
-            max_open_positions_total: 1,
-            min_confidence: 6,
-            loss_cooldown_bars: 1,
-            scalp_max_per_day: 1,
-            min_balance: usd(10),
-            strategy: { modes: ['intraday', 'swing'], instruments: ['XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY'] },
-        },
-    },
-    {
-        id: 'builtin:port100',
-        name: 'Port $100',
-        description:
-            'About $100, meant to last: 0.01 lot, intraday on the three FX pairs, only trades whose stop costs up to $2.40 ' +
-            '(about three a week), two at a time, nothing new below $20. Replay 2018-2026, 94 one-year runs: none ' +
-            'doubled, none fell below $20, 29% ended below the start (-47% to +54% for the middle 80%).',
-        values: {
-            risk_per_trade: usd(2),
-            daily_max_loss: usd(6),
-            max_open_positions: 1,
-            max_open_positions_total: 2,
-            min_confidence: 6,
-            loss_cooldown_bars: 1,
-            scalp_max_per_day: 1,
-            min_balance: usd(20),
-            strategy: { modes: ['intraday'], instruments: ['EURUSD', 'GBPUSD', 'USDJPY'] },
-        },
-    },
-    {
-        id: 'builtin:port100-high',
-        name: 'Port $100 · high risk',
-        description:
-            'About $100, taking risk on purpose: about $10 (10%) a trade, intraday, one at a time, nothing new below ' +
-            '$20. Replay 2018-2026, 94 one-year runs: 28% doubled, 60% fell below $20, median -81%. The rules have no ' +
-            'measured edge: more risk widens the outcomes, it does not raise the average.',
-        values: {
-            risk_per_trade: usd(10),
-            daily_max_loss: usd(30),
-            max_open_positions: 1,
-            max_open_positions_total: 1,
-            min_confidence: 6,
-            loss_cooldown_bars: 1,
-            scalp_max_per_day: 1,
-            min_balance: usd(20),
-            strategy: { modes: ['intraday'], instruments: ['XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY'] },
-        },
-    },
-    {
-        id: 'builtin:micro',
-        name: 'Micro account',
-        description: 'For accounts around $100: $10 risk (0.01 lot of gold), one open trade, $30 daily stop.',
-        values: {
-            risk_per_trade: usd(10),
-            daily_max_loss: usd(30),
-            max_open_positions: 1,
-            max_open_positions_total: 1,
-            min_confidence: 7,
-            loss_cooldown_bars: 3,
-            scalp_max_per_day: 5,
-            max_lot: { XAUUSD: 0.01 },
-        },
-    },
-];
+// the built-in profiles live in their own file, written to be edited: built-in-profiles.ts
+export { BUILT_IN_PROFILES } from './built-in-profiles';
 
 /** limits match GoldAutomateService.setSettings, so a stored profile always applies */
 const INT_FIELDS: Record<string, [number, number]> = {
@@ -258,16 +152,113 @@ export function parseProfileValues(raw: unknown): RiskProfileValues {
         };
         out.strategy = { modes: list('modes', PROFILE_MODES), instruments: list('instruments', PROFILE_INSTRUMENTS) };
     }
+    if (r.ai != null) out.ai = parseAi(r.ai, bad);
+    if (r.rules != null) out.rules = parseRules(r.rules, bad);
+    return out;
+}
+
+type Bad = (msg: string) => BadRequestException;
+const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+/** a word from a request body; anything that is not a plain value reads as empty and is refused by the caller */
+const word = (v: unknown): string =>
+    typeof v === 'string' ? v.trim().toLowerCase() : typeof v === 'number' || typeof v === 'boolean' ? String(v) : '';
+const modeName = (k: unknown): ProfileMode | null => {
+    const m = word(k);
+    return (PROFILE_MODES as readonly string[]).includes(m) ? (m as ProfileMode) : null;
+};
+
+function parseAi(raw: unknown, bad: Bad): ProfileAi {
+    if (!isObject(raw)) throw bad('ai must be an object');
+    const mode = word(raw.mode);
+    if (!(PROFILE_AI_MODES as readonly string[]).includes(mode)) {
+        throw bad(`ai.mode must be ${PROFILE_AI_MODES.join(' or ')} (lead and AI-only are set on the Bot page)`);
+    }
+    const out: ProfileAi = { mode: mode as ProfileAi['mode'] };
+    if (raw.strictness != null && raw.strictness !== '') {
+        const lv = word(raw.strictness);
+        if (!(AI_STRICTNESS_LEVELS as readonly string[]).includes(lv)) {
+            throw bad(`ai.strictness must be one of ${AI_STRICTNESS_LEVELS.join(', ')}`);
+        }
+        out.strictness = lv as AiStrictness;
+    }
+    return out;
+}
+
+/** limits match GoldAutomateService.setSettings, so a stored profile always applies */
+export const RULE_LIMITS = { max_wait_min: [0, 43_200], swap_max_cost_r: [0, 10] } as const;
+
+function parseRules(raw: unknown, bad: Bad): ProfileRules {
+    if (!isObject(raw)) throw bad('rules must be an object');
+    const out: ProfileRules = {};
+    const perMode = <T>(key: 'exit' | 'max_wait_min', read: (v: unknown, where: string) => T) => {
+        const block = raw[key];
+        if (block == null) return undefined;
+        if (!isObject(block)) throw bad(`rules.${key} must be an object keyed by mode`);
+        const res: Partial<Record<ProfileMode, T>> = {};
+        for (const [k, v] of Object.entries(block)) {
+            const mode = modeName(k);
+            if (!mode) throw bad(`rules.${key}.${k} is not a mode (${PROFILE_MODES.join(', ')})`);
+            if (v == null || v === '') continue;
+            res[mode] = read(v, `rules.${key}.${mode}`);
+        }
+        return Object.keys(res).length ? res : undefined;
+    };
+    const exit = perMode('exit', (v, where) => {
+        const text = word(v);
+        if (text !== EXIT_RULE && !parseExitShape(text)) {
+            throw bad(`${where} must be "${EXIT_RULE}" or "<target>:<stop>" such as 0.5:2 (target 0.1–5, stop 0.5–4)`);
+        }
+        return text;
+    });
+    if (exit) out.exit = exit;
+    const wait = perMode('max_wait_min', (v, where) => {
+        const n = Number(v);
+        const [min, max] = RULE_LIMITS.max_wait_min;
+        if (!Number.isFinite(n) || n < min || n > max) throw bad(`${where} must be ${min}–${max} minutes (0 = no cap)`);
+        return n;
+    });
+    if (wait) out.max_wait_min = wait;
+    if (raw.swap_max_cost_r != null && raw.swap_max_cost_r !== '') {
+        const n = Number(raw.swap_max_cost_r);
+        const [min, max] = RULE_LIMITS.swap_max_cost_r;
+        if (!Number.isFinite(n) || n < min || n > max)
+            throw bad(`rules.swap_max_cost_r must be ${min}–${max} (0 = no check)`);
+        out.swap_max_cost_r = n;
+    }
+    if (raw.scalp_flat_et != null && raw.scalp_flat_et !== '') {
+        const text = word(raw.scalp_flat_et);
+        if (text !== 'off' && parseFlatTime(text) == null)
+            throw bad('rules.scalp_flat_et must be "HH:MM" (New York time) or "off"');
+        out.scalp_flat_et = text;
+    }
+    if (raw.cancel_stale != null) {
+        if (!Array.isArray(raw.cancel_stale)) throw bad('rules.cancel_stale must be a list of modes (empty = none)');
+        const seen = new Set<ProfileMode>();
+        for (const x of raw.cancel_stale) {
+            const mode = modeName(x);
+            if (!mode) throw bad(`rules.cancel_stale: ${String(x)} is not a mode (${PROFILE_MODES.join(', ')})`);
+            seen.add(mode);
+        }
+        out.cancel_stale = PROFILE_MODES.filter((m) => seen.has(m));
+    }
+    if (raw.cancel_on_stop != null) {
+        if (typeof raw.cancel_on_stop !== 'boolean') throw bad('rules.cancel_on_stop must be true or false');
+        out.cancel_on_stop = raw.cancel_on_stop;
+    }
     return out;
 }
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
+/** a body for GoldAutomateService.setSettings: limits are numbers, the AI and the rules are words */
+export type SettingsBody = Record<string, number | string | boolean>;
+
 /**
- * The setSettings body a profile becomes for an account balance. A % amount needs the balance;
- * without it the result is null and the profile cannot be applied right now.
+ * The setSettings body a profile becomes for an account balance: its limits, and its AI and
+ * rules when it carries them. A % amount needs the balance; without it the result is null and
+ * the profile cannot be applied right now.
  */
-export function resolveProfile(values: RiskProfileValues, balance: number | null): Record<string, number> | null {
+export function resolveProfile(values: RiskProfileValues, balance: number | null): SettingsBody | null {
     const toUsd = (a: Amount, floor: number): number | null => {
         if (a.unit === 'usd') return a.value;
         if (balance == null || !(balance > 0)) return null;
@@ -277,7 +268,7 @@ export function resolveProfile(values: RiskProfileValues, balance: number | null
     const daily = toUsd(values.daily_max_loss, 0);
     const floorUsd = values.min_balance ? toUsd(values.min_balance, 0) : 0;
     if (risk == null || daily == null || floorUsd == null) return null;
-    const body: Record<string, number> = {
+    const body: SettingsBody = {
         risk_usd_per_trade: risk,
         daily_max_loss_usd: daily,
         max_open_positions: values.max_open_positions,
@@ -289,5 +280,23 @@ export function resolveProfile(values: RiskProfileValues, balance: number | null
         min_balance_usd: floorUsd,
     };
     for (const [k, v] of Object.entries(values.max_lot ?? {})) body[`max_lot_${k.toLowerCase()}`] = v;
+    if (values.ai) {
+        body.ai_mode = values.ai.mode;
+        // the strictness belongs to the check: a profile without the check leaves it where it is
+        if (values.ai.mode !== 'off') body.ai_strictness = values.ai.strictness ?? 'normal';
+    }
+    if (values.rules) {
+        // every rule is set, the missing ones to their built-in value: nothing stays behind from
+        // the profile applied before this one
+        const r = values.rules;
+        for (const mode of PROFILE_MODES) {
+            body[`exit_${mode}`] = r.exit?.[mode] ?? RULE_DEFAULTS.exit[mode];
+            body[`max_wait_min_${mode}`] = r.max_wait_min?.[mode] ?? RULE_DEFAULTS.max_wait_min[mode];
+        }
+        body.swap_max_cost_r = r.swap_max_cost_r ?? RULE_DEFAULTS.swap_max_cost_r;
+        body.scalp_flat_et = r.scalp_flat_et ?? RULE_DEFAULTS.scalp_flat_et;
+        body.cancel_stale = (r.cancel_stale ?? RULE_DEFAULTS.cancel_stale).join(',') || 'off';
+        body.cancel_on_stop = r.cancel_on_stop ?? RULE_DEFAULTS.cancel_on_stop;
+    }
     return body;
 }

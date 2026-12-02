@@ -9,6 +9,7 @@ import {
     resolveProfile,
     type ProfileStrategy,
     type RiskProfileValues,
+    type SettingsBody,
 } from './risk-profile-values';
 import { RiskProfile, RiskProfileDocument } from './schemas/risk-profile.schema';
 import type { CreateRiskProfileDto, UpdateRiskProfileDto } from './risk-profiles.dto';
@@ -20,7 +21,7 @@ export interface RiskProfileView {
     builtIn: boolean;
     values: RiskProfileValues;
     /** the settings this profile would set for the current balance; null when a % needs a balance we do not have */
-    resolved: Record<string, number> | null;
+    resolved: SettingsBody | null;
     createdBy: string | null;
     updatedAt: string | null;
 }
@@ -112,17 +113,28 @@ export class RiskProfilesService {
         return { deleted: true };
     }
 
-    /** resolve against the live balance and apply through setSettings (validated all-or-nothing, persisted) */
+    /**
+     * Resolve against the live balance and apply through setSettings (validated all-or-nothing,
+     * persisted): the limits, and the AI, the rules and the selection when the profile carries
+     * them. The loop is never started here.
+     */
     async apply(id: string): Promise<{
         profile: { id: string; name: string };
-        applied: Record<string, number>;
+        applied: SettingsBody;
         strategy: ProfileStrategy | null;
+        /** what was applied differently from the profile, and why (an AI check without its key) */
+        notes: string[];
         settings: unknown;
     }> {
         const { id: pid, name, values } = await this.profileById(id);
-        // a profile with a strategy also changes what the loop trades: never under a running loop,
-        // and checked before anything is set so that the profile applies whole or not at all
-        if (values.strategy && this.automate.isEnabled()) {
+        // What a running loop trades changes only by stopping it first. Checked before anything is
+        // set, so that the profile applies whole or not at all; a profile whose selection is the one
+        // already running changes nothing there and may be applied (its limits apply at once).
+        if (
+            values.strategy &&
+            this.automate.isEnabled() &&
+            !this.automate.selectionIs(values.strategy.modes, values.strategy.instruments)
+        ) {
             throw new ConflictException(
                 'Stop the loop first: this profile also sets the modes and instruments it trades',
             );
@@ -134,10 +146,23 @@ export class RiskProfilesService {
                 'This profile uses a % of the account balance, and the balance is not available (cTrader not connected)',
             );
         }
+        // A profile that asks for the AI check on a service that cannot run it still applies: the
+        // limits must not wait for an API key. It goes on with the rules alone, and says so.
+        const notes: string[] = [];
+        if (body.ai_mode !== undefined && body.ai_mode !== 'off') {
+            const blocker = this.automate.aiAssistBlocker();
+            if (blocker) {
+                body.ai_mode = 'off';
+                delete body.ai_strictness;
+                notes.push(`This profile uses the AI check, but ${blocker}: applied with the AI off.`);
+            }
+        }
         const settings = this.automate.setSettings(body, { riskProfile: { id: pid, name, applied: body } });
         // the selection only: the loop is not started here, the owner presses Start
-        if (values.strategy) this.automate.setSelection(values.strategy.modes, values.strategy.instruments);
-        return { profile: { id: pid, name }, applied: body, strategy: values.strategy ?? null, settings };
+        if (values.strategy && !this.automate.isEnabled()) {
+            this.automate.setSelection(values.strategy.modes, values.strategy.instruments);
+        }
+        return { profile: { id: pid, name }, applied: body, strategy: values.strategy ?? null, notes, settings };
     }
 
     private async profileById(id: string): Promise<{ id: string; name: string; values: RiskProfileValues }> {

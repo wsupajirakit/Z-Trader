@@ -254,6 +254,19 @@ describe('risk profiles', () => {
         assert.equal(s.risk_usd_per_trade, 50);
         assert.equal(s.daily_max_loss_usd, 200);
         assert.equal(s.min_confidence, 8);
+        // the profile carries the rest of the set-up too: the near swing target, and the AI check —
+        // which this service cannot run (no key), so the profile applies with the AI off and says so
+        assert.equal(s.rules.exit.swing, '0.5:2');
+        assert.equal(s.ai_mode, 'off');
+        assert.equal(s.risk_profile.modified, false);
+        const again = await op.agent
+            .post('/api/risk-profiles/builtin:conservative/apply')
+            .set('x-csrf-token', op.csrf)
+            .expect(201);
+        assert.match(again.body.notes[0], /GEMINI_API_KEY is not set: applied with the AI off/);
+        assert.equal(again.body.applied.ai_mode, 'off');
+        const st = (await op.agent.get('/api/dashboard/status').expect(200)).body;
+        assert.deepEqual(st.modes, ['swing', 'position']);
     });
 
     it('saved profiles: create, duplicate names refused, bad values refused, update, apply, delete', async () => {

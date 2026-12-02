@@ -1,0 +1,38 @@
+/**
+ * The built-in value of every trade-handling rule: what applies when neither a setting (GOLD_*)
+ * nor a risk profile says otherwise. One place, read by the loop as the fallback of each setting
+ * and by the risk profiles: a profile that leaves a rule out gets the value written here.
+ *
+ * The research behind each value is in docs/strategy-research.md (the addendum named beside it).
+ */
+export const RULE_MODES = ['scalp', 'intraday', 'swing', 'position'] as const;
+export type RuleMode = (typeof RULE_MODES)[number];
+
+/** written where an exit shape is expected, it means: the rule's own stop and target */
+export const EXIT_RULE = 'rule';
+
+export const RULE_DEFAULTS: {
+    readonly scalp_flat_et: string;
+    readonly swap_max_cost_r: number;
+    readonly cancel_stale: readonly RuleMode[];
+    readonly cancel_on_stop: boolean;
+    readonly max_wait_min: Readonly<Record<RuleMode, number>>;
+    readonly exit: Readonly<Record<RuleMode, string>>;
+} = {
+    /** New York time at which a scalp position goes flat; "off" = no time exit (addendum E) */
+    scalp_flat_et: '16:50',
+    /** share of the stop distance the swap of a swing or position trade may cost; 0 = no check (addendum F) */
+    swap_max_cost_r: 0.1,
+    /** modes whose waiting order is cancelled once the rule stops proposing it (addendum H) */
+    cancel_stale: ['swing', 'position'],
+    /** waiting entry orders are cancelled once the loop has been off for five minutes (addendum H) */
+    cancel_on_stop: true,
+    /**
+     * Minutes a setup may wait for its fill; 0 = no cap. Swing: the time by which nine in ten of
+     * the replayed swing fills had happened (addendum J). Scalp and intraday orders live two hours
+     * by the rule already; position has no replayed fills.
+     */
+    max_wait_min: { scalp: 0, intraday: 0, swing: 720, position: 0 },
+    /** exit shape per mode: "<target>:<stop>" in multiples of the rule's stop distance, or the rule's own levels (addenda F and G) */
+    exit: { scalp: EXIT_RULE, intraday: EXIT_RULE, swing: EXIT_RULE, position: EXIT_RULE },
+};

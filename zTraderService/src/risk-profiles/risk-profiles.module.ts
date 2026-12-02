@@ -3,6 +3,7 @@ import { MongooseModule } from '@nestjs/mongoose';
 import { AccountModule } from '../account/account.module';
 import { AuditModule } from '../audit/audit.module';
 import { GoldModule } from '../gold/gold.module';
+import { RiskProfilesMachineController } from './risk-profiles-machine.controller';
 import { RiskProfilesController } from './risk-profiles.controller';
 import { RiskProfilesService } from './risk-profiles.service';
 import { RiskProfile, RiskProfileSchema } from './schemas/risk-profile.schema';
@@ -14,7 +15,7 @@ import { RiskProfile, RiskProfileSchema } from './schemas/risk-profile.schema';
         AccountModule,
         AuditModule,
     ],
-    controllers: [RiskProfilesController],
+    controllers: [RiskProfilesController, RiskProfilesMachineController],
     providers: [RiskProfilesService],
 })
 export class RiskProfilesModule {}

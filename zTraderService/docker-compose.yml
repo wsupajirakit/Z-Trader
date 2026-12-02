@@ -110,6 +110,8 @@ services:
       LOGIN_RATE_LIMIT_PER_MIN:
       TRADE_INSTRUMENT:
       GOLD_AUTOMATE_ENABLED:
+      # true: a loop that was running when the container stopped runs again when it comes back
+      GOLD_RESUME_LOOP:
       GOLD_MODES:
       GOLD_INSTRUMENTS:
       GOLD_ENGINE:

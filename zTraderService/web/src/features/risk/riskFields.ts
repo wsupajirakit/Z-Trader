@@ -154,7 +154,24 @@ export function changedFields(
   return out;
 }
 
+const MODES = ['scalp', 'intraday', 'swing', 'position'] as const;
+
+/** the AI and order-handling settings a profile sets besides its limits */
+export const RULE_LABEL: Record<string, string> = {
+  ai_mode: 'AI check',
+  ai_strictness: 'AI strictness',
+  ...Object.fromEntries(MODES.map((m) => [`exit_${m}`, `Exit · ${m}`])),
+  ...Object.fromEntries(
+    MODES.map((m) => [`max_wait_min_${m}`, `Wait cap · ${m} (min)`]),
+  ),
+  swap_max_cost_r: 'Swap limit (R)',
+  scalp_flat_et: 'Scalp flat at (New York)',
+  cancel_stale: 'Cancel stale orders',
+  cancel_on_stop: 'Cancel orders when stopped',
+};
+
 /** human labels for the settings keys a profile resolves to */
-export const SETTING_LABEL: Record<string, string> = Object.fromEntries(
-  RISK_FIELDS.map((f) => [f.key, f.label]),
-);
+export const SETTING_LABEL: Record<string, string> = {
+  ...Object.fromEntries(RISK_FIELDS.map((f) => [f.key, f.label])),
+  ...RULE_LABEL,
+};

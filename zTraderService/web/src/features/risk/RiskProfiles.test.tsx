@@ -45,6 +45,33 @@ describe('risk profiles', () => {
     ).toBe('csrf-test-token');
   });
 
+  it('a card shows the AI and the order rules of its profile; the dialog lists only the rules that change', async () => {
+    stubFetch(baseRoutes());
+    renderCard(<RiskProfiles />, 'operator');
+    const user = userEvent.setup();
+    const card = (await screen.findByText('Port $100')).closest<HTMLElement>(
+      '.MuiPaper-root',
+    )!;
+    expect(within(card).getByText('checks every trade')).toBeInTheDocument();
+    // an intraday profile: no wait cap and no swap check to show, both belong to swing
+    expect(within(card).getByText('the rule’s own exits')).toBeInTheDocument();
+    await user.click(within(card).getByRole('button', { name: 'Apply' }));
+    const dialog = await screen.findByRole('dialog');
+    // the settings fixture has the swing exit at 0.5:2: the profile puts it back to the rule's own
+    expect(within(dialog).getByText('Exit · swing')).toBeInTheDocument();
+    expect(within(dialog).getByText('0.5:2')).toBeInTheDocument();
+    expect(
+      within(dialog).queryByText('Exit · intraday'),
+    ).not.toBeInTheDocument();
+    expect(
+      within(dialog).queryByText('Swap limit (R)'),
+    ).not.toBeInTheDocument();
+    expect(within(dialog).getByText('Account floor')).toBeInTheDocument();
+    // the settings fixture has the AI off: the profile switches the check on
+    expect(within(dialog).getByText('AI check')).toBeInTheDocument();
+    expect(within(dialog).getByText('assist')).toBeInTheDocument();
+  });
+
   it('viewers see the profiles but no Apply / Save buttons', async () => {
     stubFetch(baseRoutes());
     renderCard(<RiskProfiles />, 'viewer');

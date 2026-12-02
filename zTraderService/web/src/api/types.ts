@@ -377,6 +377,8 @@ export interface BotSettings {
   claude?: { model: string; effort: string; has_key: boolean };
   engine?: 'ta' | 'ai';
   risk_profile?: RiskProfileState | null;
+  /** how orders are handled right now (absent on a service older than Dec 2026) */
+  rules?: RulesState;
   ai_gate: AiGate;
   ai_max_calls_per_day: number;
   ai_calls: AiCallUsage;
@@ -621,6 +623,41 @@ export interface Amount {
   value: number;
 }
 
+/** how orders are handled: every key set, as the service reports it */
+export interface RulesState {
+  /** per mode: "<target>:<stop>" in multiples of the rule's stop distance, or "rule" = the rule's own levels */
+  exit: Record<GoldMode, string>;
+  /** per mode: minutes a setup may wait for its fill; 0 = no cap */
+  max_wait_min: Record<GoldMode, number>;
+  /** share of the stop distance the swap of a swing/position trade may cost; 0 = no check */
+  swap_max_cost_r: number;
+  /** New York time a scalp position goes flat, or "off" */
+  scalp_flat_et: string;
+  /** modes whose waiting order is cancelled once the rule stops proposing it */
+  cancel_stale: GoldMode[];
+  /** waiting entry orders are cancelled once the loop has been off for five minutes */
+  cancel_on_stop: boolean;
+}
+
+/** the rules a profile carries; a key left out gets its built-in value when the profile is applied */
+export interface ProfileRules {
+  exit?: Partial<Record<GoldMode, string>>;
+  max_wait_min?: Partial<Record<GoldMode, number>>;
+  swap_max_cost_r?: number;
+  scalp_flat_et?: string;
+  cancel_stale?: GoldMode[];
+  cancel_on_stop?: boolean;
+}
+
+/** whether the AI checks the trades the rules propose (a profile never switches on lead or AI-only) */
+export interface ProfileAi {
+  mode: 'off' | 'assist';
+  strictness?: AiStrictness;
+}
+
+/** a settings value a profile sets: limits are numbers, the AI and the rules are words */
+export type ProfileSetting = number | string | boolean;
+
 export interface RiskProfileValues {
   risk_per_trade: Amount;
   daily_max_loss: Amount;
@@ -634,6 +671,10 @@ export interface RiskProfileValues {
   strategy?: { modes: GoldMode[]; instruments: string[] };
   /** account floor: below this balance nothing new is opened */
   min_balance?: Amount;
+  /** the AI that goes with these limits; missing = the AI settings are left alone */
+  ai?: ProfileAi;
+  /** how orders are handled; missing = the rule settings are left alone */
+  rules?: ProfileRules;
 }
 
 export interface RiskProfile {
@@ -643,7 +684,7 @@ export interface RiskProfile {
   builtIn: boolean;
   values: RiskProfileValues;
   /** settings for the current balance; null when a % needs a balance that is not available */
-  resolved: Record<string, number> | null;
+  resolved: Record<string, ProfileSetting> | null;
   createdBy: string | null;
   updatedAt: string | null;
 }
@@ -669,9 +710,11 @@ export interface RiskProfileInput {
 
 export interface ApplyProfileResult {
   profile: { id: string; name: string };
-  applied: Record<string, number>;
+  applied: Record<string, ProfileSetting>;
   /** the loop selection the profile set, when it carries one */
   strategy?: { modes: GoldMode[]; instruments: string[] } | null;
+  /** what was applied differently from the profile, and why (an AI check without its key) */
+  notes?: string[];
   settings: BotSettings;
 }
 

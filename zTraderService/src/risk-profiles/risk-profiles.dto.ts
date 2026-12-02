@@ -30,3 +30,10 @@ export class UpdateRiskProfileDto {
     @IsObject()
     values?: unknown;
 }
+
+export class ApplyRiskProfileDto {
+    /** a built-in id (builtin:port100) or the id of a saved profile */
+    @IsString()
+    @Length(1, 80)
+    id!: string;
+}

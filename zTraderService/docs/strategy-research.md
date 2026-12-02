@@ -80,10 +80,23 @@ read. It records the method, the results and how to re-run every number.
   position order is cancelled when the rule stops proposing it, a swing setup that has waited 12
   hours is dropped, and every waiting entry order is cancelled once the loop has been off for five
   minutes.
+- **2 Dec 2026: a profile is the whole set-up.** Choosing a profile sets its limits, what it
+  trades, the AI check and every order rule (exit shape and wait cap per mode, swap check, time
+  exit, order clean-up) in one step; nothing is left to `.env`. The Port profiles now keep the
+  exits their replay ran, the rule's own. Until then they inherited what the machine happened to
+  have: on the DEMO the near swing target, which is not in the replay behind their figures (and a
+  stop twice as wide costs $16-22 at 0.01 lot, more than the budget of any of them). The profiles
+  for larger accounts carry the near swing target. Every profile carries the AI check ("TA → AI
+  confirm"), at the owner's request. It has never been measured: the replay has no AI in it. It
+  can only drop or tighten a trade the rules propose, so a Port profile takes at most the trades
+  behind its figures; how the figures move with it is not known. Everything is defined in one
+  file written to be edited, `src/risk-profiles/built-in-profiles.ts`. None of this is an edge.
+  A waiting order of a mode or instrument that a change of selection leaves behind is cancelled.
 - **1 Dec 2026: swing orders on the DEMO go out with a near target and a wide stop**
   (`GOLD_EXIT_SWING=0.5:2`), at the owner's request: about 80% of swing trades close in profit, at
   the same mean result. Intraday keeps the rule's own exit, because a near target costs it 0.03R a
-  trade (addenda F and G).
+  trade (addenda F and G). Since 2 Dec the profile sets it: `0.5:2` in Conservative, Balanced and
+  Aggressive, the rule's own exit in the others.
 - **1 Dec 2026: code defects fixed, and a time exit for scalp.** None of it is an edge; the code now
   does what the rules say. The list is under "Code defects fixed on 1 Dec 2026". The one change of
   behaviour that was measured: a scalp position is closed at 16:50 New York on the day it was
