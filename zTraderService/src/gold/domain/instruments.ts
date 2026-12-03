@@ -180,6 +180,9 @@ export function isInstrumentKey(v: string | undefined | null): v is InstrumentKe
 // no profit on every instrument (scalp to 07:00 ET +41% trades, same result per trade · intraday
 // to 11:00 ET +46% trades, total unchanged), and the NY overlap alone (08:00–11:00 ET) lost.
 // New entries therefore stay at the London open; open positions are managed all day regardless.
+// The nine-year replay says the same for intraday (docs/strategy-research.md, addendum K, 3 Dec
+// 2026): to 08:00, to 11:00, the whole New York day and New York alone were tried, and every wider
+// window only added trades at -0.02 to -0.13R each; a window to 05:00 was not supported either.
 const XAU_SESSION: SessionSpec = {
     scalpWindows: [[2 * 60, 5 * 60]], // London open 02-05 ET
     intradayWindow: [150, 7 * 60], // 02:30–07:00 ET

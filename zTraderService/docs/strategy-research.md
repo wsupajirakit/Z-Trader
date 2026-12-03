@@ -32,6 +32,9 @@ read. It records the method, the results and how to re-run every number.
   rate, to 64-85%, at the same or a lower mean R. One exit for swing looked profitable trade by
   trade and passed its registered check on 2025-2026; the full replay showed +0.005R (t 0.5), and
   it was dropped. The one known number is the swap: a swing trade is held through 7-10 swap nights.
+- **No other time of day is better for intraday (addendum K, 3 Dec).** Longer windows, the whole
+  New York day, New York alone and a shorter window were replayed on the nine years. Every wider
+  window adds trades at -0.02 to -0.13R each; none passed. The window stays 02:30-07:00 New York.
 - **Per-instrument tuning is not supported.** No instrument has t >= 2 in both the training and the
   validation years for any current setup. Fitting parameters per instrument on rules without an edge
   only fits noise.
@@ -80,6 +83,8 @@ read. It records the method, the results and how to re-run every number.
   position order is cancelled when the rule stops proposing it, a swing setup that has waited 12
   hours is dropped, and every waiting entry order is cancelled once the loop has been off for five
   minutes.
+- **3 Dec 2026: the intraday window was measured on the nine years and stays as it is**
+  (addendum K): no other time of day passed, so nothing was changed.
 - **2 Dec 2026: a profile is the whole set-up.** Choosing a profile sets its limits, what it
   trades, the AI check and every order rule (exit shape and wait cap per mode, swap check, time
   exit, order clean-up) in one step; nothing is left to `.env`. The Port profiles now keep the
@@ -522,6 +527,41 @@ the same side at the same level (within the 3 pips of the duplicate guard).
   already live two hours by the rule; position has no replayed fills. Like the cancel of addendum
   H this is tidiness and less unattended exposure, not a better result.
 
+### When intraday may open a trade (addendum K, 3 Dec)
+
+The owner asked whether it is certain that intraday should trade at no other time than its window,
+02:30-07:00 New York (14:30-19:00 in Bangkok in winter, 13:30-18:00 in summer). The window had been
+set from 60 days of bars and kept on 13 months; it had never been measured on the nine years. Six
+windows went through the full replay with stacking, each on the four traded instruments and on the
+seven untuned pairs. What decides is the trades a window adds outside 02:30-07:00:
+
+| Window (New York) | Trades it adds, training: n, mean R, t | Validation: n, mean R | Untuned, training / validation | Whole replay against the current window |
+|---|---|---|---|---|
+| to 08:00 | 246, -0.127, -1.6 | 90, -0.042 | -0.120 (t -2.0) / -0.019 | -31.3R / -3.8R |
+| to 11:00 (the London-New York overlap) | 1,000, -0.033, -0.9 | 425, -0.016 | -0.067 (t -2.1) / -0.091 (t -1.9) | -35.6R / -7.4R |
+| to 16:50 (the whole New York day) | 1,440, -0.021, -0.6 | 601, -0.013 | -0.053 (t -2.0) / -0.073 (t -1.8) | -29.3R / -10.5R |
+| 09:00-11:00 only (New York alone) | 2,125, +0.001, 0.0 | 856, +0.045 (t 1.0) | -0.095 (t -4.3) / -0.061 (t -1.7) | +77.1R / -9.6R |
+
+- **No other time passed, so the window stays.** A window passed with added trades above 0R at
+  t >= 2.33 in training and t >= 1.65 in validation, the same sign on the untuned pairs, and a
+  higher total in both periods. Every wider window adds trades that lose about what a trade costs
+  (0.02-0.13R each), on the traded instruments and on the untuned pairs alike: more trades, more
+  costs, nothing gained. Applying one would have lowered the expected result.
+- **New York alone is not better.** On the traded instruments it is at zero in training and
+  +0.045R in validation, no different from the current window in validation (+0.051R), and on the
+  untuned pairs it loses 0.06-0.10R a trade. Its +77R against the current window in training is the
+  current window's weak training years, not a gain of its own.
+- **A narrower window is not supported either.** The trades signalled 05:00-07:00, which a window
+  to 05:00 would drop, made -0.031R (t -0.6) in training and +0.026R in validation.
+- **No hour stands out.** In the whole-day replay no New York hour has |t| >= 2 with the same sign
+  in both periods on the traded instruments. On the untuned pairs one does, the last (16:00, 71
+  trades), and it is negative.
+- **The window is not an edge.** Inside it the rule made -0.031R (t -1.2) in training and +0.051R
+  (t 1.1) in validation. It is the place where the rule was built to work (the first break of the
+  Asian range), and keeping to it avoids paying costs on more trades that have none.
+- What does trade at other hours: swing and position have no window (a swing round runs every hour
+  the market is open). Scalp has its own window (02:00-05:00) and is in no profile.
+
 ### Small accounts: $50 and $100 (addendum I, 2 Dec)
 
 The owner asked for a risk profile and a strategy for an account of $50 and one of $100, then added
@@ -744,6 +784,13 @@ python3 -I tools/replay/wait_age.py /tmp/j
 python3 -I tools/replay/wait_age.py /tmp/j "cap 12 h=traded=traded-cap720.jsonl"
 # addendum H: stale orders cancelled
 node tools/replay/ta_replay.js $H --modes swing --symbols EURUSD,GBPUSD,USDJPY --max-open 4 --cancel-stale swing --quiet
+# addendum K: the intraday window (one full replay per window and group, then the registered checks)
+CL=AUDUSD=EURUSD,NZDUSD=EURUSD,USDCAD=EURUSD,USDCHF=EURUSD,EURGBP=EURUSD,EURJPY=USDJPY,GBPJPY=USDJPY
+for w in 150-420 150-480 150-660 150-1010 540-660 150-300; do
+  node tools/replay/ta_replay.js $H --modes intraday --symbols EURUSD,GBPUSD,USDJPY,XAUUSD --max-open 4 --intraday-window $w --quiet --out /tmp/k/traded-$w.jsonl
+  node tools/replay/ta_replay.js $H --modes intraday --symbols AUDUSD,NZDUSD,USDCAD,USDCHF,EURGBP,EURJPY,GBPJPY --clone $CL --max-open 4 --intraday-window $w --quiet --out /tmp/k/untuned-$w.jsonl
+done
+python3 -I tools/replay/window_hours.py /tmp/k
 
 # addendum E: management and the confidence gate on the saved replay orders
 # (ta_replay.js --scalp-flat off --out ... for the traded pairs and for the cloned pairs, gzipped

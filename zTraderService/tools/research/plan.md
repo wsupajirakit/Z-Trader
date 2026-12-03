@@ -510,3 +510,52 @@ a day or more (the two orders of 1-2 Dec were proposed again every hour for 23 h
   R -2.8 / +9.1. Neither stop condition holds, so 12 hours stays (6 h and 24 h run too: nothing
   beyond noise). Built: GOLD_MAX_WAIT_MIN_<MODE>, swing 720 by default.
 
+
+## Addendum K — registered 3 Dec 2026 22:15 +07 (system clock), before any of these numbers was computed
+Reason: the owner asked whether it is certain that intraday should trade at no other time than its
+window, and to apply another window if it is really better. The window of intraday #2 (new entries
+02:30-07:00 New York) was set on 10 Nov 2026 from 60 days of bars and kept on 13 months of broker
+bars (docs/ta-tuning.md: to 08:00 ET +41 trades -4.5R, to 11:00 ET +148 trades -1.3R). It has never
+been measured on the nine years, and never under this plan's rules. Scalp is in no profile and is
+not tested; swing and position have no window.
+- Data and replay: data/research-history (broker 5m bars 2018-2026), tools/replay/ta_replay.js
+  --modes intraday --max-open 4 --intraday-window <from>-<to> (minutes of the New York day), the
+  rule, costs and management unchanged. Traded = EURUSD, GBPUSD, USDJPY, XAUUSD. Untuned = the seven
+  cloned pairs (AUDUSD, NZDUSD, USDCAD, USDCHF, EURGBP with the EURUSD rules; EURJPY, GBPJPY with
+  the USDJPY rules). Each window is one full replay; nothing is re-simulated from saved trades.
+- Windows: K0 150-420 (02:30-07:00, the current one); K1 150-480 (to 08:00, up to the news
+  blackout); K2 150-660 (to 11:00, the London-New York overlap); K3 150-1010 (to 16:50, the whole
+  New York day up to the rollover); K4 540-660 (09:00-11:00, New York alone); K5 150-300 (to 05:00,
+  the London open alone). The news blackout 08:00-09:00 and the Friday cutoff stay as they are. The
+  rule cannot fire before the Asian range is complete (07:10 UTC), so an earlier start changes
+  nothing and is not a variant.
+- Splits by fill time: train 2018-2022, validation 2023-2024. t = day-clustered (UTC fill dates).
+- The quantity that decides: for K1-K4 the fills of that window's replay whose signal lies outside
+  02:30-07:00 New York (the trades the window adds); for K5 the fills of K0 whose signal lies in
+  05:00-07:00 New York (the trades it removes).
+- A wider window (K1-K4) passes when its added trades have, on the traded instruments, mean R > 0
+  with t >= 2.33 in training (one-sided 5% over five variants) and mean R > 0 with t >= 1.65 in
+  validation; a mean R > 0 on the untuned pairs in both periods; and a total R of the whole replay
+  above K0's in both periods on the traded instruments. If several pass, the narrowest passes.
+- K5 passes when the trades it removes have mean R < 0 with t <= -2.33 in training and mean R < 0
+  with t <= -1.65 in validation on the traded instruments, and mean R < 0 on the untuned pairs in
+  both periods.
+- 2025-2026 is spent (F0, addenda C and G). Its fills are read only for a window that has passed,
+  once, labelled as no longer blind; the added (or removed) trades must have the passing sign there
+  too before anything is changed in the bot.
+- Reported whatever happens: for every window fills, total R, mean R and t, training and
+  validation, traded and untuned; and for K3 the fills by New York hour of the signal (count, mean
+  R), as a description, not a test.
+- If nothing passes, the window stays 02:30-07:00 and nothing is changed in the bot.
+- Result (3 Dec 2026 22:37 +07, system clock; registered 22:15, replays written 22:17-22:35 by
+  their file times). None of the five windows passed; the window stays 02:30-07:00 and nothing was
+  changed in the bot. K0 itself: traded 2,414 fills -0.031R (t -1.2) in training, 946 fills +0.051R
+  (t 1.1) in validation; untuned -0.036R (t -1.7), -0.085R (t -2.6). The trades a wider window adds
+  (traded, training / validation): K1 246 at -0.127R (t -1.6) / 90 at -0.042R; K2 1,000 at -0.033R
+  (t -0.9) / 425 at -0.016R; K3 1,440 at -0.021R (t -0.6) / 601 at -0.013R; on the untuned pairs
+  -0.05 to -0.12R with t about -2 in training. Whole replay against K0: K1 -31.3R / -3.8R, K2
+  -35.6R / -7.4R, K3 -29.3R / -10.5R. K4 (New York alone): traded +0.001R (t 0.0) / +0.045R (t 1.0),
+  untuned -0.095R (t -4.3) / -0.061R (t -1.7); total against K0 +77.1R / -9.6R. K5: the 05:00-07:00
+  trades it would remove made -0.031R (t -0.6) / +0.026R (t 0.3), untuned +0.024R / -0.018R. No
+  New York hour of K3 has |t| >= 2 with the same sign in both periods on the traded instruments.
+  2025-2026 was not read. tools/replay/window_hours.py prints all of it.
