@@ -61,6 +61,22 @@ test('four small-account profiles exist, each with a budget, a daily stop of thr
     assert.match(byId('builtin:port100-high').description, /About four trades a week: one weekday in four brings none/);
 });
 
+test('the two-at-a-time profiles: the budget and floor of the high-risk one, two slots, intraday only, and their own odds', () => {
+    for (const [id, parent] of [['builtin:port50-high2', 'builtin:port50-high'], ['builtin:port100-high2', 'builtin:port100-high']]) {
+        const p = byId(id);
+        const a = resolveProfile(p.values, null);
+        const b = resolveProfile(byId(parent).values, null);
+        for (const k of ['risk_usd_per_trade', 'daily_max_loss_usd', 'min_balance_usd', 'max_open_positions']) assert.equal(a[k], b[k], `${id}: ${k}`);
+        assert.equal(a.max_open_positions_total, 2, id);
+        assert.equal(b.max_open_positions_total, 1, parent);
+        // a waiting swing order would hold a slot: with swing the profile fills less often, not more
+        assert.deepEqual(p.values.strategy.modes, ['intraday'], id);
+        assert.match(p.description, /More trades, worse odds than one at a time/);
+    }
+    assert.match(byId('builtin:port50-high2').description, /About six trades a week.*19% doubled, 69% fell below \$10/);
+    assert.match(byId('builtin:port100-high2').description, /About seven trades a week.*24% doubled, 68% fell below \$20/);
+});
+
 test('a profile without a floor clears the floor of the one applied before it', () => {
     const balanced = resolveProfile(byId('builtin:balanced').values, 10_000);
     assert.equal(balanced.min_balance_usd, 0);

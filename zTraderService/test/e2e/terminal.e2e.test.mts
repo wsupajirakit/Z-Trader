@@ -163,8 +163,10 @@ describe('risk profiles', () => {
             'Aggressive',
             'Port $50',
             'Port $50 · high risk',
+            'Port $50 · high risk · 2 at a time',
             'Port $100',
             'Port $100 · high risk',
+            'Port $100 · high risk · 2 at a time',
             'Micro account',
         ]);
         const byName = Object.fromEntries(res.body.profiles.map((p: any) => [p.name, p]));

@@ -618,3 +618,41 @@ L2 and L3 are registered here before any of their numbers was computed.
   vetoes, 2 below the minimum confidence; no order. It also showed 36 AI calls for trades the
   budget then refused, a Telegram warning for every notification (not configured there) and 51
   re-subscriptions of the price feed in the rollover hour; all three were fixed.
+
+## Addendum M — registered 8 Dec 2026 11:57 +07 (system clock), before any of these numbers was computed
+Reason: the owner asked for the bot to get fills more easily, "with a reason behind it and with
+profit in the trading". On 7 Dec the intraday rule saw a break on all three FX pairs and refused
+every one for the same reason: price on the wrong side of EMA200(1h) (45 of the 72 rounds in the
+window). That filter is the largest single thing between the rule and a fill. It was kept on 13
+months of bars (docs/ta-tuning.md) and has never been measured on the nine years.
+- Variant M1: intradayEma200Filter off (--tune intradayEma200Filter=false), everything else as it
+  is: full replay, --modes intraday --max-open 4, traded (EURUSD, GBPUSD, USDJPY, XAUUSD) and the
+  seven untuned pairs. Baseline: the K0 replays of addendum K (the same command without --tune).
+- The trades that decide: the fills of M1 that the baseline does not have (same symbol and signal
+  time), i.e. the trades the filter refuses. Splits by fill time, train 2018-2022, validation
+  2023-2024, t day-clustered.
+- "Profitable" (the filter goes, as an improvement): those trades have mean R > 0 with t >= 2.0 in
+  training and t >= 1.65 in validation on the traded instruments, and mean R > 0 on the untuned
+  pairs in both periods.
+- "More fills at no measured cost" (the filter goes as the owner's choice, said to be no edge):
+  the total R of those trades is not below zero in training and in validation on the traded
+  instruments, and their mean R on the untuned pairs is not below the untuned baseline's mean in
+  either period.
+- Otherwise the filter stays. Reported whatever happens: fills a week with and without it, and
+  the mean R and total R of the refused trades in each split and group. 2025-2026 is read only if
+  one of the two conditions holds, once, labelled as no longer blind, and the trades must not be
+  below zero there for the change to be made.
+- Result (8 Dec 2026 12:07 +07, system clock; registered 11:57, replays written 11:59 and 12:06 by
+  their file times). The filter stays: neither condition holds. Without it the traded instruments
+  fill 15.0 times a week instead of 9.6 in training (14.5 against 9.1 in validation). The trades
+  it refuses: traded 1,632 at -0.027R (t -0.9, total -43.3R) in training and 666 at -0.086R (t
+  -1.7, total -57.6R) in validation; untuned 2,917 at -0.017R (t -0.7) and 1,118 at -0.118R (t
+  -3.1), against an untuned baseline of -0.036R and -0.085R. Whole replay without the filter:
+  traded -0.030R / +0.004R (with it -0.031R / +0.051R). 2025-2026 was not read.
+- What was done for more fills instead (not a test; the numbers are L's): two built-in profiles
+  with two slots, "Port $50 · high risk · 2 at a time" and "Port $100 · high risk · 2 at a time",
+  intraday only (by L2's tie rule for $50: 19% doubled against 20% with swing, and more fills; for
+  $100 swing would make it fill less often, 4.1 a week against 6.7). Live rule: 5.9 fills a week
+  and 25% of weekdays without one for $50, 6.7 and 19% for $100; 94 windows: 19% doubled, 69% at
+  the floor, median -81%; 24%, 68%, -81%. More trades at worse odds than one at a time (26% / 54%
+  and 29% / 55%), and said so in their descriptions.

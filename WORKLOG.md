@@ -928,6 +928,15 @@ below the minimum confidence. It also showed three defects, fixed the same day:
 - The price subscription was torn down and set up again 51 times in the rollover hour
   (17:00-18:00 New York). The stale-feed watchdog now leaves that hour alone.
 
+**"Make it fill more easily, with a reason and with profit"** (addendum M, the same day). The
+filter that refused every break on 7 Dec, EMA200(1h), was measured on the nine years: without it
+the intraday rule fills 15 times a week instead of 9.6, and the trades it adds lose (-0.027R a
+trade in training, -0.086R in validation; untuned pairs -0.118R, t -3.1). The filter stays: more
+fills that way are bought with money. What gives more fills without touching the rule is the
+profile, so two were added, each with its own odds: "Port $50 · high risk · 2 at a time" (5.9
+fills a week; 19% of the one-year windows doubled, 69% ended at the floor) and "Port $100 · high
+risk · 2 at a time" (6.7 a week; 24%, 68%). One at a time: 26% / 54% and 29% / 55%.
+
 **Still open.** The server has to be redeployed to get this build; from then on the "Why no trade"
 tab answers the question directly. The laptop cannot read the server's records (another API key).
 

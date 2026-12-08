@@ -216,6 +216,31 @@ export const BUILT_IN_PROFILES: readonly BuiltInProfile[] = [
             rules: RULES_STANDARD,
         },
     },
+    // Two at a time: for the owner who wants more fills (8 Dec 2026). The same budget and floor as the
+    // high-risk profile, two slots instead of one, intraday only: a waiting swing order would hold a
+    // slot and the profile would fill less often, not more (addendum L). More trades, not better
+    // trades: fewer of the 94 windows doubled and more ended at the floor than one at a time.
+    {
+        id: 'builtin:port50-high2',
+        name: 'Port $50 · high risk · 2 at a time',
+        description:
+            'About $50, as "high risk" with two trades at once instead of one: about $5 (10%) a trade, intraday, ' +
+            'nothing new below $10. About six trades a week: one weekday in four brings none. More trades, worse ' +
+            'odds than one at a time. Replay 2018-2026, 94 one-year runs: 19% doubled, 69% fell below $10, median -81%.',
+        values: {
+            risk_per_trade: usd(5),
+            daily_max_loss: usd(15),
+            max_open_positions: 1,
+            max_open_positions_total: 2,
+            min_confidence: 6,
+            loss_cooldown_bars: 1,
+            scalp_max_per_day: 1,
+            min_balance: usd(10),
+            strategy: { modes: INTRADAY, instruments: ALL4 },
+            ai: AI_ASSIST,
+            rules: RULES_STANDARD,
+        },
+    },
     {
         id: 'builtin:port100',
         name: 'Port $100',
@@ -251,6 +276,28 @@ export const BUILT_IN_PROFILES: readonly BuiltInProfile[] = [
             daily_max_loss: usd(30),
             max_open_positions: 1,
             max_open_positions_total: 1,
+            min_confidence: 6,
+            loss_cooldown_bars: 1,
+            scalp_max_per_day: 1,
+            min_balance: usd(20),
+            strategy: { modes: INTRADAY, instruments: ALL4 },
+            ai: AI_ASSIST,
+            rules: RULES_STANDARD,
+        },
+    },
+
+    {
+        id: 'builtin:port100-high2',
+        name: 'Port $100 · high risk · 2 at a time',
+        description:
+            'About $100, as "high risk" with two trades at once instead of one: about $10 (10%) a trade, intraday, ' +
+            'nothing new below $20. About seven trades a week: one weekday in five brings none. More trades, worse ' +
+            'odds than one at a time. Replay 2018-2026, 94 one-year runs: 24% doubled, 68% fell below $20, median -81%.',
+        values: {
+            risk_per_trade: usd(10),
+            daily_max_loss: usd(30),
+            max_open_positions: 1,
+            max_open_positions_total: 2,
             min_confidence: 6,
             loss_cooldown_bars: 1,
             scalp_max_per_day: 1,

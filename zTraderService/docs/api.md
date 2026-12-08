@@ -201,7 +201,8 @@ Range breaks (scalp #2 / intraday #2) are the exception at every level: their me
 ### `/api/risk-profiles`
 
 Built-in profiles (`builtin:conservative`, `builtin:balanced`, `builtin:aggressive`, `builtin:port50`,
-`builtin:port50-high`, `builtin:port100`, `builtin:port100-high`, `builtin:micro`) plus profiles saved in MongoDB.
+`builtin:port50-high`, `builtin:port50-high2`, `builtin:port100`, `builtin:port100-high`, `builtin:port100-high2`,
+`builtin:micro`) plus profiles saved in MongoDB.
 A profile is the whole set-up: its limits (risk per trade and the daily stop in USD or a % of the account balance, an
 optional account floor), and optionally what it trades (`strategy: { modes, instruments }`), the AI check
 (`ai: { mode: off | assist, strictness? }`; a profile never switches on `lead` or `ai_only`) and the order rules

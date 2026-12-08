@@ -30,8 +30,8 @@ service trades a **DEMO** account by default. LIVE needs two explicit switches (
   scalp-per-day cap, a breakeven/trailing manager, a time exit for scalp positions (flat at 16:50 New York
   on the day they were opened) and a swap check for swing and position trades. Settings changed from the dashboard are persisted so
   that a restart can never silently fall back to looser `.env` values. **Risk profiles** (built-in
-  Conservative / Balanced / Aggressive / Micro account, Port $50 and Port $100 each in a lasting and a
-  high-risk version, plus saved ones; amounts in USD or % of the balance) apply a whole set at once through
+  Conservative / Balanced / Aggressive / Micro account, Port $50 and Port $100 each in a lasting, a
+  high-risk and a two-trades-at-a-time version, plus saved ones; amounts in USD or % of the balance) apply a whole set at once through
   the same validated path, and are audited. A profile is the whole set-up: its limits and account floor,
   what it trades (modes and instruments), whether the AI checks its trades, and how its orders are handled
   (exit shape and wait cap per mode, swap check, time exit, order clean-up). Every built-in carries all of

@@ -157,6 +157,17 @@ for label, modes, n in (('as it is: intraday + swing, 1 slot', ('intraday', 'swi
     f = frequency(run(stream(modes, ALL4, True), True, 5, n)['fills'])
     print(f"  {label:36} {f['per_week']:4.1f}/wk, {100 * f['no_fill']:3.0f}% of weekdays without a fill, longest gap {f['gap']} d   {dict(f['by'])}")
 
+print('\nL1. The same for "Port $100 · high risk" (live rule)')
+for label, modes, n in (('as it is: intraday, 1 slot', ('intraday',), 1), ('intraday, 2 slots', ('intraday',), 2),
+                        ('intraday + swing, 2 slots', ('intraday', 'swing'), 2)):
+    f = frequency(run(stream(modes, ALL4, True), True, 10, n)['fills'])
+    print(f"  {label:36} {f['per_week']:4.1f}/wk, {100 * f['no_fill']:3.0f}% of weekdays without a fill, longest gap {f['gap']} d   {dict(f['by'])}")
+
+print('\nL1. No budget in the way (a large account): intraday + swing, four instruments, live rule')
+for n in (1, 4):
+    f = frequency(run(stream(('intraday', 'swing'), ALL4, True), True, 1e9, n)['fills'])
+    print(f"  {n} slot{'s' if n > 1 else ' '}                              {f['per_week']:4.1f}/wk, {100 * f['no_fill']:3.0f}% of weekdays without a fill, longest gap {f['gap']} d   {dict(f['by'])}")
+
 print('\nL2. The 94 one-year windows under each slot rule')
 print(f"{'profile':24} {'modes':16} {'slots':>5} {'rule':5} {'fills/wk':>8} {'doubled':>8} {'below start':>12} {'out':>5} {'median':>8} {'middle 80%':>16}")
 

@@ -32,6 +32,10 @@ read. It records the method, the results and how to re-run every number.
   rate, to 64-85%, at the same or a lower mean R. One exit for swing looked profitable trade by
   trade and passed its registered check on 2025-2026; the full replay showed +0.005R (t 0.5), and
   it was dropped. The one known number is the swap: a swing trade is held through 7-10 swap nights.
+- **More fills are there to be had, not for free (addendum M, 8 Dec).** Without its EMA200(1h)
+  filter the intraday rule fills 15 times a week instead of 9.6, and the added trades lose
+  (-0.027R and -0.086R a trade; untuned -0.118R, t -3.1): the filter stays. Two profiles with two
+  trades at a time fill 6-7 times a week at worse odds than one at a time.
 - **A day without a trade is normal for the small-account profiles, and a wider stop does not
   help (addendum L, 8 Dec).** "Port $50 · high risk" fills 3.4 times a week and has no fill on 37%
   of weekdays. An intraday stop 1.5 or 2 times as far, at the same reward ratio, changes the mean
@@ -87,6 +91,11 @@ read. It records the method, the results and how to re-run every number.
   position order is cancelled when the rule stops proposing it, a swing setup that has waited 12
   hours is dropped, and every waiting entry order is cancelled once the loop has been off for five
   minutes.
+- **8 Dec 2026: two profiles for more fills** (addendum M): "Port $50 · high risk · 2 at a time"
+  and "Port $100 · high risk · 2 at a time", two slots, intraday only, each with its own odds in
+  its description. The EMA200(1h) filter of the intraday rule was measured and stays.
+- **8 Dec 2026: three defects the server's log showed** were fixed: no AI call for a trade the
+  budget refuses, the Telegram warning once, no re-subscribing of prices in the rollover hour.
 - **8 Dec 2026: the bot says why it did not trade** (addendum L). A tally of how every round
   ended, per day, mode and instrument (`GET /gold/why`, the "Why no trade" tab), a one-line summary
   when the intraday window closes, and one Telegram notice a day per reason instead of one per
@@ -652,6 +661,34 @@ in one log line and one archive file each, some five hundred a day. Now:
   quotes stop for minutes at a time). The watchdog that re-subscribes a silent feed now leaves
   that hour alone.
 
+### Getting more fills (addendum M, 8 Dec)
+
+The owner asked for the bot to get fills more easily, with a reason behind it and with profit. The
+largest single thing between the intraday rule and a fill is its EMA200(1h) filter: on 7 Dec it
+refused every break of the day. It had never been measured on the nine years.
+
+| Intraday, traded instruments | Fills a week, training / validation | Mean R | The trades the filter refuses: n, mean R, t |
+|---|---|---|---|
+| with the filter (as it is) | 9.6 / 9.1 | -0.031 / +0.051 | - |
+| without it | 15.0 / 14.5 | -0.030 / +0.004 | 1,632, -0.027, -0.9 / 666, -0.086, -1.7 |
+
+- **The filter stays.** Taking it away gives half as many fills again, and the trades it adds
+  lose: 43R in the training years and 58R in validation on the traded instruments, and on the
+  untuned pairs -0.017R and -0.118R a trade (t -3.1). The registered conditions were "profitable"
+  (the refused trades above 0R with t >= 2) or at least "no measured cost" (their total not below
+  zero in either period); neither holds. More fills this way would be bought with money.
+- **What gives more fills without touching the rule is the profile**: how many trades may be open
+  at once, and how large a stop the budget lets through. Two built-in profiles were added for the
+  owner who wants the fills, each with its own odds: "Port $50 · high risk · 2 at a time" (5.9
+  fills a week, a weekday in four without one; 19% of the one-year windows doubled, 69% ended at
+  the floor) and "Port $100 · high risk · 2 at a time" (6.7 a week, a weekday in five without
+  one; 24% doubled, 68% at the floor). One at a time the figures are 26% / 54% and 29% / 55%:
+  more trades, worse odds. They trade intraday only, because a waiting swing order holds a slot
+  and the profile then fills less often (for $100: 4.1 a week with swing against 6.7 without).
+- On a DEMO account of some size the profiles in % of the balance (Balanced, Aggressive) are the
+  ones that show the bot at work: with four slots and no budget in the way the rules fill about
+  7.5 times a week, and 16% of weekdays have no fill.
+
 ### Small accounts: $50 and $100 (addendum I, 2 Dec)
 
 The owner asked for a risk profile and a strategy for an account of $50 and one of $100, then added
@@ -874,6 +911,10 @@ python3 -I tools/replay/wait_age.py /tmp/j
 python3 -I tools/replay/wait_age.py /tmp/j "cap 12 h=traded=traded-cap720.jsonl"
 # addendum H: stale orders cancelled
 node tools/replay/ta_replay.js $H --modes swing --symbols EURUSD,GBPUSD,USDJPY --max-open 4 --cancel-stale swing --quiet
+# addendum M: the intraday rule without its EMA200(1h) filter, against the K0 replays of addendum K
+node tools/replay/ta_replay.js $H --modes intraday --symbols EURUSD,GBPUSD,USDJPY,XAUUSD --max-open 4 --tune intradayEma200Filter=false --quiet --out /tmp/m/traded-noema.jsonl
+node tools/replay/ta_replay.js $H --modes intraday --symbols AUDUSD,NZDUSD,USDCAD,USDCHF,EURGBP,EURJPY,GBPJPY --clone $CL --max-open 4 --tune intradayEma200Filter=false --quiet --out /tmp/m/untuned-noema.jsonl
+python3 -I tools/replay/filter_off.py /tmp/m /tmp/k
 # addendum L: fills of the Port profiles under each slot rule, then the stop width
 python3 -I tools/replay/slot_rule.py /tmp/i
 for s in 1.9:1 2.85:1.5 3.8:2; do n=$(echo $s | tr ':' '-')

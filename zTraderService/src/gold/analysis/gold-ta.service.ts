@@ -162,7 +162,12 @@ export const TA_TUNING = {
      * the trades and no losses. A break against the 1h EMAs is now traded at half size.
      */
     intradayTrendFilter: false,
-    /** price must be on the break's side of EMA200(1h) */
+    /**
+     * Price must be on the break's side of EMA200(1h). Measured on the nine years (addendum M, 8 Dec
+     * 2026): without it the rule fills 15 times a week instead of 9.6, and the 2,298 trades it adds
+     * lose -0.027R each in the training years and -0.086R in validation (untuned pairs: -0.118R,
+     * t -3.1). It stays on.
+     */
     intradayEma200Filter: true,
     /** Asian range narrower than this many ATR14(1h): no trade */
     intradayMinRangeAtr: 0.5,
