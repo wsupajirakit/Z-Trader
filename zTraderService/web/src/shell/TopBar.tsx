@@ -12,11 +12,12 @@ import { InstrumentSelect } from './InstrumentSelect';
 import { NAV } from './navConfig';
 import { UserMenu } from './UserMenu';
 import { AI_MODE_LABEL } from '../features/ai/aiOptions';
+import { RiskGuideButton } from '../features/help/RiskGuideButton';
 import { TradeWindowChip } from '../features/schedule/TradeWindowChip';
 
 const QUICK = ['terminal', 'chart', 'bot', 'strategy', 'trades'] as const;
 
-/** brand row with quick links, bot instrument, account mode, feed, risk profile, AI mode, theme and user; breadcrumb below */
+/** brand row with quick links, bot instrument, account mode, feed, risk profile, AI mode, the risk guide, theme and user; breadcrumb below */
 export function TopBar() {
   const { data: status } = useQuery(statusQuery);
   const { data: settings } = useQuery(settingsQuery);
@@ -157,6 +158,7 @@ export function TopBar() {
             />
           </Tooltip>
         ) : null}
+        <RiskGuideButton />
         <ColorModeToggle />
         <UserMenu />
       </Box>

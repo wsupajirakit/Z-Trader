@@ -55,6 +55,13 @@ Every screen and component is new code. The bot-specific parts don't exist in Op
   - Built-in and saved profiles. A % value is shown as the USD amount for the live balance.
   - Apply shows a before → after table.
   - Risk-limit form with server-side ranges (TanStack Form), plus the daily-stop meter and kill switch.
+- **Guide to setting risk** (`features/help/`)
+  - The question mark in the top bar opens it on every page: where risk is set, what each field of
+    the risk-limit form does, a worked example of the lot at four amounts, and what to know before
+    raising it.
+  - English or Thai, switched in the dialog and kept on the browser. It is the one place with a
+    second language (the owner asked for it); names of things on the screen stay as the screen
+    shows them, and every field of the form must have its line in both (`RiskGuide.test.tsx`).
 - **AI decision settings** (`features/ai/`)
   - Decision mode: TA only / TA → AI confirm / TA + AI lead / AI only.
   - Model picker (Gemini, Claude), "intelligence" (thinking depth), strictness, when to ask the AI, daily quota.

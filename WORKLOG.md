@@ -1006,6 +1006,16 @@ add next to nothing (addendum N). No replay; the descriptions say so. One stop t
 of the account, and three at once more than it holds: on a real account of that size the broker's
 margin limit decides before the stops do. Neither has a row in the odds table above.
 
+**A guide to setting risk, in the dashboard** (the same evening). The owner asked where to change
+the amounts by hand, then for that answer on the page: a question mark in the top bar opens "How to
+set risk" (`web/src/features/help/`): the two ways to set it, each field of Settings → Risk limits
+in a line, the lot of one EURUSD trade at $2, $6, $12 and $20, and four things to know (the 0.01-lot
+floor that skips trades, half and quarter sizes, what can be lost at once, no edge). English or
+Thai, switched in the dialog and remembered on the browser: the only bilingual text in the
+dashboard, at the owner's request. Checked by its own three tests, the web typecheck and lint; the
+large suites were not rerun (the owner: they cost too much CPU), and the dialog has not been looked
+at in a browser yet.
+
 **Still open.** The server has to be redeployed to get this build; from then on the "Why no trade"
 tab answers the question directly. The laptop cannot read the server's records (another API key).
 
