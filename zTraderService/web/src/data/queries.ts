@@ -78,6 +78,14 @@ export const aiModelsQuery = queryOptions({
       : false,
 });
 
+/** why the bot did or did not trade on a UTC day (today when none is given) */
+export const whyQuery = (day: string | undefined) =>
+  queryOptions({
+    queryKey: qk.dashboard.why(day),
+    queryFn: ({ signal }) => dashboardApi.why(day, signal),
+    refetchInterval: POLL_MS.archive,
+  });
+
 export const sidebarArchiveQuery = queryOptions({
   queryKey: qk.dashboard.archive({ limit: SIDEBAR_ARCHIVE_LIMIT }),
   queryFn: ({ signal }) =>

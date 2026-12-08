@@ -98,6 +98,12 @@ export class DashboardController {
         return this.automate.getSettings();
     }
 
+    /** why the bot did or did not trade on a UTC day (default: today) */
+    @Get('why')
+    why(@Query('day') day?: string) {
+        return this.automate.why(typeof day === 'string' ? day : undefined);
+    }
+
     @Get('news')
     news(@Query() q: NewsQuery) {
         return this.builder.fetchNews(q.limit, this.instruments.active);

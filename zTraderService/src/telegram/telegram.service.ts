@@ -29,6 +29,11 @@ export class TelegramService {
         await this.sendMessage(`⚠️ ${message}`);
     }
 
+    /** a plain message: a summary, not an order and not an error */
+    async notifyInfo(message: string) {
+        await this.sendMessage(message);
+    }
+
     /**
      * The cTrader access token was renewed, or a renewal failed. It arrives as an event because the
      * cTrader module must not depend on this one. The text never contains a token.

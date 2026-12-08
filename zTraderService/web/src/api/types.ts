@@ -602,6 +602,42 @@ export interface HistoryResponse {
   trades: TradeRow[];
 }
 
+// ───────────────────────────── why no trade ─────────────────────────────
+
+/** one way rounds ended on a day, with how often */
+export interface WhyReason {
+  kind: string;
+  label: string;
+  count: number;
+  instruments: Record<string, number>;
+  /** the full text of the latest round that ended this way */
+  example: string;
+  last_at: string;
+}
+
+export interface WhyMode {
+  mode: string;
+  rounds: number;
+  /** rounds in which the mode was allowed to trade (inside its window, market open) */
+  eligible: number;
+  orders: number;
+  reasons: WhyReason[];
+}
+
+/** why the bot did or did not trade on a UTC day */
+export interface WhySummary {
+  day: string;
+  rounds: number;
+  eligible: number;
+  orders: number;
+  modes: WhyMode[];
+  headline: string;
+  /** the days the bot can answer for, oldest first */
+  days: string[];
+  today: string;
+  loop_enabled: boolean;
+}
+
 // ───────────────────────────── account ─────────────────────────────
 
 export interface AccountSummary {

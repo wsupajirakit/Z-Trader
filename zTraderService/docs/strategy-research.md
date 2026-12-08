@@ -32,6 +32,10 @@ read. It records the method, the results and how to re-run every number.
   rate, to 64-85%, at the same or a lower mean R. One exit for swing looked profitable trade by
   trade and passed its registered check on 2025-2026; the full replay showed +0.005R (t 0.5), and
   it was dropped. The one known number is the swap: a swing trade is held through 7-10 swap nights.
+- **A day without a trade is normal for the small-account profiles, and a wider stop does not
+  help (addendum L, 8 Dec).** "Port $50 · high risk" fills 3.4 times a week and has no fill on 37%
+  of weekdays. An intraday stop 1.5 or 2 times as far, at the same reward ratio, changes the mean
+  by +0.001R and -0.016R: neither passed.
 - **No other time of day is better for intraday (addendum K, 3 Dec).** Longer windows, the whole
   New York day, New York alone and a shorter window were replayed on the nine years. Every wider
   window adds trades at -0.02 to -0.13R each; none passed. The window stays 02:30-07:00 New York.
@@ -83,6 +87,11 @@ read. It records the method, the results and how to re-run every number.
   position order is cancelled when the rule stops proposing it, a swing setup that has waited 12
   hours is dropped, and every waiting entry order is cancelled once the loop has been off for five
   minutes.
+- **8 Dec 2026: the bot says why it did not trade** (addendum L). A tally of how every round
+  ended, per day, mode and instrument (`GET /gold/why`, the "Why no trade" tab), a one-line summary
+  when the intraday window closes, and one Telegram notice a day per reason instead of one per
+  round under the heading of a sent order. Each Port profile's description says how often it
+  trades, with the figures of the bot's own slot rule. No rule value changed.
 - **3 Dec 2026: the intraday window was measured on the nine years and stays as it is**
   (addendum K): no other time of day passed, so nothing was changed.
 - **2 Dec 2026: a profile is the whole set-up.** Choosing a profile sets its limits, what it
@@ -562,6 +571,73 @@ seven untuned pairs. What decides is the trades a window adds outside 02:30-07:0
 - What does trade at other hours: swing and position have no window (a swing round runs every hour
   the market is open). Scalp has its own window (02:00-05:00) and is in no profile.
 
+### A day without a trade (addendum L, 8 Dec)
+
+On 7 Dec the loop ran on the server for a day with "Port $50 · high risk", sent no order, and the
+owner read it as a fault. It was the profile doing what it does, and nothing in the bot said so.
+
+**How often the Port profiles trade** (every order of the nine-year replay, with the bot's own
+slot rule: a waiting order holds a slot as an open trade does):
+
+| Profile | Fills a week | Weekdays without a fill | Longest gap |
+|---|---|---|---|
+| Port $50 | 1.1 | 78% | 309 days |
+| Port $50 · high risk | 3.4 | 37% | 31 days |
+| Port $100 | 2.9 | 55% | 62 days |
+| Port $100 · high risk | 4.1 | 25% | 10 days |
+
+- **A weekday without a fill is one day in three for "Port $50 · high risk"**, and the usual day for
+  the two profiles meant to last. Each description now says so.
+- **Where its trades come from.** At a $5 budget a trade is taken when its stop costs at most $6
+  at 0.01 lot. That is 97-99% of the intraday fills on the three FX pairs, one gold fill in three,
+  and one swing fill in six (11-24% by pair). The profile lists swing and gold; nearly all it
+  trades is intraday on FX, inside the 02:30-07:00 New York window.
+- **The slot rule costs little.** Addendum I had simulated a slot as held by an open position
+  only. The bot also counts waiting orders, so a swing order that fits the budget holds the one
+  slot while it waits. With that rule the profile fills 3.4 times a week instead of 3.7. The 94
+  one-year windows again, live rule: 26% doubled, 54% ended at the floor, median -80% (simulated:
+  26%, 59%, -81%); "Port $100 · high risk" 29%, 55%, -81%. The descriptions carry these figures.
+- **The registered choice leaves both high-risk profiles as they are** (the mode set with the
+  larger share of doubled windows). Two slots would fill more often, 5.7 times a week, at worse
+  odds: 20% doubled, 70% at the floor. It is one number in `built-in-profiles.ts` for an owner who
+  wants it.
+- **What 7 Dec looked like**, replayed on public five-minute prices (not the broker's feed, so an
+  approximation; gold not included): the breaks of the Asian range that came inside the window
+  were all on the side the EMA200(1h) filter refuses (45 of the 54 intraday rounds; in the other 9
+  no bar had closed outside the range yet). Swing proposed a limit order on each pair for most of
+  the day with stops of 77-126 pips, $7.20-$11.03 at 0.01 lot, above the $6 the budget allows;
+  none of them would have filled that day.
+
+**A wider stop at the same reward ratio (L3).** Commission and spread are a fixed number of pips
+and the lot follows the stop, so a stop twice as far halves the cost of a trade in R. Full replay
+with stacking against a control with the rule's stop and the target at 1.9 stops:
+
+| Intraday exit | Traded, training / validation | Against the control | Untuned, against the control |
+|---|---|---|---|
+| target 1.9x, stop 1x (control) | -0.033R (t -1.3) / +0.046R (t 1.0) | - | - |
+| target 2.85x, stop 1.5x | -0.033R / +0.048R | +0.001R (t 0.1) / +0.002R (t 0.0) | +0.005R / +0.007R |
+| target 3.8x, stop 2x | -0.050R / +0.039R | -0.016R (t -0.6) / -0.007R (t -0.2) | +0.018R (t 1.0) / +0.045R (t 1.4) |
+
+- **Neither passed**, and neither is above 0R in the training years. The cheaper cost per unit of
+  risk is real, and the wider stop gives it back: fewer trades reach a target that is twice as
+  far. The rule's stop and target stay.
+
+**What was built: the bot says why it did not trade.** Every round already ended with a reason,
+in one log line and one archive file each, some five hundred a day. Now:
+
+- `domain/round-tally.ts` puts every ending in a class (no setup, against a filter, outside the
+  window, the slot taken, over the budget, an AI veto, ...) and counts it per UTC day, mode and
+  instrument. `GET /gold/why?day=` and the "Why no trade" tab of the Trades page give the day in
+  one sentence and the counts behind it, for the last 14 days (`round-tally.json` in the data
+  directory).
+- When the intraday (or scalp) window closes, the bot says what it did with it, once: the log, the
+  activity feed and, while the loop runs, Telegram. The first round of a new UTC day logs the day
+  before.
+- A decision that did not become an order used to go to Telegram every round under the heading of
+  a sent order ("Order Executed Successfully! ... SKIPPED"); a day like 7 Dec makes over a hundred
+  of them. It now has a plain heading, and the same reason for the same instrument and mode is
+  said once a day.
+
 ### Small accounts: $50 and $100 (addendum I, 2 Dec)
 
 The owner asked for a risk profile and a strategy for an account of $50 and one of $100, then added
@@ -784,6 +860,13 @@ python3 -I tools/replay/wait_age.py /tmp/j
 python3 -I tools/replay/wait_age.py /tmp/j "cap 12 h=traded=traded-cap720.jsonl"
 # addendum H: stale orders cancelled
 node tools/replay/ta_replay.js $H --modes swing --symbols EURUSD,GBPUSD,USDJPY --max-open 4 --cancel-stale swing --quiet
+# addendum L: fills of the Port profiles under each slot rule, then the stop width
+python3 -I tools/replay/slot_rule.py /tmp/i
+for s in 1.9:1 2.85:1.5 3.8:2; do n=$(echo $s | tr ':' '-')
+  node tools/replay/ta_replay.js $H --modes intraday --symbols EURUSD,GBPUSD,USDJPY,XAUUSD --max-open 4 --exit intraday=$s --quiet --out /tmp/l/traded-$n.jsonl
+  node tools/replay/ta_replay.js $H --modes intraday --symbols AUDUSD,NZDUSD,USDCAD,USDCHF,EURGBP,EURJPY,GBPJPY --clone $CL --max-open 4 --exit intraday=$s --quiet --out /tmp/l/untuned-$n.jsonl
+done
+python3 -I tools/replay/stop_width.py /tmp/l
 # addendum K: the intraday window (one full replay per window and group, then the registered checks)
 CL=AUDUSD=EURUSD,NZDUSD=EURUSD,USDCAD=EURUSD,USDCHF=EURUSD,EURGBP=EURUSD,EURJPY=USDJPY,GBPJPY=USDJPY
 for w in 150-420 150-480 150-660 150-1010 540-660 150-300; do

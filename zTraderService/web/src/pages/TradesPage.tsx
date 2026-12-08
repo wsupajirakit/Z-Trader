@@ -7,9 +7,12 @@ import { Panel } from '../components/Panel';
 import { HistoryView } from '../features/history/HistoryView';
 import { PositionsTable } from '../features/positions/PositionsTable';
 import { TradeLog } from '../features/positions/TradeLog';
+import { WhyNoTrade } from '../features/positions/WhyNoTrade';
 
 export function TradesPage() {
-  const [tab, setTab] = useState<'positions' | 'log' | 'history'>('positions');
+  const [tab, setTab] = useState<'positions' | 'log' | 'history' | 'why'>(
+    'positions',
+  );
   return (
     <Box
       sx={{
@@ -30,7 +33,7 @@ export function TradesPage() {
       >
         <Tabs
           value={tab}
-          onChange={(_e, v: 'positions' | 'log' | 'history') => {
+          onChange={(_e, v: 'positions' | 'log' | 'history' | 'why') => {
             setTab(v);
           }}
           aria-label="Trades"
@@ -38,6 +41,7 @@ export function TradesPage() {
           <Tab value="positions" label="Open positions" />
           <Tab value="log" label="Trade log (all)" />
           <Tab value="history" label="Analytics (30 days)" />
+          <Tab value="why" label="Why no trade" />
         </Tabs>
       </Box>
       <Box sx={{ flex: 1, minHeight: 0, p: 2 }}>
@@ -48,6 +52,10 @@ export function TradesPage() {
         ) : tab === 'log' ? (
           <Panel title="Trade log · every instrument" dense>
             <TradeLog />
+          </Panel>
+        ) : tab === 'why' ? (
+          <Panel title="Why the bot did or did not trade">
+            <WhyNoTrade />
           </Panel>
         ) : (
           <Panel title="Closed trades">

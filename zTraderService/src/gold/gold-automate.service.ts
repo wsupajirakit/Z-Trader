@@ -69,6 +69,7 @@ import { DomainError, OrderSkipped } from './domain/domain-error';
 import { demoContext } from '../common/demo/demo-context';
 import { AI_STRICTNESS_LEVELS, type AiStrictness, STRICTNESS_MIN_AI_CONFIDENCE } from './ai/ai-strictness';
 import { EXIT_RULE, RULE_DEFAULTS, RULE_MODES } from './domain/rule-defaults';
+import { classifyOutcome, modeLine, RoundTally, type TallySummary, utcDay } from './domain/round-tally';
 import { isRangeBreak, RANGE_BREAK_DOUBT_SIZE, RANGE_BREAK_HARD_VETO } from './ai/range-break-rules';
 
 /** off = TA only · assist = TA, then the AI confirms/vetoes · lead = assist + the AI proposes when TA finds nothing · ai_only = the AI decides every round */
@@ -225,6 +226,15 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
     private loopOffSince: number | null = null;
     /** "KEY/mode" pairs taken out of the selection since the last look at the broker (see cancelDeselected) */
     private deselected: Set<string> | undefined;
+    /** how every round ended, per UTC day (domain/round-tally.ts); created on first use */
+    private tally: RoundTally | undefined;
+    private tallyDay: string | null = null;
+    private tallyDirty = false;
+    private tallyTimer: NodeJS.Timeout | null = null;
+    /** "<day>:<mode>" of the windows whose result has been said already */
+    private windowSaid: Set<string> | undefined;
+    /** "<day>:<instrument>:<mode>:<reason>" of the no-order notices sent today (see notifyNoOrder) */
+    private noOrderSaid: Set<string> | undefined;
     /** the setup each instrument:mode is proposing now, and since which round without a break (setupAge) */
     private setups = new Map<string, { side: 'BUY' | 'SELL'; entry: number; since: number }>();
 
@@ -443,6 +453,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
         this.restoreOverrides();
         this.settingsLoaded = true;
         this.restoreDayState();
+        this.restoreTally();
         if (this.restoreLoopState()) {
             const what = `${this.enabledModes().join(', ')} on ${this.enabledInstruments()
                 .map((p) => p.key)
@@ -1777,6 +1788,97 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
     onModuleDestroy() {
         if (this.timer) clearInterval(this.timer);
         if (this.beTimer) clearInterval(this.beTimer);
+        if (this.tallyTimer) clearTimeout(this.tallyTimer);
+        this.saveTally();
+    }
+
+    // ---------- why the bot did not trade ----------
+
+    /** next to the settings file: the tally survives a restart, like the day's trade memory */
+    private get tallyFile(): string {
+        return path.join(path.dirname(this.settingsFile), 'round-tally.json');
+    }
+
+    private restoreTally() {
+        try {
+            const f = this.tallyFile;
+            if (fs.existsSync(f)) this.tally = RoundTally.fromJSON(JSON.parse(fs.readFileSync(f, 'utf8')));
+        } catch (e) {
+            this.logger.warn(`Could not read the round tally (${errorMessage(e)}) — starting an empty one`);
+        }
+    }
+
+    private saveTally() {
+        // a service built outside the app (unit tests) never writes
+        if (!this.settingsLoaded || !this.tallyDirty || !this.tally) return;
+        try {
+            const f = this.tallyFile;
+            fs.mkdirSync(path.dirname(f), { recursive: true });
+            fs.writeFileSync(f, JSON.stringify(this.tally.toJSON()));
+            this.tallyDirty = false;
+        } catch (e) {
+            this.logger.warn(`Could not save the round tally (${errorMessage(e)})`);
+        }
+    }
+
+    /**
+     * Counts how a round ended, and says once a day what each mode did with its time: when the
+     * window of intraday or scalp has just closed (log, activity feed, Telegram while the loop
+     * runs), and at the first round of a new UTC day for the day before (log, activity feed).
+     * Never lets a failure here touch the round.
+     */
+    private noteRound(mode: GoldMode, p: InstrumentProfile, outcome: string, now = new Date()) {
+        try {
+            const day = utcDay(now);
+            const tally = (this.tally ??= new RoundTally());
+            if (this.tallyDay && this.tallyDay !== day) {
+                const before = tally.summary(this.tallyDay);
+                if (before.rounds) {
+                    this.logger.log(`Day summary · ${before.headline}`);
+                    this.activity.push('info', `📋 ${before.headline}`);
+                }
+            }
+            this.tallyDay = day;
+            const c = tally.record(now, mode, p.key, outcome);
+            this.tallyDirty = true;
+            if (c.kind === 'outside_window' && (mode === 'intraday' || mode === 'scalp')) {
+                const said = (this.windowSaid ??= new Set());
+                const m = tally.summary(day).modes.find((x) => x.mode === mode);
+                // only after the window has been open today: before it opens there is nothing to say
+                if (m && m.eligible > 0 && !said.has(`${day}:${mode}`)) {
+                    said.add(`${day}:${mode}`);
+                    const text = `The ${mode} window has closed for ${day} (UTC) · ${modeLine(m)}`;
+                    this.logger.log(text);
+                    this.activity.push(m.orders ? 'ok' : 'warn', `📋 ${text}`);
+                    if (this.isEnabled()) {
+                        void this.telegramService
+                            .notifyInfo(`📋 ${this.esc(text)}`)
+                            .catch((e) => this.logger.warn(`could not send the window summary: ${errorMessage(e)}`));
+                    }
+                }
+            }
+            if (!this.tallyTimer && this.settingsLoaded) {
+                this.tallyTimer = setTimeout(() => {
+                    this.tallyTimer = null;
+                    this.saveTally();
+                }, 30_000);
+                this.tallyTimer.unref();
+            }
+        } catch (e) {
+            this.logger.warn(`round tally: ${errorMessage(e)}`);
+        }
+    }
+
+    /**
+     * Why the bot did or did not trade on a UTC day (today when none is given): how many rounds
+     * each mode ran, in how many it was allowed to trade, and what stopped the rest, most frequent
+     * first. `days` lists the days it can answer for.
+     */
+    why(day?: string): TallySummary & { days: string[]; today: string; loop_enabled: boolean } {
+        const today = utcDay(Date.now());
+        const d = day && /^\d{4}-\d{2}-\d{2}$/.test(day) ? day : today;
+        const tally = (this.tally ??= new RoundTally());
+        return { ...tally.summary(d), days: tally.knownDays(), today, loop_enabled: this.isEnabled() };
     }
 
     /**
@@ -2968,17 +3070,23 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
 
             // validate decision
             if (decision.order_type === 'NO_TRADE') {
-                await this.notify(mode, decision, 'NO-TRADE', p);
+                await this.notifyNoOrder(mode, decision, 'NO-TRADE', p, `no-trade: ${decision.reason}`);
                 return (archResult = finish(decision, `no-trade: ${decision.reason}`));
             }
             const invalid = this.validateDecision(decision, cfg.rrMin);
             if (invalid) {
-                await this.notify(mode, decision, `REJECTED (${invalid})`, p);
+                await this.notifyNoOrder(mode, decision, `REJECTED (${invalid})`, p, `rejected: ${invalid}`);
                 return (archResult = finish(decision, `rejected: ${invalid}`));
             }
             const minConf = parseInt(this.cfg('GOLD_MIN_CONFIDENCE', '7'), 10);
             if (decision.confidence < minConf) {
-                await this.notify(mode, decision, `SKIPPED (confidence ${decision.confidence} < ${minConf})`, p);
+                await this.notifyNoOrder(
+                    mode,
+                    decision,
+                    `SKIPPED (confidence ${decision.confidence} < ${minConf})`,
+                    p,
+                    `skipped: confidence ${decision.confidence} < ${minConf}`,
+                );
                 return (archResult = finish(decision, `skipped: confidence ${decision.confidence} < ${minConf}`));
             }
 
@@ -2987,7 +3095,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             // $314 ที่ 0.01 lot ซึ่งเกินงบ $150 สองเท่า)
             const budgetMsg = this.checkRiskBudget(decision, sizeCap, p);
             if (budgetMsg) {
-                await this.notify(mode, decision, `SKIPPED (${budgetMsg})`, p);
+                await this.notifyNoOrder(mode, decision, `SKIPPED (${budgetMsg})`, p, `skipped: ${budgetMsg}`);
                 return (archResult = finish(decision, `skipped: ${budgetMsg}`));
             }
 
@@ -3030,6 +3138,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             trace.market = this.tickSnapshot(p);
             // demo rounds stay out of the archive: it is the record of the real bot (backtests)
             if (!demo) this.archiveRound(mode, archData, archResult, p, trace);
+            if (!demo && archResult) this.noteRound(mode, p, archResult.outcome);
         }
     }
 
@@ -3899,7 +4008,39 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
         );
     }
 
-    private async notify(mode: GoldMode, d: GoldDecision, headline: string, p: InstrumentProfile = this.profile) {
+    /**
+     * A decision that did not become an order. It used to go out every round under the heading of
+     * a sent order ("Order Executed Successfully!"): with a small budget that was some fifty
+     * messages a day saying an order was executed and skipped. Now it has a plain heading, and
+     * the same reason for the same instrument and mode is said once a UTC day; the window summary
+     * (noteRound) gives the counts. An AI veto and invalid levels are said every time: each one
+     * is about another trade.
+     */
+    private async notifyNoOrder(
+        mode: GoldMode,
+        d: GoldDecision,
+        headline: string,
+        p: InstrumentProfile,
+        outcome: string,
+    ) {
+        const c = classifyOutcome(outcome);
+        if (c.kind !== 'ai_veto' && c.kind !== 'rejected') {
+            const said = (this.noOrderSaid ??= new Set());
+            const key = `${utcDay(Date.now())}:${p.key}:${mode}:${c.kind}|${c.label}`;
+            if (said.has(key)) return;
+            if (said.size > 5000) said.clear();
+            said.add(key);
+        }
+        await this.notify(mode, d, headline, p, false);
+    }
+
+    private async notify(
+        mode: GoldMode,
+        d: GoldDecision,
+        headline: string,
+        p: InstrumentProfile = this.profile,
+        order = true,
+    ) {
         if (demoContext.active) return; // demo rounds never notify the real chat
         const lines = [
             `${p.emoji} <b>[${p.key} ${mode.toUpperCase()}] ${headline}</b>`,
@@ -3916,6 +4057,8 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             '',
             this.esc(d.analysis_summary),
         ].filter(Boolean);
-        await this.telegramService.notifyOrderSuccess(lines.join('\n'));
+        // only a sent order goes out under the order heading
+        if (order) await this.telegramService.notifyOrderSuccess(lines.join('\n'));
+        else await this.telegramService.notifyInfo(lines.join('\n'));
     }
 }

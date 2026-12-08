@@ -63,7 +63,8 @@ modes and the instruments that the real account will use.
 - [ ] **The data volume** (`/app/data`) holds what must survive a restart: `runtime-settings.json` (risk
       settings, the loop's selection of modes and instruments), `day-state.json` (today's trade memory, so a
       restart does not enter the same break twice), `ctrader-token.json` (the renewed token pair: after the
-      first renewal the only working one) and `order.log`. Check that it is a named volume and that it is in
+      first renewal the only working one), `loop-state.json` (with `GOLD_RESUME_LOOP`), `round-tally.json`
+      (why the bot did not trade, 14 days) and `order.log`. Check that it is a named volume and that it is in
       the backups; the backup then contains live credentials.
 - [ ] The start-up log shows `zTrader … ready on :6500 (DEMO, production)`, then
       `cTrader access token from …` and `Account … authorized successfully`. There is no
@@ -211,6 +212,9 @@ In order of force. Know all of them before the first real trade.
   `could not be renewed`. `ctraderAuthorized` should be true whenever you look.
 - After any restart: the loop is off until you start it (or running again, with `GOLD_RESUME_LOOP=true`);
   the settings and the selection are the saved ones.
+- A day without a trade: read the "Why no trade" tab of the Trades page (or `GET /gold/why`) before
+  concluding anything. The small-account profiles have no fill on one weekday in three to four in
+  five (the figure is in each profile's description); the tab says what stopped each round.
 - Disk: the `archive` and `data` volumes, and one `archive housekeeping` line a day.
 - Your own stop rule from section 1. The research says the likely path is a slow decline; a faster one is a
   defect to find, not a streak to wait out.

@@ -52,8 +52,13 @@ test('four small-account profiles exist, each with a budget, a daily stop of thr
     assert.equal(resolveProfile(byId('builtin:port50-high').values, null).risk_usd_per_trade, 5);
     assert.equal(resolveProfile(byId('builtin:port100-high').values, null).risk_usd_per_trade, 10);
     // the high-risk descriptions say what the replay did, both ways
-    assert.match(byId('builtin:port50-high').description, /26% doubled, 59% fell below \$10/);
-    assert.match(byId('builtin:port100-high').description, /28% doubled, 60% fell below \$20/);
+    assert.match(byId('builtin:port50-high').description, /26% doubled, 54% fell below \$10/);
+    assert.match(byId('builtin:port100-high').description, /29% doubled, 55% fell below \$20/);
+    // ... and every one says how often it trades: a day without a trade is the usual day (addendum L)
+    assert.match(byId('builtin:port50').description, /About one trade a week: four weekdays in five bring none/);
+    assert.match(byId('builtin:port50-high').description, /About three trades a week: one weekday in three brings none/);
+    assert.match(byId('builtin:port100').description, /About three trades a week: every second weekday brings none/);
+    assert.match(byId('builtin:port100-high').description, /About four trades a week: one weekday in four brings none/);
 });
 
 test('a profile without a floor clears the floor of the one applied before it', () => {

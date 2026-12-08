@@ -164,7 +164,10 @@ export const BUILT_IN_PROFILES: readonly BuiltInProfile[] = [
     // Small accounts (docs/strategy-research.md, addendum I). At 0.01 lot the risk budget does not set
     // the size of a trade, it decides which trades are taken: one whose stop costs more than 1.2 x the
     // budget is skipped. The figures in the descriptions are 94 one-year runs of the replay 2018-2026,
-    // made with the rules alone and their own exits. The exits here are those (RULES_STANDARD). The AI
+    // made with the rules alone and their own exits, and with the bot's own slot rule: a waiting order
+    // holds a slot as an open trade does (addendum L, tools/replay/slot_rule.py). How often a profile
+    // trades is in its description, because a day without a trade is the usual day for all four and
+    // was read as a fault on 7 Dec 2026. The exits here are those (RULES_STANDARD). The AI
     // check is on at the owner's request: it can only drop or tighten a trade the rules propose, so the
     // bot takes at most the trades behind those figures, and how the figures move with it is not known.
     // For exactly what was measured, write ai: AI_OFF.
@@ -172,9 +175,10 @@ export const BUILT_IN_PROFILES: readonly BuiltInProfile[] = [
         id: 'builtin:port50',
         name: 'Port $50',
         description:
-            'About $50, meant to last: 0.01 lot, intraday on the three FX pairs, only trades whose stop costs up to $1.80 ' +
-            '(about one a week), one at a time, nothing new below $10. Replay 2018-2026, 94 one-year runs: none doubled, ' +
-            'none fell below $10, half ended below the start (-29% to +28% for the middle 80%).',
+            'About $50, meant to last: 0.01 lot, intraday on the three FX pairs, only trades whose stop costs up to $1.80, ' +
+            'one at a time, nothing new below $10. About one trade a week: four weekdays in five bring none. Replay ' +
+            '2018-2026, 94 one-year runs: none doubled, none fell below $10, half ended below the start (-35% to +28% ' +
+            'for the middle 80%).',
         values: {
             risk_per_trade: usd(1.5),
             daily_max_loss: usd(4.5),
@@ -194,8 +198,10 @@ export const BUILT_IN_PROFILES: readonly BuiltInProfile[] = [
         name: 'Port $50 · high risk',
         description:
             'About $50, taking risk on purpose: about $5 (10%) a trade, intraday and swing, one at a time, nothing new ' +
-            'below $10. Replay 2018-2026, 94 one-year runs: 26% doubled, 59% fell below $10, median -81%. The rules have ' +
-            'no measured edge: more risk widens the outcomes, it does not raise the average.',
+            'below $10. About three trades a week: one weekday in three brings none. Nearly all of them are intraday on ' +
+            'the FX pairs; two gold trades in three and five swing trades in six are skipped, because their stop costs ' +
+            'more than $6 at 0.01 lot. Replay 2018-2026, 94 one-year runs: 26% doubled, 54% fell below $10, median -80%. ' +
+            'The rules have no measured edge: more risk widens the outcomes, it does not raise the average.',
         values: {
             risk_per_trade: usd(5),
             daily_max_loss: usd(15),
@@ -214,9 +220,10 @@ export const BUILT_IN_PROFILES: readonly BuiltInProfile[] = [
         id: 'builtin:port100',
         name: 'Port $100',
         description:
-            'About $100, meant to last: 0.01 lot, intraday on the three FX pairs, only trades whose stop costs up to $2.40 ' +
-            '(about three a week), two at a time, nothing new below $20. Replay 2018-2026, 94 one-year runs: none ' +
-            'doubled, none fell below $20, 29% ended below the start (-47% to +54% for the middle 80%).',
+            'About $100, meant to last: 0.01 lot, intraday on the three FX pairs, only trades whose stop costs up to $2.40, ' +
+            'two at a time, nothing new below $20. About three trades a week: every second weekday brings none. Replay ' +
+            '2018-2026, 94 one-year runs: none doubled, none fell below $20, 29% ended below the start (-42% to +54% ' +
+            'for the middle 80%).',
         values: {
             risk_per_trade: usd(2),
             daily_max_loss: usd(6),
@@ -236,8 +243,9 @@ export const BUILT_IN_PROFILES: readonly BuiltInProfile[] = [
         name: 'Port $100 · high risk',
         description:
             'About $100, taking risk on purpose: about $10 (10%) a trade, intraday, one at a time, nothing new below ' +
-            '$20. Replay 2018-2026, 94 one-year runs: 28% doubled, 60% fell below $20, median -81%. The rules have no ' +
-            'measured edge: more risk widens the outcomes, it does not raise the average.',
+            '$20. About four trades a week: one weekday in four brings none. Replay 2018-2026, 94 one-year runs: 29% ' +
+            'doubled, 55% fell below $20, median -81%. The rules have no measured edge: more risk widens the outcomes, ' +
+            'it does not raise the average.',
         values: {
             risk_per_trade: usd(10),
             daily_max_loss: usd(30),

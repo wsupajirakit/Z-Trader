@@ -12,8 +12,8 @@ import type {
   DailyStopResetResult,
   GoldMode,
   HistoryResponse,
-  LedgerResponse,
   InstrumentsResponse,
+  LedgerResponse,
   ModesResponse,
   NewsItem,
   Position,
@@ -22,6 +22,7 @@ import type {
   RunResult,
   SettingsUpdate,
   TradeWindows,
+  WhySummary,
 } from './types';
 
 const base = '/api/dashboard';
@@ -50,6 +51,8 @@ export const dashboardApi = {
     api.get<ActivityResponse>(`${base}/activity`, { query: { after }, signal }),
   settings: (signal?: AbortSignal) =>
     api.get<BotSettings>(`${base}/settings`, { signal }),
+  why: (day: string | undefined, signal?: AbortSignal) =>
+    api.get<WhySummary>(`${base}/why`, { query: { day }, signal }),
   news: (limit: number, signal?: AbortSignal) =>
     api.get<NewsItem[]>(`${base}/news`, { query: { limit }, signal }),
   archive: (

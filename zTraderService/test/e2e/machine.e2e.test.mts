@@ -499,6 +499,46 @@ describe('machine risk profiles (setting a server up without the dashboard)', ()
     });
 });
 
+describe('why the bot did not trade (GET /gold/why)', () => {
+    const key = { 'x-api-key': API_KEY };
+
+    it('needs the key, and a signed-in viewer reads the same through the dashboard API', async () => {
+        await request(t.server).get('/gold/why').expect(401);
+        const agent = request.agent(t.server);
+        await agent.post('/api/auth/login').send(ADMIN).expect(200);
+        const res = await agent.get('/api/dashboard/why').expect(200);
+        assert.equal(typeof res.body.headline, 'string');
+        assert.equal(res.body.day, res.body.today);
+    });
+
+    it('counts how a round ended and says it in one sentence', async () => {
+        const before = (await request(t.server).get('/gold/why').set(key).expect(200)).body;
+        // no broker in this test: the round stops at the first guard, and that is what the tally must say
+        await request(t.server).post('/gold/run').set(key).send({ mode: 'swing' }).expect(201);
+        const why = (await request(t.server).get('/gold/why').set(key).expect(200)).body;
+        assert.equal(why.rounds, before.rounds + 1);
+        assert.equal(why.orders, 0);
+        const swing = why.modes.find((m: any) => m.mode === 'swing');
+        const reason = swing.reasons.find((r: any) => r.kind === 'not_connected');
+        assert.ok(reason, 'the round is in the class "not signed in to cTrader"');
+        assert.equal(reason.label, 'not signed in to cTrader');
+        assert.match(reason.example, /cTrader not authorized/);
+        assert.ok(Object.keys(reason.instruments).length >= 1);
+        assert.match(why.headline, /^No order on \d{4}-\d{2}-\d{2} \(UTC\)\. /);
+        assert.ok(why.days.includes(why.today));
+        assert.equal(why.loop_enabled, false);
+    });
+
+    it('answers for another day, and anything that is not a date means today', async () => {
+        const old = (await request(t.server).get('/gold/why?day=2020-01-01').set(key).expect(200)).body;
+        assert.equal(old.day, '2020-01-01');
+        assert.equal(old.rounds, 0);
+        assert.match(old.headline, /No round ran on 2020-01-01/);
+        const junk = (await request(t.server).get('/gold/why?day=yesterday').set(key).expect(200)).body;
+        assert.equal(junk.day, junk.today);
+    });
+});
+
 describe('socket.io /klines', () => {
     let url: string;
     before(async () => {

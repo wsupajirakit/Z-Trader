@@ -45,6 +45,7 @@ export const qk = {
     settings: ['dashboard', 'settings'] as const,
     aiModels: ['dashboard', 'ai-models'] as const,
     activity: ['dashboard', 'activity'] as const,
+    why: (day: string | undefined) => ['dashboard', 'why', day ?? ''] as const,
     archive: (params: { mode?: string | undefined; limit: number }) =>
       ['dashboard', 'archive', params] as const,
     archiveFile: (mode: string, file: string, full: boolean) =>

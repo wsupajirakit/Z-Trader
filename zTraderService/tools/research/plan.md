@@ -559,3 +559,55 @@ not tested; swing and position have no window.
   trades it would remove made -0.031R (t -0.6) / +0.026R (t 0.3), untuned +0.024R / -0.018R. No
   New York hour of K3 has |t| >= 2 with the same sign in both periods on the traded instruments.
   2025-2026 was not read. tools/replay/window_hours.py prints all of it.
+
+## Addendum L — registered 8 Dec 2026 10:58 +07 (system clock)
+Reason: the owner ran "Port $50 · high risk" on the server for a day, got no fill and asked for an
+analysis of why, for the strategy to get fills, for research that really wins, and for the bot to
+say why it does not trade. L1 was computed before this registration (a description, no pass rule);
+L2 and L3 are registered here before any of their numbers was computed.
+- L1 (description, computed 8 Dec 10:55 before registering). How often each Port profile fills,
+  from the order files of addendum I (every order of the one-at-a-time replays, intraday and swing,
+  2018-2026): fills a week, share of weekdays without a fill, longest gap. Two slot rules: as
+  simulated in addendum I (only an open position holds a slot) and as the live bot does it (a
+  waiting order holds it too, because the cap counts positions and waiting orders).
+- L2 (the high-risk profiles under the live slot rule). Addendum I chose the modes of a profile on
+  a simulation in which waiting orders took no slot. The same 94 one-year windows are run again
+  with the live rule, same budget, daily stop of three budgets, floor at 20% of the start. For
+  "Port $50 · high risk" ($5) and "Port $100 · high risk" ($10), one slot, four instruments, the
+  profile takes the mode set, intraday or intraday + swing, with the larger share of doubled
+  windows (the rule that chose them in addendum I); within 2 percentage points of each other, the
+  one with more fills a week (the owner asked for fills). Reported, not adopted: two slots.
+- L3 (a lever with a mechanical reason: cost per unit of risk). Commission and spread are a fixed
+  number of pips; the lot follows the stop, so a stop twice as far halves the cost of a trade in R
+  (intraday: about 0.04R at the rule's stop). Full replay, --modes intraday --max-open 4, traded
+  (EURUSD, GBPUSD, USDJPY, XAUUSD) and the seven untuned pairs. Control: --exit intraday=1.9:1 (the
+  rule's stop, target at 1.9 stops, its typical ratio). Variants with the same ratio:
+  intraday=2.85:1.5 and intraday=3.8:2. A variant passes when its mean R is above the control's
+  with t >= 2.24 in training (two variants) and t >= 1.65 in validation (difference of two means,
+  day-clustered), above the control's on the untuned pairs in both periods, and above 0R itself in
+  both periods on the traded instruments. Prediction: the cost falls by 0.013-0.02R a trade, which
+  is not enough to lift -0.03R above zero. 2025-2026 is read only for a variant that passed.
+- If L3 does not pass nothing changes in the rule. Whatever happens the bot gets a record of why
+  it did not trade (a tally per day of what stopped each round), because that is a defect of the
+  product and not a research question.
+- Result (8 Dec 2026 11:10 +07, system clock; registered 10:58; L1 computed 10:55 before the
+  registration; the L3 replays were written 11:00-11:09 by their file times). L1, live rule: Port
+  $50 1.1 fills a week, 78% of weekdays without a fill; Port $50 high risk 3.4 a week, 37%, longest
+  gap 31 days; Port $100 2.9 a week, 55%; Port $100 high risk 4.1 a week, 25%. Under the simulated
+  rule Port $50 high risk had 3.7 a week and 33%: its waiting swing orders cost it about 7% of the
+  intraday fills. At the $5 budget 97-99% of the FX intraday fills fit, 33% of the gold ones and
+  11-24% of the swing ones. L2: the sim rule reproduces addendum I exactly (26% doubled, 59% out,
+  -81%; 28%, 60%, -81%). Live rule, 94 windows: Port $50 high risk 26% doubled, 54% out, median
+  -80%; Port $100 high risk 29%, 55%, -81%; Port $50 0% / 0% / 0% (-35% to +28%); Port $100 0% /
+  0% / +15% (-42% to +54%). The registered choice keeps both high-risk profiles as they are
+  (Port $50 high risk: intraday + swing 26% doubled against 23% for intraday alone; Port $100 high
+  risk: intraday 29% against 22%). Two slots, reported: more fills (5.7 a week for Port $50 high
+  risk) and worse odds (20% doubled, 70% out). L3: neither stop width passed. Control (target
+  1.9x, stop 1x): traded -0.033R (t -1.3) / +0.046R (t 1.0), untuned -0.036R / -0.087R. Stop 1.5x:
+  +0.001R a trade against the control in training (t 0.1), +0.002R in validation (t 0.0), untuned
+  +0.005R / +0.007R. Stop 2x: -0.016R (t -0.6) / -0.007R (t -0.2) on the traded instruments,
+  untuned +0.018R (t 1.0) / +0.045R (t 1.4). No variant is above 0R in training. The rule's stop
+  and target stay. 2025-2026 was not read. Built whatever the outcome: the tally of why each round
+  ended (domain/round-tally.ts, GET /gold/why), how often each Port profile trades in its
+  description with the live-rule figures, and a no-order notice once a day per reason instead of
+  one per round under the heading of a sent order.

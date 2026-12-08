@@ -255,6 +255,12 @@ The paths are unchanged, because zTraderActor and external scripts call them. `A
 surrounding whitespace and must then be at least 32 characters. The key is compared in constant time.
 
 - `/gold/*`, `POST /orders`, `GET /history`, `GET /history/stat`, `/api/v1/klines/*`
+- `GET /gold/why?day=YYYY-MM-DD` (today when the day is left out; also `GET /api/dashboard/why` for a
+  signed-in viewer) says why the bot did or did not trade on a UTC day: `{ day, rounds, eligible, orders,
+  headline, modes: [{ mode, rounds, eligible, orders, reasons: [{ kind, label, count, instruments, example,
+  last_at }] }], days, today, loop_enabled }`. `eligible` counts the rounds in which the mode was allowed
+  to trade (inside its window, market open); `reasons` are most frequent first; `days` are the days it can
+  answer for (14 at most).
 - `GET /gold/risk-profiles` lists the risk profiles and `POST /gold/risk-profiles/apply { "id": "builtin:port100" }`
   applies one, exactly as the dashboard does (limits, AI, rules, selection, marker; the loop is not started). With
   `POST /gold/automate` this sets a server up without opening the dashboard.

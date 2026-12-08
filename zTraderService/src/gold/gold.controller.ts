@@ -101,6 +101,12 @@ export class GoldController {
         return this.goldAutomateService.getStatus();
     }
 
+    /** why the bot did or did not trade on a UTC day: GET /gold/why?day=2026-12-07 (default: today) */
+    @Get('why')
+    why(@Query('day') day?: string) {
+        return this.goldAutomateService.why(typeof day === 'string' ? day : undefined);
+    }
+
     /** activity feed สำหรับ dashboard: GET /gold/activity?after=<lastId> */
     @Get('activity')
     activityFeed(@Query('after') after?: string) {
