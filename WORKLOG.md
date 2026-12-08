@@ -1,0 +1,921 @@
+# Z-Trader work log
+
+A complete record of the work done on Z-Trader from the first commit (29 Oct 2026) to 4 Dec 2026, written for
+the owner and for engineers who join later. It says what the system is, how to run it, what was researched and
+what came out, every change made to the bot and why, the defects fixed, how to test, deploy and go live, the
+operating rules, and what is still open.
+
+All times are Bangkok time (+07) unless marked otherwise. New York time is written "NY" or "New York". R is a
+multiple of the stop distance of a trade (a trade that hits its stop loses 1R). "t" is the t-statistic of a mean.
+
+Sources: the git history of `main`; `zTraderService/docs/` (strategy-research.md, go-live.md, deploy.md,
+api.md, ta-tuning.md, breakout-entry.md); `zTraderService/tools/research/plan.md`;
+`zTraderService/src/risk-profiles/built-in-profiles.ts`; `zTraderService/README.md`; and the working notes kept
+outside the repository. Where something comes only from those notes and could not be checked in the repository,
+this document says so.
+
+---
+
+## Contents
+
+1. [The short answer](#1-the-short-answer)
+2. [What the system is](#2-what-the-system-is)
+3. [Running it locally](#3-running-it-locally)
+4. [Timeline](#4-timeline)
+5. [Research method](#5-research-method)
+6. [Every research round and its result](#6-every-research-round-and-its-result)
+7. [Every change to the bot](#7-every-change-to-the-bot)
+8. [The risk profiles](#8-the-risk-profiles)
+9. [Settings added during this work](#9-settings-added-during-this-work)
+10. [Defects fixed](#10-defects-fixed)
+11. [The DEMO record and what ran when](#11-the-demo-record-and-what-ran-when)
+12. [Tests](#12-tests)
+13. [Deploying and going live](#13-deploying-and-going-live)
+14. [Operating rules](#14-operating-rules)
+15. [Open items and known limitations](#15-open-items-and-known-limitations)
+16. [Where things are](#16-where-things-are)
+
+---
+
+## 1. The short answer
+
+**Nothing done so far has raised the bot's expected profit.** That is the plain result of every research round
+from 27 Nov to 3 Dec 2026:
+
+- 115 trading rules from the published literature were registered before they were run and tested on nine years
+  (2018-2026) of the broker's own 5-minute bars on 31 instruments. **None passed.**
+- The bot's own rules have no measured edge either. Over 2018-2026: scalp -0.044R a trade (t -2.2, the one
+  setup measured as losing), intraday about 0R, swing about +0.02 to +0.05R (not distinguishable from zero),
+  position never filled. Before costs the entries make about 0R; commission and spread take 0.04-0.05R from
+  every scalp and intraday trade.
+- 148 registered comparisons of management, confidence gating, cost filters, exit shapes, order clean-up,
+  waiting times and trading windows: **none passed** as an improvement of the result.
+- Nearer targets raise the share of winning trades (to 64-87%) at the same or a lower mean result. "More green
+  trades" is not "more profit".
+- The only things with a known sign are costs: scalp switched off (the measured loser), the swap of a swing
+  trade's side, and the commission rate (the owner's to negotiate with the broker).
+
+What the work did achieve: the bot now does what its rules say (a long list of order-path defects fixed), it
+leaves no order behind without a reason, it carries risk set-ups for $50 and $100 accounts with their odds
+written on them, a profile now sets up the whole bot in one step, and the service can run unattended on a
+server (self-renewing broker token, bounded archive, optional loop resume). None of that is an edge, and the
+documents say so.
+
+`docs/go-live.md` states the consequence: **the expected result of a real account is a slow loss to costs.**
+
+---
+
+## 2. What the system is
+
+Z-Trader trades gold (XAUUSD) and three FX majors (EURUSD, GBPUSD, USDJPY) through the cTrader Open API. It
+trades a cTrader **DEMO** account. LIVE needs two explicit switches (`CTRADER_ACCOUNT_MODE=LIVE` **and**
+`CTRADER_ALLOW_LIVE=true`); with only the first the service refuses to boot.
+
+One repository, `~/project/Z-Trader`, branch `main`, two applications side by side:
+
+| Folder | What it is | Port |
+|---|---|---|
+| `zTraderService/` | **The core.** NestJS 12 + TypeScript (strict). Rule-based TA engine per mode (scalp, intraday, swing, position) with an optional AI layer (TA only / TA → AI confirm / TA + AI lead / AI only; Gemini or Claude) under code-enforced guards; a multi-instrument scheduler; risk limits and risk profiles; an archive of every analysis round with the configuration it ran under; an audit log; a React 19 trading-terminal dashboard (MUI + TanStack, live charts from cTrader or TradingView) with multi-user auth (viewer / operator / admin, and a fully simulated demo role). It owns the only connection to the broker and to MongoDB. | 6500 |
+| `zTraderActor/` | **Optional, legacy.** Express + socket.io app that runs the older Sonic/Scalper strategy loop and a small operator UI. No users or broker credentials of its own: it verifies users through the service (`POST /api/v1/auth/verify`), reads market data from it and sends orders through the service's machine API. The service dashboard's Strategy page can start, stop and watch its loop through API-key routes on the Actor. | 3000 |
+
+```
+Browser ──session cookie + CSRF──▶ zTraderService :6500 ──protobuf over WSS──▶ cTrader Open API (DEMO)
+                                     │   ▲                └──────────────────▶ MongoDB (users, sessions, audit,
+                                     │   │ x-api-key                            orders, trade ledger, profiles)
+                     x-api-key,      ▼   │                 optional: Gemini / Claude, Telegram, Yahoo Finance,
+                     ACTOR_URL   zTraderActor :3000        RSS headlines, TradingView (chart only)
+```
+
+Key properties:
+
+- **One instance only.** The trading loop, the broker socket, pending approvals and per-day counters live in
+  the process. Two instances on one account double-trade.
+- **Browsers use session cookies only; machines use `x-api-key`.** The key is never accepted by the dashboard
+  API and a session cannot call machine routes.
+- **On-disk state** (must survive restarts): `data/runtime-settings.json` (risk settings, the loop's selection
+  of modes and instruments, profile marker), `data/day-state.json` (today's first-break signals, breakouts
+  placed and scalp count), `data/ctrader-token.json` (the renewed broker token pair, mode 0600),
+  `data/loop-state.json` (only used with `GOLD_RESUME_LOOP=true`), `order.log`, and `archive/<mode>/` (every
+  analysis round as JSON, gzipped after a day).
+- **Trading logic layout** (`zTraderService/src/gold/`): `domain/` (instruments, playbooks, session gate,
+  working orders, exit shape, swap, time exit, rule defaults, trade schedule, ticks), `analysis/` (TA engine;
+  every measured rule value is in `TA_TUNING` in `gold-ta.service.ts`), `ai/`, `records/`, and
+  `gold-automate.service.ts` (scheduler, guards, sizing, order placement, position manager).
+- **Versions**: service and web 1.1.0, Actor 2.1.0, Node.js 26 LTS (26.13.1 or later). The build label
+  `v1.1.0 · <commit>` is shown on every screen and in the first log line.
+
+The terminal UI (OpenTerminalUI layout as a design reference, MIT) is documented in `zTraderService/docs/ui.md`.
+The record written with every round and order (`config_hash`, risk profile, limits, AI settings, guards,
+sizing) is documented in `zTraderService/docs/round-records.md`.
+
+---
+
+## 3. Running it locally
+
+The laptop is the development machine and, until a server takes over, the machine that runs the DEMO bot.
+
+### Start checklist ("start 6500")
+
+1. **MongoDB** on 127.0.0.1:27017. It is not under brew services:
+   `(nohup mongod --config /opt/homebrew/etc/mongod.conf >/dev/null 2>&1 &)`.
+2. **Service** on :6500, from `zTraderService`, detached so it outlives the terminal session, and without
+   inheriting any Anthropic key from the shell:
+   `(nohup env -u ANTHROPIC_API_KEY npm start >> /tmp/zt-service.log 2>&1 &)`.
+3. **Actor** on :3000: `(cd zTraderActor && nohup env -u ANTHROPIC_API_KEY npm start >> /tmp/zt-actor.log 2>&1 &)`.
+   The service finds it through `ACTOR_URL`.
+4. **Keep the Mac awake** while the loop may run: `caffeinate -ims -w <service pid>`.
+   `caffeinate -i` does **not** stop lid-close sleep (on 28 Nov the lid was closed on battery at 00:45 and the bot
+   was offline until 09:11). When rounds are missing, check `pmset -g log` for sleep before blaming the rules.
+5. **Check** `GET /gold/status` (API key): signed in to cTrader, **loop off**. Starting the service never starts
+   the loop. To set what the loop will trade without starting it:
+   `POST /gold/automate {"enabled": false, "modes": [...], "instruments": [...]}`.
+
+A helper script, `~/project/Z-Trader/.local/zt-restart.sh` (git-ignored), does build + stop + start + caffeinate
+and never touches the loop. It was moved out of `/tmp` on 3 Dec because a reboot empties `/tmp`; after a reboot
+both the service and the Actor are down and must be started again.
+
+Practical notes:
+
+- The old node process can take about 30 seconds to exit after `kill -TERM`.
+- Machine routes have no prefix (`POST /gold/automate`, `GET /gold/status`); only klines live under
+  `/api/v1/klines`.
+- When printing service log lines, mask home paths (the "Restored settings from ..." line contains one) and drop
+  any line carrying the account id.
+- Restarting mid-session is safe since 27 Nov: today's first-break signals, breakouts placed and scalp count are
+  restored from `data/day-state.json`.
+- After a restart, read the `swap for <KEY>` log lines (broker swap rates). On 3 Dec they matched the ledger:
+  USDJPY long +0.82 / short -1.71, GBPUSD -0.40 / -0.41, EURUSD long -0.79 / short +0.12 pips a night. XAUUSD is
+  reported in 0.01 "pips" and is ignored by the plausibility check.
+- **Disk.** The disk filled on 27-29 Nov (mongod aborted, then the service crashed with ENOSPC). Growth on the
+  bot's side: `zTraderService/archive/` (about 200 MB a day with the loop on, before housekeeping) and the mongod
+  log under `/opt/homebrew/var/log/mongodb/`. If :6500 is down, check `df -h` and the tail of
+  `/tmp/zt-service.log` first. The laptop is configured to keep its archive (rather than delete rounds after 30
+  days), as `docs/deploy.md` recommends for a machine whose archive feeds the regression suite. **On 4 Dec the
+  disk had only about 200 MB free**: see section 15.
+
+### First-time set-up (from the README)
+
+```sh
+cd zTraderService
+npm ci && npm --prefix web ci
+cp .env.example .env            # MONGO_URI, API_KEY (openssl rand -hex 32), cTrader credentials
+npm run build                   # API (dist/) + dashboard (web/dist/)
+npm run user:create -- --username <name> --role admin --name "Admin"   # or BOOTSTRAP_ADMIN_* once
+npm start                       # http://localhost:6500
+```
+
+Back up `.env` to `~/project/Z-Trader/.local/env-backup/` before editing it. `.local/` also holds git bundles of
+the old source repositories, research outputs and logs; it is git-ignored.
+
+### Verify in a copy, never in the live folder
+
+`nest build` deletes `dist/` first, so **never build in `zTraderService` while the service runs**. Verify every
+change in a temporary copy:
+
+```sh
+V=/tmp/zt-verify-<name>; S=~/project/Z-Trader/zTraderService
+rsync -a --exclude node_modules --exclude /dist --exclude /archive --exclude /data --exclude '*.log' \
+      --exclude .env --exclude /web/node_modules --exclude /web/dist $S/ $V/
+ln -s $S/node_modules $V/node_modules; ln -s $S/web/node_modules $V/web/node_modules
+(cd $V && npx nest build && npm run typecheck && npx eslint "src/**/*.ts" "test/e2e/**/*.mts" \
+   && npm run test:instruments && npm run test:e2e && npm --prefix web test)
+```
+
+Use a subshell for the copy (never `cd` into it in the main shell, or it cannot be removed afterwards). Build the
+real tree only right before a restart that the owner asked for.
+
+---
+
+## 4. Timeline
+
+Every commit on `main`, oldest first. Two commits whose short hash is made of digits only are listed without
+their hash (marked "n/a"); find them with `git log --oneline` by date and title.
+
+| Date | Commit | What |
+|---|---|---|
+| 29 Oct | 7d7c84b | Initial commit: zTraderService and zTraderActor in one repository. |
+| 30 Oct | fb84172 | Terminal dashboard (MUI + TanStack): Launchpad workspaces, live chart (cTrader or TradingView, SSE), bot operations, risk profiles (built-in + saved, apply with before/after confirmation), risk limits form, AI settings (ai_only mode, Gemini/Claude choice, strictness that only tightens), Strategy page for the Actor, users/audit/account pages. Rate limiter for cTrader history requests; loss-cooldown guard fails closed; every round and order records its configuration with a `config_hash`. |
+| 30 Oct | n/a | Node.js 26 LTS, dependency patch updates, `npm audit` 0 vulnerabilities. |
+| 31 Oct | 55c6f92 | Coolify: one deployment, one domain (root `docker-compose.yml`: service public, mongo and actor internal). |
+| 31 Oct | 6e573f7 | Demo role: every screen and button, nothing real happens (simulated AI, no orders, no broker writes). |
+| 3 Nov | 8a4b543 | Loop safety after a DEMO incident (the same GBPUSD BUY LIMIT re-sent every 5 minutes; scalp and intraday both sent EURUSD at one price, all filled): duplicate guard (same side, entry within 3 pips), fail closed when the broker cannot be read, `POST /orders/close-all`; session gate in `domain/session-gate.ts` with one "NO TRADING — <reason>" log line; trade ledger in MongoDB; live positions and quotes. |
+| 10 Nov | 902a968 | Range breaks (scalp #2 / intraday #2) enter **with** the break (STOP past the closing bar) instead of a resting LIMIT at the edge; London only; gold scalp off; cTrader sign-in watchdog. Evidence: 53 DEMO orders, 0 wins. |
+| 10 Nov | 8bd7b4c | Coolify fix: API key from the documented `SERVICE_PASSWORD_64_APIKEY` generator; explicit healthcheck. |
+| 13 Nov | n/a | Trade only the first range break per instrument, mode, side and day; the AI may not veto breaks on level rules. |
+| 13 Nov | 81ca2c9 | Range breaks keep their measured levels; AI doubt sizes them down (half / quarter) instead of vetoing. Fix: an unchanged CONFIRM was rejected by an R:R recomputed from rounded prices. |
+| 27 Nov | 59b4344 | Entry rules retuned on 13 months of broker bars (sweep off, scalp #2 stop 4×ATR, intraday EMA filter halves instead of blocks, swing target not capped at the leg extreme, USDJPY Tokyo scalp window removed). `GET /api/v1/klines` takes `to`. |
+| 27 Nov | 771cf19 | Today's breakout memory survives a restart (`day-state.json`). |
+| 27 Nov | 9d005b3 | Build version on every screen; `POST /orders/close-positions` closes only the listed positions. |
+| 27 Nov | bc23fe3 | Node 26.13.1, minor/patch updates (same majors), placeholder API key refused. |
+| 28 Nov | 00bb0b0 | cTrader message numbers fixed: SL/TP amend, order cancel and trader request had been sent with the wrong payload types since the first commit (break-even and trailing never worked). |
+| 29 Nov | 15acaec | Gzipped archive rounds readable under their plain name; large broker answers logged by size (a history download had written gigabytes to the log). |
+| 29 Nov | cab4c9c | Nine-year research harness (`tools/research/`), 109 registered rules: none passed. |
+| 29 Nov | 3b30f56 | The one test-period run (FOMC days, addendum C): failed. Scalp switched off on the DEMO loop. |
+| 30 Nov | 6e439b4 | Stop-loss hits labelled SL, not MANUAL. Addendum D (monthly momentum): failed. |
+| 1 Dec | 916e414 | Trade-window badge and 24-hour schedule on the dashboard; the quote strip keeps all four instruments. |
+| 1 Dec | 22d3606 | Nine order-path defects fixed; scalp time exit (flat 16:50 NY). Addendum E (management, confidence gate): failed. |
+| 1 Dec | e2df451 | Swap check for swing/position; exit shape per mode. Addenda F and G (cost, swap, exit levers): failed. |
+| 2 Dec | 47e33e1 | Stale and unattended waiting orders cancelled. Addendum H. |
+| 2 Dec | 7976eef | Profiles for $50 and $100 accounts, a profile may carry a strategy, account floor, the loop's selection survives a restart. Addendum I. |
+| 2 Dec | 7ca6323 | Wait cap: a swing setup that has waited 12 hours is dropped. Addendum J. |
+| 2 Dec | d66791b | The December rules are on by default; a blank setting means the default, not "off". |
+| 2 Dec | 3a2dbcb | The cTrader token renews itself; archive housekeeping; `docs/go-live.md`. |
+| 2 Dec | 79c3199 | A profile is the whole set-up (AI check on in every profile); machine profile routes; deselected orders cancelled; `GOLD_RESUME_LOOP`. |
+| 3 Dec | b782793 | Addendum K: the intraday window measured on nine years; no other time of day passes. No behaviour change. |
+
+Every push goes to two GitHub repositories with identical trees (section 14). On 4 Dec `main` was clean and in
+step with its remote at b782793.
+
+---
+
+## 5. Research method
+
+The owner repeatedly asked for rules that fill more often and win more. The method that grew out of that is now
+the standard for any change to a rule or a setting:
+
+1. **Data: the broker's own bars.** 5-minute bid bars, January 2018 to November 2026, 31 instruments (16 FX
+   pairs, XAUUSD, XAGUSD, two oils, nine index CFDs, BTCUSD, ETHUSD), fetched through the running service with
+   `tools/research/fetch_deep.py` into `zTraderService/data/research-history/` (git-ignored, about 350 MB).
+   The earlier 13-month set (11 symbols) is in `data/replay-history/` (`tools/replay/fetch_history.py`).
+   Hammering M1 history got `BLOCKED_PAYLOAD_TYPE` from the broker; every history request carries `to=`.
+2. **Two tools.**
+   - `tools/replay/ta_replay.js` replays **the bot's own TA engine as built** over the history, with the bot's
+     sizing, management, costs and (since 1 Dec) its exit shapes, stale-order cancels, wait caps, windows and
+     stacking (`--max-open 4` mirrors the live loop: several positions of one mode and the 3-pip duplicate
+     guard). Regression check after touching it: scalp 2024 with `--scalp-flat off` must give 335 fills, +3.7R.
+   - `tools/research/` is a plain-Node backtest harness for new rules: strategies only emit signals, the
+     simulator fills them and runs the exits. Costs: spread inside prices (ask = bid + spread), spread ×5 in the
+     16:55-18:05 NY rollover window, stop slippage half a spread, commission 0.006% for FX and metals,
+     financing per night; stop before target in the same bar. Every strategy is tested for look-ahead on real
+     bars. Statistics: day-block bootstrap, Benjamini-Hochberg false-discovery rate.
+3. **Splits.** Training 2018-2022, validation 2023-2024, test 2025-2026. `run.js` refuses the test years without
+   `--unlock-test`. **The test years are spent**: they were opened once on 29 Nov (addendum C), and later
+   addenda (G, and the by-products of H and J) read 2025-2026 fills. Any further run on them must be registered
+   as one run for one fixed variant and labelled as no longer blind.
+4. **Pre-registration.** The rule, the data, the pass condition and what will be reported are written into the
+   plan before anything is computed (`.local/research/hypotheses.md`, copied to
+   `zTraderService/tools/research/plan.md`), with the time read from the system clock. A rule that fails stays
+   failed; results may not change a rule, a parameter or the pass rule.
+5. **Pass rule** for a new rule (per variant, pooled over its primary instruments): training mean R > 0 with
+   bootstrap one-sided p < 0.05 and positive on at least 60% of instruments; validation mean R > 0 under
+   Benjamini-Hochberg q = 0.10 over every registered variant, and still positive with the spread doubled; then
+   one test-period run. Change requests to the bot's own rules get an addendum with their own registered
+   condition, always checked on the traded instruments **and** on seven pairs the rules were never tuned on
+   (`--clone`: AUDUSD, NZDUSD, USDCAD, USDCHF, EURGBP with the EURUSD rules; EURJPY, GBPJPY with the USDJPY
+   rules).
+6. **Judge by the full replay.** Never judge an exit or management variant by re-simulating saved trades one by
+   one: the exit decides which later entries are taken. Addendum G looked like +0.097R with 84% wins and every
+   year positive trade by trade; the full replay gave +0.005R (t 0.5).
+7. **Report plainly.** The first lines of every answer say what raised expected profit and what did not. A bug
+   fix or a risk control is never presented as profit. When the owner asks for more risk, give the odds
+   (share doubled, share wiped out, median) and let the owner choose.
+8. **Record.** Results go into the plan (with the clock time), into `docs/strategy-research.md`, and into the
+   working notes.
+
+Heavy jobs run one at a time under `nice`, keeping total CPU under 75%.
+
+---
+
+## 6. Every research round and its result
+
+### 6.1 Before the nine-year research
+
+**30 Oct - 10 Nov: entering with the break** (`docs/breakout-entry.md`). On DEMO 30 Oct - 9 Nov: 2,237
+analysis rounds, 203 with a setup, 53 orders sent, 16 filled (5 distinct setups, the rest duplicates), **0 wins**
+(EURUSD -$516, GBPUSD -$755). A resting LIMIT at the Asian-range edge fills exactly on the breakouts that fail.
+A 60-day replay on free 5-minute data favoured a STOP past the breakout close in London (+0.15 to +0.35R) and
+showed losses in the New York overlap. Changed on 10 Nov (902a968). A further 360 rounds (16%) had run "cTrader
+not authorized": the cause of the sign-in watchdog.
+
+**10-13 Nov: the AI on range breaks.** Three London sessions: 31 range-break signals, the AI (strict) vetoed 28,
+2 orders went out. On real bars the first signals would have filled 8 times: 6 targets, 2 stops, +9.4R; the AI let
++1.8R through, mostly by applying a "target must not cross the next figure / prior-day level" rule that is not
+part of the measured strategy. `tools/replay/ai_assist_replay.js` re-asked Gemini all 31 signals (240 calls); the
+replay reproduced the live verdicts 29/31. With the new rules block and code (81ca2c9): 31/31 confirmed, all 11
+first signals traded, both losers sized at a quarter; an injected CPI headline still vetoed. 242 rounds (20%)
+were again "not authorized": the Mac was asleep 05:00-15:00.
+
+**27 Nov: 13 months of broker bars** (`docs/ta-tuning.md`). The question was whether the rules were too strict
+to fill. Answer: **no** — at full uptime the old rules made about 14 fills a week; the bot had simply been
+offline for 8 of 10 London sessions (13-26 Nov). Only swing and position were too strict by construction (target
+capped in front of the leg extreme, then R:R ≥ 2 demanded). Findings: the sweep setup lost 0.69R a trade (t -4.7);
+the 5-minute break -0.08R; the 15-minute break about 0 (gold +0.38R, EURUSD +0.20R); swing about 0. The +0.3 to
++0.45R of the 60-day study **was not confirmed** (free data with narrower bars, inside the best four months).
+Changes (59b4344): sweep off; scalp #2 stop 1.4 → 4×ATR(5m) (-0.09R → +0.05R on the traded pairs, -0.23R →
+-0.13R on seven others); intraday 1h EMA filter halves size instead of blocking; swing target no longer capped;
+USDJPY Tokyo scalp window removed. Also on 27 Nov: four DEMO positions were opened by `GET /api/v1/klines` calls
+made without `to` (section 14).
+
+### 6.2 The nine-year research (29 Nov onwards)
+
+Plan registered 29 Nov 15:00. Numbers below are the full replay or the registered run as stated.
+
+**F0 — the bot's current rules, 2018-02 to 2026-11** (`ta_replay.js`, one position at a time)
+
+| Setup | Fills | A week | Per trade | t |
+|---|---|---|---|---|
+| scalp #2 (EURUSD, GBPUSD, USDJPY) | 2,974 | 6.5 | -0.044R | -2.2 |
+| intraday #2 (+ XAUUSD) | 4,000 | 8.7 | +0.002R | 0.1 |
+| swing | 549 | 1.2 | +0.05R | 1.1 |
+| position | 0 of 2,690 orders | 0 | - | - |
+| scalp #2 before 27 Nov (sweep on, 1.4 ATR stop) | 4,144 | 9.0 | -0.22R | -11.5 |
+| seven untuned pairs: scalp / intraday / swing | 6,605 / 7,334 / 1,144 | | -0.08 / -0.05 / -0.07R | -5.9 / -3.6 / -2.0 |
+
+With stacking as the live loop allows (`--max-open 4`, measured later): swing +0.019R (t 0.7) at 3.8 trades a
+week; by period +0.056R (2018-22), -0.016R (2023-24), -0.036R (2025-26). Per-instrument tuning is not supported
+(no instrument has t ≥ 2 in both training and validation); no regime filter held on the untuned pairs.
+
+**The registered rounds**
+
+| Round | Registered | Question | Result | Bot change |
+|---|---|---|---|---|
+| Plan (86 variants) | 29 Nov 15:00 | Time-of-day and fix flows, gotobi, month-end, Asian-session reversal, weekend gap, index ORB, intraday momentum, IBS/RSI(2), turn of month, Asian band fade, round numbers, daily channel. | None passed training + validation. Five passed training at account costs (six at broker average spreads); none validation. Index ORB +0.085R before spread, -0.032R after (7,110 trades). | None. |
+| A (10, post hoc) | 29 Nov 15:07 | Exits at 16:55 NY paid the rollover spread: re-run with 16:50. | Post-London -0.020R (t -6.4); weekend gap failed. | None. |
+| B (13) | 29 Nov 15:18 | Rules the plan left out: FOMC days, gotobi after the fix, month-end hedge flow, Tokyo fix, up-day reversal. Family now 109. | None passed. Closest: FOMC days, train +0.182R (p 0.068), validation +0.368R. | None. |
+| C (1 run) | 29 Nov 16:43 | The single test-period run, for the closest rule (long AUDUSD/NZDUSD from 16:00 NY the day before an FOMC statement to 16:00 on the day). | **Failed all three conditions**: 2025-2026 30 trades, 27% wins, **-0.423R** (t -3.7); held-out USD pairs -0.348R; p over 2018-2026 0.156. | Not added. Scalp switched off on the DEMO loop the same day. |
+| D (6) | 30 Nov 21:49 | Monthly time-series momentum (31 instruments) and currency cross-sectional momentum (7 USD majors), 1/3/12 months. Family 115. | All 6 failed training (best -0.007R); not significant even before financing. A first run skipped every other month (exit on the next entry's bar); corrected and re-run, still failed. | None. |
+| E (27) | 1 Dec 18:38 | What the code does after the entry (8 management variants on the bot's 17,931 replayed entries) and the minimum-confidence-7 / companion gate. Family 142. | None of 27 passed training. Break-even changes the win rate, not the result (scalp 40% → 49% at the same -0.052R). TA confidence and companion alignment are uninformative. Before costs scalp -0.001R, intraday +0.017R (training); cost 0.05R a scalp, 0.04R an intraday trade, mostly commission. A same-day flat time for scalp costs nothing measurable. | Scalp time exit added (tidiness, not edge); nine defects fixed. |
+| F (6 + 2 descriptive) | 1 Dec 20:03 | Levers with a mechanical reason: skip the costlier half of trades (F1), swap on swing trades (F2), nearer targets (F3). Family 148. | F1 failed: no cheaper half is green. F2: swing trades are held 7-10 swap nights; USDJPY long earns about +0.07R a trade, GBPUSD pays about 0.025R. F3: win rate rises to 64-85%, mean R the same or lower — except swing with target 0.5R / stop 2R, which looked positive. | Swap read at start-up and a swap check; exit shape per mode. |
+| G (1 run) | 1 Dec 20:05 | The swing 0.5:2 exit, one run on 2025-2026. | Passed trade by trade (+0.093R, 84% wins) — then **the full replay: +0.010R (t 0.5) one at a time, +0.005R (t 0.5) with stacking**, against +0.019R for the standard exit. The profit came from which entries were kept. **Dropped as an edge.** | The 0.5:2 swing exit kept as a cosmetic option (more green trades, same mean), not as an edge. |
+| H | 2 Dec 16:03 | Are fills from orders the rule no longer proposes worse? Does cancelling them cost? | 26% of swing fills came from such orders; not measurably worse (-0.020R, t -0.3). Cancelling: about 11% fewer fills at the same mean. By the pre-fixed decision the cancel goes in. The two orders that prompted this were not stale; the unattended part was 16 hours with the loop off. | Stale-order cancel; cancel on stop. |
+| I | 2 Dec 17:09 (aim changed 17:11, before any number) | Risk profiles for $50 and $100 accounts; the owner accepts risk if it is clear. | At 0.01 lot the budget decides which trades are taken, not their size. 94 one-year runs: at 2-3% a trade none doubled and none went out; at 5% the $50 account went out in 53% of the 2018-22 runs; at 10% out 87% (2018-22); at 20%+ out 92-98%. More risk bought wipe-outs, not doubling. | Four Port profiles, account floor, persisted selection. |
+| J | 2 Dec 17:56 | How long may a setup wait for its fill? | 71% of swing fills come within 1 hour of the setup's first proposal, 91% within 12 hours. Late fills were **not** worse (6 h+ vs younger: +0.061R training, -0.228R validation). Cap set at the 90% point, 12 h: 4% fewer fills, result unchanged within noise. | Wait cap, swing 720 minutes. |
+| K | 3 Dec 22:15 | Should intraday trade outside 02:30-07:00 NY? | **None of five windows passed.** Every wider window adds trades at -0.02 to -0.13R each (untuned -0.05 to -0.12R, t about -2); New York alone is 0R on the traded instruments and -0.06 to -0.10R on the untuned; the 05:00-07:00 trades are not worse. Whole replay vs current window: to 08:00 -31.3R / -3.8R, to 11:00 -35.6R / -7.4R, to 16:50 -29.3R / -10.5R. | None. The window stays. |
+
+**Details worth keeping**
+
+- *FOMC by year* (R summed over two pairs): -0.9 in 2018, then +2.5, +5.1, +1.4, +6.1, +7.2, +4.5 in 2019-2024,
+  then -4.4 in 2025 and -8.3 in 2026. A good training and validation record was not enough evidence.
+- *Win rate against expectancy*: twelve variants won 60-81% of their trades; none had a measured edge. With a
+  0.5R target and a 1R stop a rule must win about 67% plus costs just to break even.
+- *Where the money goes* (training / validation, traded pairs): scalp net -0.052 / -0.082R, cost 0.050R, before
+  costs -0.001 / -0.033R; intraday net -0.024 / +0.067R, cost 0.040R, before costs +0.017 / +0.107R; swing net
+  +0.050 / +0.059R, cost 0.011R. At the Balanced size roughly $70-90 a week in costs on a weekly swing of about
+  $600-700 either way: a green week is a little less likely than a coin flip.
+- *What a nearer target costs, full replay with stacking, 2018-2026*: intraday rule 47% wins -0.008R; 0.5:1 67%
+  -0.040R (t -3.7); 0.5:2 79% -0.033R (t -4.1). Swing rule 51% +0.019R; 0.5:2 81% +0.005R; 0.33:2 87% +0.005R.
+  Intraday pays about 0.03R a trade for a near target; swing does not measurably.
+- *Wait-cap totals* (traded, training / validation): none +47.0 / -27.7R; 24 h +41.3 / -22.0R; 12 h +37.4 /
+  -24.0R; 6 h +35.0 / -17.9R. Orders sent fall from about 60,000 to 23,000 over nine years at 12 h.
+- *Small accounts, one trade at 0.01 lot* (median replayed stop): intraday $2.20 EURUSD, $3.02 GBPUSD, $2.16
+  USDJPY, $7.73 XAUUSD; swing $8-11; swing with the 0.5:2 exit $16-22. Costs alone are about $0.09 a trade,
+  roughly 10-14% of such an account a year at one to three trades a week. The DEMO account has 1:1000 leverage
+  (0.01 lot EURUSD ties up about $1.1; at 1:30 it would be $36).
+
+Not in any replay: the AI's decisions, the companion step (only a proxy without US10Y and VIX), news blackouts
+beyond fixed windows, holidays, historical tick spreads.
+
+---
+
+## 7. Every change to the bot
+
+Grouped by topic, with the commit and date each went in. "Live since" refers to the laptop service (section 11).
+
+### 7.1 Entries and the AI (10-27 Nov)
+
+- **Range breaks enter with the break** (902a968, 10 Nov). Scalp #2: STOP 0.1×ATR past the first 5m close beyond
+  the edge, valid 2 h; intraday #2: STOP 0.05×ATR(1h) past the last closed 15m bar, valid 2 h. Sent at market if
+  price is already through, skipped if it ran more than 25% of the stop distance. Scalp window 02:00-05:00 NY
+  (London only); new intraday entries 02:30-07:00 NY. RVOL ≥ 1.2 adds confidence instead of vetoing. Gold scalp
+  off (`GOLD_MODES_XAUUSD=scalp,intraday` brings it back).
+- **First break only** (13 Nov, commit "trade only the first range break"): a range break is a trade only on its first signal per instrument,
+  mode and side per UTC day.
+- **AI on range breaks** (81ca2c9, 13 Nov): `src/gold/ai/range-break-rules.ts` is appended to every system
+  prompt; on a range break the code keeps the measured levels, cancels only for `major_news` / `data_error`, and
+  turns any other doubt into half size (normal / strict) or quarter size (very strict / maximum).
+- **The AI no longer originates trades.** "Lead" mode could open a trade the rules did not find (EURUSD, 27 Nov,
+  -$217). The mode has been "assist" (confirm, tighten or veto a rule's trade only) since 27 Nov 15:56 UTC.
+- **Retune of 27 Nov** (59b4344): see 6.1.
+- **Day state survives a restart** (771cf19, 27 Nov).
+
+### 7.2 Order handling (3 Nov - 2 Dec)
+
+- **Duplicate guard** (8a4b543, 3 Nov): no new order when the same side and an entry within 3 pips is already
+  pending or open (`domain/working-orders.ts`); fail closed when the broker cannot be read. Fixed on 1 Dec to see
+  resting STOP orders (defect list, section 10).
+- **One order at a time** (22d3606, 1 Dec): orders go out through a one-at-a-time queue, and the exposure caps
+  are read again from the broker at that moment, counting an order sent in the last 5 seconds.
+- **Broker answers handled by number** (22d3606): fills write their price; a refused order fails its record,
+  sends a Telegram message, writes an activity line, and gives the scalp slot back.
+- **Close only some positions** (9d005b3, 27 Nov): `POST /orders/close-positions {positionIds:[...]}`.
+  `POST /orders/close-all` flattens everything, the bot's own trades included.
+
+### 7.3 Time exit for scalp (22d3606, 1 Dec)
+
+A scalp position is closed at 16:50 New York on the day it was opened (`GOLD_SCALP_FLAT_ET`, `off` to disable).
+The ledger labels it TIME. Measured in addendum E as costing nothing (2024 replay: 341 trades, 22 closed for
+time, +6.2R against +3.7R without it — noise). It ends the overnight and weekend holds (a 27 Nov USDJPY scalp had
+stayed open until the Sunday reopen). Intraday, swing and position have no time exit. `ta_replay.js --scalp-flat`
+mirrors it.
+
+### 7.4 Swap check (e2df451, 1 Dec)
+
+The broker's swap rates are read and logged at start-up (`domain/swap.ts`). A swing or position trade is skipped
+when the swap of its side over a typical hold (7 nights swing, 20 position) costs more than
+`GOLD_SWAP_MAX_COST_R` (0.1) of the rule's stop distance. At the ledger's rates no GBPUSD trade and no USDJPY long
+is affected. It removes a known cost and cannot be replayed (no swap history). An unknown rate, or one of a size
+no swap has, judges nothing.
+
+### 7.5 Exit shapes (e2df451, 1 Dec)
+
+`GOLD_EXIT_<MODE>` = `<target>:<stop>` in multiples of the rule's stop distance (`domain/exit-shape.ts`). The
+lot follows the stop that is really sent, so the money at risk is unchanged; the order record, notification and
+archive show the levels sent. At the owner's request, swing on the DEMO went out with 0.5:2 from 1 Dec (about 80%
+of swing trades close green at the same mean); intraday kept the rule's exit because a near target costs it 0.03R
+a trade. Since 2 Dec the profile sets the exit (Conservative, Balanced, Aggressive: swing 0.5:2; Port and Micro
+profiles: the rule's own).
+
+### 7.6 Orders that lose their reason (47e33e1, 7ca6323, 79c3199; 2 Dec)
+
+- **Stale orders** (`GOLD_CANCEL_STALE`, default `swing,position`): a waiting swing or position order is
+  cancelled in the round in which the rule looked and no longer proposes that trade, or proposes the other side.
+  Nothing is cancelled when the rule could not look, or while the AI may place orders of its own.
+- **Unattended orders** (`GOLD_CANCEL_ON_STOP`, default true): with the loop off for five minutes, every waiting
+  entry order the bot placed is cancelled. Open positions keep their stop, target and management.
+- **Deselected orders** (79c3199): a waiting order of a mode or instrument that a change of selection leaves
+  behind is cancelled.
+- **Wait cap** (`GOLD_MAX_WAIT_MIN_<MODE>`, swing 720 minutes, others 0 = the rule's own validity): setup age
+  counts from the first round of an unbroken run proposing the same side at the same level (within 3 pips). At
+  the cap the order is cancelled and the setup is not sent again until the rule proposes another level or side.
+  The broker expiry is the earlier of the rule's validity and that moment, so it ends on time even if no round
+  runs. Scalp and intraday orders already live 2 hours; position has no replayed fills.
+- A cancelled order's record is marked CANCELLED with the reason.
+- **Defaults without settings** (d66791b): all of the above is on by default; a key present but blank means the
+  default. Switching a rule off takes saying so (`off`, `0`, `false`). Defaults live in
+  `src/gold/domain/rule-defaults.ts`.
+
+### 7.7 Account floor and small-account profiles (7976eef, 2 Dec)
+
+- **Account floor** (`GOLD_MIN_BALANCE_USD`, "Account floor" on the risk form): below it the loop opens nothing
+  new until the owner changes it. It is a brake, not an exit: it closes nothing.
+- **Four Port profiles** for $50 and $100 accounts, each in a lasting and a high-risk version, with the replay's
+  odds in their descriptions (section 8).
+- **A profile may carry a strategy** (modes and instruments). Applying it never starts the loop and is refused
+  while the loop runs (if it would change what the loop trades).
+- **The loop's selection** of modes and instruments is saved with the settings and survives a restart. Whether
+  the loop runs is never saved (unless `GOLD_RESUME_LOOP`, below).
+
+### 7.8 A profile is the whole set-up (79c3199, 2 Dec)
+
+- Choosing a profile sets everything in one step: limits and account floor, modes and instruments, the AI check,
+  and every order rule (exit shape and wait cap per mode, swap check, scalp time exit, stale / unattended order
+  clean-up). Nothing is left to `.env`; a profile overrides `.env` rule values.
+- All built-ins are in one file written to be edited: `src/risk-profiles/built-in-profiles.ts`
+  (`ai: AI_ASSIST | AI_ASSIST_STRICT | AI_OFF`, `rules: RULES_STANDARD | RULES_NEAR_SWING_TARGET`).
+  `test/profile-bundles.test.js` checks that every profile is complete and applies.
+- **The AI check is on in every profile**, at the owner's explicit request (2 Dec: the owner asked why the AI had
+  been switched off in the Port profiles and asked for it on). Its effect has never been measured — the replay
+  has no AI — and every check is a paid API call. It can only drop or tighten a trade the rules propose, so a
+  Port profile takes at most the trades behind its figures. Without the Gemini key a profile applies with the AI
+  off and says so. Do not switch AI off for research purity; state what is unmeasured instead.
+- The Port profiles keep the exits their replay ran (the rule's own). Until 79c3199 they had inherited whatever
+  the machine had (on the DEMO the near swing target, whose doubled stop costs $16-22 at 0.01 lot, more than any
+  Port budget).
+- The order rules can be read (`settings.rules`) and set through the settings body, one at a time or all by a
+  profile; the profile marker shows a rule or the AI changed by hand ("modified").
+
+### 7.9 Machine profile routes (79c3199, 2 Dec)
+
+`GET /gold/risk-profiles` lists the profiles; `POST /gold/risk-profiles/apply {"id": "builtin:port100"}` applies
+one exactly as the dashboard does (API key, audited; refused with 409 if it would change what a running loop
+trades). With `POST /gold/automate` this sets a server up without opening the dashboard.
+
+### 7.10 GOLD_RESUME_LOOP (79c3199, 2 Dec)
+
+`GOLD_RESUME_LOOP=true` (default off; read from the environment only): a loop that was running when the service
+stopped runs again when it comes back, and one that was stopped stays stopped (`data/loop-state.json`). It is
+announced in the log (`Loop resumed after a restart`), the activity feed and on Telegram. **For a server only;
+never set it on the laptop.** Before switching a server from DEMO to LIVE with it set, stop the loop first, or a
+loop left running on DEMO starts by itself on the real account.
+
+### 7.11 The cTrader token renews itself (3a2dbcb, 2 Dec)
+
+The access token lasts about 30 days. It used to be a static environment value; when it ran out the sign-in
+failed once a minute until someone exchanged the refresh token by hand (last done by hand on 30 Nov 2026).
+`CtraderTokenService` (`src/ctrader/ctrader-token.service.ts`) is now the one source of the token and the only
+code that renews it:
+
+- **When**: (a) cTrader rejects the token at sign-in (`CH_ACCESS_TOKEN_INVALID`, `OA_AUTH_TOKEN_EXPIRED`);
+  (b) a timer (one minute after start-up, then every six hours) renews a token whose known expiry is under five
+  days away. The expiry is known only for a token the service renewed itself. At most one attempt in ten minutes.
+- **Where**: the renewed pair is written to `data/ctrader-token.json` (mode 0600, git-ignored) **before** it is
+  used. A renewal rotates the refresh token, so from then on **the pair in `.env` is dead**; the store wins over
+  the environment. Exception: an `ACCESS_TOKEN` that differs from the one the environment held when the store was
+  written is tried first (the way to hand over a new pair).
+- **Reporting**: renewals and failures in the log and on Telegram, never with a token in the text.
+- **Request shape**: POST with a form body, the shape of the manual renewal that worked on 30 Nov.
+- **Status**: it has only met a stub. **The first real renewal is due about 30 Dec 2026.**
+- **Mending a broken chain**: create a new pair in the cTrader Open API portal, set both `ACCESS_TOKEN` and
+  `REFRESH_TOKEN`, restart. Never print the values.
+
+### 7.12 Archive housekeeping (15acaec, 29 Nov; 3a2dbcb, 2 Dec)
+
+Every analysis round is a JSON file of about 600 kB: about 200 MB a day with the loop on. Since 29 Nov rounds
+can be gzipped in place and are still read under their plain name (orders link to that name). Since 2 Dec, two
+minutes after start-up and once a day, in small batches: rounds older than `GOLD_ARCHIVE_GZIP_AFTER_DAYS` (1) are
+gzipped, rounds older than `GOLD_ARCHIVE_KEEP_DAYS` (30; 0 = keep for ever) are deleted. Only files named
+`<yyyymmdd>_<hhmmss>_<mode>.json[.gz]` directly in the mode folders are touched. One summary line per run. With
+the defaults the volume settles at about 1.5-2 GB. Large broker answers (over 4 kB) are logged by size only.
+
+### 7.13 Other changes
+
+- Trade-window badge and 24-hour schedule per instrument and mode (916e414, 1 Dec), built from the same checks the
+  loop runs, so it cannot disagree with the bot; the quote strip keeps all four instruments.
+- Build version on every screen (9d005b3, 27 Nov).
+- Default Bot-page selection after a restart since 1 Dec: swing, intraday and position on the four instruments
+  (`GOLD_MODES`, `GOLD_INSTRUMENTS`); scalp is one tick away but off by default.
+- Risk profile on the DEMO: Aggressive ($470 a trade) until 30 Nov; Balanced ($217 a trade, minimum confidence 7)
+  from 30 Nov; Port profiles from 2 Dec (section 11).
+
+---
+
+## 8. The risk profiles
+
+All in `zTraderService/src/risk-profiles/built-in-profiles.ts`. Amounts in % are resolved against the balance at
+the moment of applying. Scalp is in no profile (the measured loser). Gold trades intraday only whatever a profile
+says (its swing and position stops are too wide for the smallest lot). Every profile carries the AI check.
+
+| Profile | Risk a trade | Daily stop | Positions (per instrument / total) | Min. confidence | Floor | Modes | Instruments | AI | Exits |
+|---|---|---|---|---|---|---|---|---|---|
+| Conservative | 0.5% | 2% | 2 / 3 | 8 | - | swing, position | EURUSD, GBPUSD, USDJPY | assist, strict | swing 0.5:2 |
+| Balanced | 1% | 4% | 4 / 6 | 7 | - | intraday, swing, position | all four | assist | swing 0.5:2 |
+| Aggressive | 2% | 6% | 6 / 10 | 6 | - | intraday, swing, position | all four | assist | swing 0.5:2 |
+| Port $50 | $1.5 | $4.5 | 1 / 1 | 6 | $10 | intraday | EURUSD, GBPUSD, USDJPY | assist | rule's own |
+| Port $50 · high risk | $5 | $15 | 1 / 1 | 6 | $10 | intraday, swing | all four | assist | rule's own |
+| Port $100 | $2 | $6 | 1 / 2 | 6 | $20 | intraday | EURUSD, GBPUSD, USDJPY | assist | rule's own |
+| Port $100 · high risk | $10 | $30 | 1 / 1 | 6 | $20 | intraday | all four | assist | rule's own |
+| Micro account | $10 (gold max lot 0.01) | $30 | 1 / 1 | 7 | - | intraday | XAUUSD | assist | rule's own |
+
+Cooldown after a loss: Conservative 6 bars, Balanced 3, Aggressive 1, Port profiles 1, Micro 3.
+
+**The Port profiles' odds** (94 one-year runs of the replay, 2018-2026, rules alone, no AI):
+
+| Profile | Trades a week | Doubled | Ended below start | Went out (hit the floor) | Median (middle 80%) |
+|---|---|---|---|---|---|
+| Port $50 | 1.1 | 0% | 50% | 0% | 0% (-29% to +28%) |
+| Port $50 · high risk | 2.3 | 26% | 67% | 59% | -81% (-87% to +202%) |
+| Port $100 | 2.9 | 0% | 29% | 0% | +15% (-47% to +54%) |
+| Port $100 · high risk | 2.6 | 28% | 64% | 60% | -81% (-87% to +249%) |
+
+The lasting profiles were picked by the registered rule; the high-risk ones were added after seeing the table, at
+the owner's request ("risk is fine, otherwise you do not get rich, but it must be clear"), and are labelled as
+such. The mean over all runs is near zero for both high-risk profiles (+1% and +10%), carried by a few very large
+years. Micro account is older than the research and has no replay of its own.
+
+Apply without the dashboard: `POST /gold/risk-profiles/apply {"id": "builtin:<id>"}` with the API key. Ids:
+`conservative`, `balanced`, `aggressive`, `port50`, `port50-high`, `port100`, `port100-high`, `micro`.
+
+---
+
+## 9. Settings added during this work
+
+All are documented in `zTraderService/.env.example` and the service README. A blank value means the default. A
+profile, once applied, overrides the rule settings.
+
+| Setting | Default | Since | Effect |
+|---|---|---|---|
+| `GOLD_SCALP_FLAT_ET` | `16:50` | 1 Dec | Scalp positions flat at this New York time on their opening day; `off` disables. |
+| `GOLD_EXIT_SCALP` / `_INTRADAY` / `_SWING` / `_POSITION` | rule's own | 1 Dec | Exit shape `<target>:<stop>` in multiples of the rule's stop. More winning trades, not more profit. |
+| `GOLD_SWAP_MAX_COST_R` | `0.1` | 1 Dec | Swap check for swing/position; `0` off. |
+| `GOLD_CANCEL_STALE` | `swing,position` | 2 Dec | Modes whose waiting order goes when the rule stops proposing it; `off` none. |
+| `GOLD_CANCEL_ON_STOP` | `true` | 2 Dec | Waiting entry orders cancelled once the loop is off for 5 minutes (and those of a deselected mode or instrument). |
+| `GOLD_MAX_WAIT_MIN_<MODE>` | swing `720`, others `0` | 2 Dec | Minutes a setup may wait for its fill. |
+| `GOLD_MIN_BALANCE_USD` | `0` | 2 Dec | Account floor. |
+| `GOLD_RESUME_LOOP` | `false` | 2 Dec | Server only: a running loop runs again after a restart. |
+| `REFRESH_TOKEN` | unset | 2 Dec | Enables token renewal. Unset = sign-in stops when the token expires. |
+| `CTRADER_TOKEN_FILE` | `ctrader-token.json` beside the settings file | 2 Dec | Token store location. |
+| `GOLD_ARCHIVE_GZIP_AFTER_DAYS` | `1` | 2 Dec | Gzip rounds older than this; `0` never. |
+| `GOLD_ARCHIVE_KEEP_DAYS` | `30` | 2 Dec | Delete rounds older than this; `0` keep for ever. |
+| `GOLD_MODES`, `GOLD_INSTRUMENTS` | | (existing) | Default Bot-page selection after a restart. |
+| `GOLD_MODES_XAUUSD` | `intraday` | 10 Nov | Modes allowed on gold. |
+
+---
+
+## 10. Defects fixed
+
+| Date | Commit | Defect | Effect before the fix |
+|---|---|---|---|
+| 3 Nov | 8a4b543 | No duplicate guard; reconcile/cancel failures ignored | The same GBPUSD BUY LIMIT re-sent every 5 minutes; scalp and intraday both sent EURUSD at one price and all filled together. One signal could open the same position up to five times (most of the scalp losses of 3-6 Nov). |
+| 10 Nov | 902a968 | cTrader socket could stay open for hours never signed in | 360 rounds (16%) ran "not authorized". Now: handshake timeout, 30 s authorization watchdog, retries with 5-60 s backoff, reconnect on token-invalidated/disconnect. |
+| 10 Nov | 8bd7b4c | Coolify API-key generator undocumented and could be blank | Deploy "unhealthy" seconds after start (empty `API_KEY` stops the app). |
+| 13 Nov | 81ca2c9 | An unchanged AI CONFIRM was rejected: R:R recomputed from rounded prices (1.79 < 1.8) | 9 of 31 replayed range breaks died in code; any playbook was affected. |
+| 13 Nov | 81ca2c9 | First-break and one-per-side rules matched every "#2" | Swing #2 / position #2 (pullbacks) were treated as range breaks. |
+| 27 Nov | 771cf19 | Breakout memory in RAM only | A restart during London could enter the same break twice. |
+| 27 Nov | 59b4344 | `GET /api/v1/klines` without `to` subscribed the symbol to the legacy engine | Four DEMO positions opened by history requests. `to` now exists; see the operating rules. |
+| 27 Nov | bc23fe3 | The old `.env.example` placeholder API key passed validation | Now refused. |
+| 28 Nov | 00bb0b0 | Four cTrader payload-type numbers wrong since the first commit: SL/TP amend sent as 2107 instead of 2110; cancel as 2109 ("amend order") instead of 2108; trader request 2104/2105 instead of 2121/2122; two non-existent responses | **Break-even and trailing never worked**; the broker dropped the socket once a minute while a position was past +1R; the balance fallback never worked. Now a refusal fails the call; stop management starts from the stop the broker holds (no moving a trailed stop back after a restart). |
+| 29 Nov | 15acaec | Broker answers logged in full | A history download wrote gigabytes into the log (part of the disk-full crashes of 27-29 Nov). |
+| 30 Nov | 6e439b4 | `closeReason` checked order type 6 (STOP_LIMIT) for STOP_LOSS_TAKE_PROFIT, which is 4 | Every stop hit was booked MANUAL. 11 old rows relabelled SL; the 12 still MANUAL were closed by hand. |
+| 1 Dec | 916e414 | After a restart the quote strip subscribed only the active instrument | "n/a" for the other three. |
+| 1 Dec | 22d3606 | 1. Companion score rounded halves upward (`Math.round`) | A buy got its +1 confidence at a raw score of 0.75, a sell needed 1.25; with minimum confidence 7 this decided which scalps were taken. Halves now round away from zero. |
+| 1 Dec | 22d3606 | 2. Duplicate guard read a resting STOP order at price 0 (`limitPrice ?? stopPrice` with an unset limit decoded as 0) | The guard never worked for breakout (STOP) entries; the AI saw them "@ 0". |
+| 1 Dec | 22d3606 | 3. The mode's working order was cancelled before the duplicate and "not chasing" checks | A skipped round could leave no order working. |
+| 1 Dec | 22d3606 | 4. A STOP sent at market was sized from the planned entry | Dollar risk up to 25% above budget. |
+| 1 Dec | 22d3606 | 5. Execution types matched by name but arrive as numbers; order error events dropped | Fills never wrote their price; "replaced" read as rejected; real rejections and outright refusals left the record PROCESSING unseen. Now: failed record, Telegram, activity line, scalp slot returned (the day's first break stays used). |
+| 1 Dec | 22d3606 | 6. `onSpot` stored `ask = ask \|\| bid` | A bid-only update recorded zero spread; the "already through the level" test for a buy used the bid. |
+| 1 Dec | 22d3606 | 7. No time exit for scalp | Scalps sat through nights and weekends (see 7.3). |
+| 1 Dec | 22d3606 | 8. Exposure caps read once before the analysis | Rounds of several instruments could take the same last free slot. |
+| 1 Dec | 22d3606 | 9. AI proposal prices not rounded to the symbol's digits | (lead / AI-only modes, not in use). |
+| 27 Nov | 59b4344 | Stop-width guard for AI proposals fixed at 3×ATR in every mode | Dropped an AI intraday proposal that used the playbook's own 1.5×ATR(1h) stop. Now scalp 6×ATR(5m), intraday 4.5×ATR(15m), swing and position 3×ATR. |
+| 2 Dec | 47e33e1 | `ta_replay.js` long runs overflowed the argument limit when collecting trades | Fixed. |
+| 2 Dec | d66791b | A present-but-blank setting read as "off" / "no cap" | A line copied from `.env.example` could switch a protective rule off. |
+
+Not changed on purpose: the legacy SCALPER dynamic stop in `execution.service.ts` is only reachable through an
+event name decoded events do not carry; it stays unreachable.
+
+Each fix since 28 Nov has a test that fails without it (`test/ctrader-payload-types`, `working-orders`,
+`breakout-entry`, `companion-score`, `ticks`, `time-exit`, `execution-events`, the ledger e2e test, and others).
+
+---
+
+## 11. The DEMO record and what ran when
+
+**DEMO trade log, 3-30 Nov 2026** (59 closed positions on the account, 19 won, -$2,254):
+
+| Source | Trades | Won | Net |
+|---|---|---|---|
+| Not the bot (August-September, opened by hand or another app) | 30 | 9 | -$462 |
+| The Actor's Sonic engine | 5 | 3 | +$10 |
+| The bot | 24 | 7 | -$1,803 (-0.37R a trade) |
+
+Scalp 16 trades, -$1,317 (mostly 3-6 Nov, under the old resting-limit entries with stacked duplicates). Intraday
+8 trades, 1 won, -$486; one loser was the AI-originated EURUSD trade (-$217). Losses per trade were $217-358 at
+the Aggressive profile. 24 trades cannot tell a broken rule from bad luck; the nine-year replay says the rules
+have no edge.
+
+From 27 Nov 16:00 UTC to 1 Dec 11:00 UTC the rules gave 51 signals: 7 confirmed by the AI and sent, 19 vetoed
+(17 USDJPY swing entries), 3 below the minimum confidence, 22 later breaks of a side already signalled — far too
+few to measure the AI either way.
+
+**What ran on the laptop** (from the working notes; times +07):
+
+- 29 Nov: scalp switched off on the loop; 30 Nov: Aggressive → Balanced; 1 Dec: the owner started the loop with
+  scalp selected again (the owner's choice).
+- Until 2 Dec 17:56 the service ran a build of 1 Dec 09:26, so none of the 1-2 Dec changes were live until then.
+- 2 Dec 17:56: restart on 7976eef (Port profiles, floor). 18:12: restart on d66791b (December rules on by
+  default). About 19:02: restart on 79c3199; Port $100 · high risk applied through the machine route and the loop
+  started **on the owner's explicit instruction**. 19:05: at the owner's request, restarted and Port $50 · high
+  risk started (the Actor's Sonic engine was not started).
+- 3 Dec: after a reboot the service and Actor were started with the loop off; the owner applied Port $50 · high
+  risk and ran the loop for part of the day, then stopped it. 22:39: restart on b782793 (addendum K record, no
+  behaviour change), **loop off**.
+
+Not verified for this document: the current state of the service and the loop (the running service was not
+called), and the exact Start/Stop times of 3 Dec, which differ between two entries of the notes.
+
+---
+
+## 12. Tests
+
+```sh
+cd zTraderService
+npm test                  # build:api, then test:e2e + test:instruments + test:web
+npm run test:e2e          # HTTP end-to-end against mongodb-memory-server; no broker, chat or paid API reachable
+npm run test:instruments  # trading-logic suites against dist/ (includes test:tv, test:ratelimit, test:records)
+npm --prefix web test     # dashboard (Vitest)
+npm run test:research     # research harness (node --test tools/research/test/)
+npm run typecheck && npm run lint
+npm run test:regression   # replay against a baseline build; needs dist-baseline/ and a populated plain-JSON archive
+```
+
+**Remember:** `npm test` runs `build:api` first. Never run it in the live folder while the service runs; use the
+temporary copy of section 3.
+
+Suites added in this period (`zTraderService/test/`): `breakout-ta`, `breakout-entry`, `ai-range-break`,
+`ctrader-watchdog` (stub broker), `session-gate`, `trade-schedule`, `working-orders`, `ctrader-payload-types`
+(checks every message number against the `.proto` files and drives amend, cancel, close and the account request
+against a stub broker), `companion-score`, `ticks`, `time-exit`, `execution-events`, `swap-rates`,
+`exit-and-swap`, `stale-orders`, `small-accounts`, `wait-cap`, `profile-bundles` (every built-in complete and
+applying; `.env` overridden; "modified" marker; no Gemini key → AI off with a note; `GOLD_RESUME_LOOP`),
+`ctrader-token` (token endpoint replaced, never called: 0600 store, rotation, one attempt in ten minutes, store vs
+environment, timer renewal, no token in any log or event), `archive-housekeeping`; e2e `ctrader-token.e2e`,
+`demo-role.e2e`, the trade-ledger e2e. The research harness has its own tests written from the specification,
+including look-ahead checks on real bars (163 at the 30 Nov commit).
+
+Counts recorded on 1 Dec in the verification copy: unit 95+, e2e 150, web 99, all green. Every change since was
+verified the same way before it was pushed (per the working notes; not re-run for this document).
+
+Known state: about 125 `@typescript-eslint/no-unsafe-argument` warnings at the untyped protobuf boundary; no lint
+errors.
+
+---
+
+## 13. Deploying and going live
+
+### Deploy
+
+- **Coolify** (root `docker-compose.yml`): one resource, three services — `service` (API + dashboard, the only
+  public domain, port 6500), `mongo` (internal network only), `actor` (internal, driven from the Strategy page).
+  Coolify generates the database passwords and the API key (`SERVICE_PASSWORD_64_*`; check they are filled in
+  after the first load). Set by hand: `APP_ID`, `APP_SECRET`, `ACCESS_TOKEN`, **`REFRESH_TOKEN`**,
+  `DEMO_ACCOUNT_ID`, the bootstrap admin (first deploy only), optional AI and Telegram keys. Turn on "Include
+  Source Commit in Build". Named volumes `mongo-data`, `mongo-config`, `archive`, `data` must survive redeploys;
+  once the token has been renewed, deleting `data` deletes the only working token. Never scale `service`.
+- **Self-hosted compose**: `zTraderService/docker-compose.yml` with `.env.compose`, ports on 127.0.0.1,
+  `--profile actor` for the Actor.
+- Containers: `node:26.13.1-alpine`, non-root, read-only root filesystem, all capabilities dropped; MongoDB with
+  auth on an internal network.
+- Full guide: `zTraderService/docs/deploy.md`.
+
+### The server and the shared token (important)
+
+A real server has existed since 3 Dec 2026; the owner deployed it. Its address is not recorded here, and the
+work recorded in this log had no access to it. Its first problem was "cTrader is not connected": the
+`ACCESS_TOKEN` set on it was the one from before the 30 Nov manual renewal (expired), and no `REFRESH_TOKEN` was
+set. (Check a pasted value against the local configuration by prefix and length in a script, never by printing.)
+
+**The laptop and the server use the same cTrader application, the same DEMO account and, as set up, one token
+pair.** Consequences:
+
+- **Only one of them may run the loop.** Two installations on one account double-trade.
+- **The first token renewal by either one kills the other's pair** (a renewal rotates both tokens). That renewal
+  is due **about 30 Dec 2026** (the token set on 30 Nov), or earlier if either side is rejected at sign-in.
+- The fix is to give the server its own token pair before then. Whether cTrader keeps two pairs of one
+  application and one cTrader ID valid side by side has not been tested; check it before both run.
+
+### Going live (`zTraderService/docs/go-live.md`)
+
+1. **Expect a slow loss to costs.** Put in only money whose loss changes nothing, and write down the balance and
+   the date at which you stop.
+2. Most of what a real account depends on was written on 1-2 Dec and has unit and e2e tests against stubs, but
+   **almost no live fills**. The token renewal has never met cTrader itself.
+3. **One installation per account, its own token pair.** Data volume in backups (it then contains live
+   credentials). A new data volume starts with code defaults sized for a large demo account ($1,500 a trade, 20
+   positions per instrument, $4,000 daily stop, no floor): **apply a profile before the loop is ever started.**
+   Every built-in needs `GEMINI_API_KEY` for its AI check (without it the AI is off and the apply says so).
+   Something outside the server must watch `/health/ready` and `ctraderAuthorized` in `GET /gold/status`.
+4. **A DEMO run of one to two weeks on the server** with the exact build, profile, modes and instruments: an order
+   placed, filled and closed with the right label; a waiting order cancelled by the bot; a redeploy with a
+   position open (the loop is off afterwards, or back with `GOLD_RESUME_LOOP=true` — decide which); the account
+   floor; Telegram messages; daily archive housekeeping; optionally a token renewal drill (change one character
+   of `ACCESS_TOKEN`, keep the right `REFRESH_TOKEN`, deploy, read the log).
+5. **The switch**: stop the loop; `LIVE_ACCOUNT_ID` and a token pair granted for it (set both tokens if new);
+   `CTRADER_ACCOUNT_MODE=LIVE` and `CTRADER_ALLOW_LIVE=true`; re-apply the profile against the real balance; set
+   the account floor; check leverage, commission, minimum lot and swap with the broker; **press Start yourself.**
+6. **How to stop**, in order of force: Stop on the Bot page or `POST /gold/automate {"enabled": false}` (waiting
+   orders cancelled five minutes later; positions stay managed); `POST /orders/close-all` (everything on the
+   account, so stop the loop first) or `POST /orders/close-positions`; the account floor; the daily stop; the
+   cTrader app by hand, or revoke the application's access in cTrader ID.
+
+---
+
+## 14. Operating rules
+
+These rules are the owner's and are not to be bent.
+
+1. **The trading loop is started only by the owner** (Start on the Bot page). "start 6500", "restart" or "push"
+   never means the loop. The one exception: the owner names the profile to start in so many words (for example
+   "start mode 100 risk", or "push + start local" after naming the profile). Then apply that profile
+   (`POST /gold/risk-profiles/apply`), start (`POST /gold/automate {"enabled": true}`), and say in the reply that
+   the loop is on and how to stop it. The same applies to the Actor's Sonic engine. `GOLD_AUTOMATE_ENABLED` stays
+   false and `GOLD_RESUME_LOOP` is never set on the laptop.
+2. **A restart must be asked for in so many words.** Do not infer one (on 2 Dec "adjust it and push" was read as
+   "make it live" and refused). Say what is waiting on a restart and let the owner give the word.
+3. **Never call `GET /api/v1/klines` without `to=`.** Without it the request subscribes the symbol to the legacy
+   SONIC strategy engine, which places market orders (four DEMO positions on 27 Nov).
+4. **Never build in the live folder while the service runs** (`nest build` deletes `dist/`). Verify in a copy;
+   build the real tree only right before a requested restart.
+5. **Research before changing a rule**, by the method of section 5, judged by the full replay, on the traded and
+   the untuned instruments. When the owner asks for more wins or profit: a new registered round on levers not
+   tested yet, the plain result in the first lines, never a bug fix or risk control dressed up as profit.
+6. **Dual push.** Every push goes to two GitHub repositories with identical trees: the base repository first, then
+   the private mirror (cloned to a temporary directory, tree replaced with `git archive main`, `git write-tree`
+   checked equal to `main^{tree}`, committed under the mirror's author, pushed, temporary directory deleted).
+   Each side uses its own author identity with an empty email and its own credentials. Before each push: scan the
+   staged files for personal names, hosts, absolute home paths and attribution lines; no tracked `.env`; no
+   secret value; check the author of every commit being pushed. **No attribution lines on either side.**
+   Unrelated work in the same files goes in its own commit. Commit and push only when asked.
+7. **English only** in code, UI, every string the backend returns, and docs.
+8. **Never print** the account id, tokens or any `.env` value; mask 7+ digit numbers and drop raw broker log
+   lines; write `~` for home paths. Never repeat credentials pasted into a chat.
+9. Heavy jobs one at a time under `nice`, total CPU under 75%.
+10. Back up `.env` to `.local/env-backup/` before editing it.
+
+---
+
+## 15. Open items and known limitations
+
+**Expected result**
+
+- No rule has a measured edge; the expected result is a slow loss to costs. The next levers with a known sign are
+  costs: commission (about $45 a week at Balanced sizes at $3 per 100k per side — the owner's to negotiate) and
+  the real account's conditions. Ideas in `docs/ta-tuning.md` not yet built: an entry gated on volatility known
+  before the open; the EURUSD time-of-day drift; intraday on gold alone (+0.38R on 70 trades in 13 months, which
+  one instrument in eleven would also show by chance).
+- The test years 2025-2026 are spent; further runs there are not blind.
+- The AI check, now on in every profile, has never been measured, and the Port profiles' odds were computed
+  without it. Its effect on those odds is unknown.
+- The position setup has never filled in the replay.
+- Micro account has no replay of its own.
+
+**Time-critical**
+
+- **Token renewal about 30 Dec 2026**: the first real run of the renewal code, which has only met a stub. If the
+  laptop and the server still share one pair, whichever renews first breaks the other. Give the server its own
+  pair, decide which machine runs the loop, and watch the log for `renewed` / `could not be renewed`.
+- **Server status unknown.** It was deployed on 3 Dec with an expired token and no refresh token. Whether that
+  was corrected has not been verified here.
+- **Disk space on the laptop**: on 4 Dec about 200 MB were free. The disk has filled before (27-29 Nov) and taken
+  MongoDB and the service down with ENOSPC. Free space before the loop runs again. Leftover verification copies
+  under `/tmp/zt-verify-*` may exist (the harness blocked removing them once a shell had been inside).
+
+**Code and operations**
+
+- Single instance only; runtime loop state in memory (off after a restart unless `GOLD_RESUME_LOOP`).
+- While the service is down nothing moves a stop, closes a scalp at 16:50 NY or cancels a waiting order; broker
+  expiries still apply. Nothing reports that the service is down except an external monitor.
+- No rule closes positions because the account has lost too much; the floor and daily stop only block new
+  trades.
+- Gzipped rounds are read only by the service; the regression suite and `scripts/` read plain `.json`.
+- Broker payloads are untyped at the protobuf boundary (about 125 lint warnings).
+- Actor sessions are in its own memory (not listed or revocable from the dashboard; a restart logs everyone out).
+- Machine-API calls are audited without a user (`actor: null`, `detail.via = 'api-key'`).
+- TradingView chart data uses an unofficial websocket protocol (chart only; the bot always analyses the cTrader
+  feed).
+- The account balance comes from Spotware's account API; `ProtoOATraderRes` does not decode for this account.
+- The `klines` module still contains the legacy Sonic/Scalper engine. Do not run it on XAUUSD while the gold loop
+  trades the same account.
+- The Mac sleeps on lid close even under `caffeinate -i`; a server avoids this.
+- Repository history: one early commit (8a4b543, 3 Nov) carries the mirror-side author identity in the base
+  repository. Rewriting it needs a force-push and the owner's approval.
+
+**Could not be verified for this document**
+
+- The live state of the service, the loop and the profile now in force (the running service was not called).
+- The server's configuration and whether it runs.
+- Test counts after 1 Dec (no tests were run for this document).
+
+---
+
+## 16. Where things are
+
+| What | Where |
+|---|---|
+| Research verdict, every addendum's result, defect list, re-run commands | `zTraderService/docs/strategy-research.md` |
+| Pre-registered plan and addenda A-K with timestamps | `zTraderService/tools/research/plan.md` (private original and research notes with source URLs in `.local/research/`) |
+| Research harness | `zTraderService/tools/research/` (`run.js`, `evaluate.js`, `fetch_deep.py`, `lib/`, `strategies/`, `test/`) |
+| Replay of the bot's engine and analysis scripts | `zTraderService/tools/replay/` (`ta_replay.js`, `fetch_history.py`, `breakout_replay.py`, `ai_assist_replay.js`, `mgmt_ablation.js`, `mgmt_table.py`, `gate_check.py`, `cost_and_swap.py`, `small_accounts.py`, `wait_age.py`, `window_hours.py`) |
+| Saved nine-year fills of the old rules; run outputs | `.local/research/f0/`, `.local/research/runs/` (git-ignored) |
+| 13-month retune | `zTraderService/docs/ta-tuning.md` |
+| Breakout entry and the AI on range breaks | `zTraderService/docs/breakout-entry.md` |
+| Going live | `zTraderService/docs/go-live.md` |
+| Deploy, token renewal, archive housekeeping | `zTraderService/docs/deploy.md` |
+| HTTP and socket.io contract | `zTraderService/docs/api.md` |
+| Round and order records | `zTraderService/docs/round-records.md` |
+| Dashboard origins | `zTraderService/docs/ui.md` |
+| Built-in profiles | `zTraderService/src/risk-profiles/built-in-profiles.ts` |
+| Rule defaults | `zTraderService/src/gold/domain/rule-defaults.ts` |
+| TA rule values | `TA_TUNING` in `zTraderService/src/gold/analysis/gold-ta.service.ts` |
+| Token service | `zTraderService/src/ctrader/ctrader-token.service.ts` |
+| Service README (architecture, security, configuration, tests, limitations) | `zTraderService/README.md` |
+| Actor README | `zTraderActor/README.md` |
+| Restart helper, env backups, bundles, logs | `.local/` (git-ignored) |
+
+## 17. Update of 8 Dec 2026: a day without a trade
+
+**What happened.** The owner deployed a server (3 Dec), ran "Port $50 · high risk" on it with the
+loop on, and on 7 Dec it sent no order all day. The reading was that the bot was broken.
+
+**What the analysis found** (addendum L of the plan; `zTraderService/docs/strategy-research.md`,
+"A day without a trade"):
+
+- Nothing was broken. In the nine-year replay that profile fills 3.4 times a week and has **no
+  fill on 37% of weekdays**; the longest gap is 31 days. The profiles meant to last trade less:
+  Port $50 1.1 a week (78% of weekdays without a fill), Port $100 2.9 a week (55%), Port $100 ·
+  high risk 4.1 a week (25%).
+- At a $5 budget a trade is taken only when its stop costs at most $6 at 0.01 lot: 97-99% of the
+  FX intraday trades, one gold trade in three, one swing trade in six. So the profile is, in
+  practice, intraday on three FX pairs inside a 4.5-hour window.
+- 7 Dec replayed on public five-minute prices (an approximation): the range breaks inside the
+  window were all on the side the EMA200(1h) filter refuses, and every swing proposal had a stop
+  of $7.20-$11.03 at 0.01 lot, over the budget.
+- The simulation behind the profiles (addendum I) had let a waiting order take no slot; the bot
+  counts it. Redone with the bot's rule the odds barely move (Port $50 · high risk: 26% doubled,
+  54% at the floor, median -80%) and the registered choice of modes stays. Two slots would fill
+  more often (5.7 a week) at worse odds (20% doubled, 70% at the floor).
+
+**The research round for "really winning"** (L3): a wider intraday stop at the same reward ratio,
+because a stop twice as far halves the cost of a trade in R. Neither width passed: +0.001R a trade
+at 1.5x and -0.016R at 2x against the control, and nothing above 0R in the training years. Nothing
+has raised expected profit so far; that still stands.
+
+**What was built** (no rule value changed):
+
+- **The bot says why it did not trade.** `src/gold/domain/round-tally.ts` puts every way a round
+  ends in a class and counts it per UTC day, mode and instrument. `GET /gold/why?day=` (API key),
+  `GET /api/dashboard/why` and the "Why no trade" tab on the Trades page give the day in one
+  sentence and the counts behind it, for 14 days (`round-tally.json` in the data directory).
+- **A summary when the intraday window closes**, once a day: log, activity feed, and Telegram
+  while the loop runs. The first round of a new UTC day logs the day before.
+- **Telegram no longer says "Order Executed Successfully!" for a round without an order.** A
+  no-trade or skipped round used to be sent every round under that heading, over a hundred
+  messages on a day like 7 Dec. It now has a plain heading and each reason is said once a day per
+  instrument and mode; an AI veto is still said every time.
+- **Each Port profile's description says how often it trades**, with the figures of the bot's own
+  slot rule.
+- Tools: `tools/replay/slot_rule.py`, `tools/replay/stop_width.py`. Tests: `test/round-tally.test.js`.
+
+**Still open.** The server has to be redeployed to get this build. Its records could not be read
+from the laptop (another API key), so the account of 7 Dec above is a replay, not the server's own
+log; from this build on the "Why no trade" tab answers it directly.
+
