@@ -83,19 +83,18 @@ export function RiskGuideDialog({ onClose }: { onClose: () => void }) {
           named by the title, the language buttons and Close together */}
       <DialogTitle
         id="risk-guide-heading"
-        sx={{ display: 'flex', alignItems: 'center', gap: 2, pr: 6 }}
+        sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}
       >
         <Box
           component="span"
           id="risk-guide-title"
           lang={lang}
-          sx={{ flex: 1 }}
+          sx={{ flex: 1, minWidth: 0 }}
         >
           {t.title}
         </Box>
         <ToggleButtonGroup
           exclusive
-          size="small"
           value={lang}
           onChange={(_e, v: GuideLang | null) => {
             if (!v) return;
@@ -103,6 +102,16 @@ export function RiskGuideDialog({ onClose }: { onClose: () => void }) {
             saveGuideLang(v);
           }}
           aria-label="Language"
+          sx={{
+            flexShrink: 0,
+            // larger than the terminal's compact toggles: these two are the way in for a reader
+            '& .MuiToggleButton-root': {
+              minWidth: 56,
+              minHeight: 36,
+              px: 2,
+              fontSize: 12.5,
+            },
+          }}
         >
           {GUIDE_LANGS.map((l) => (
             <ToggleButton key={l.id} value={l.id} lang={l.id}>
@@ -110,10 +119,13 @@ export function RiskGuideDialog({ onClose }: { onClose: () => void }) {
             </ToggleButton>
           ))}
         </ToggleButtonGroup>
+        {/* in the row, after the language buttons and clear of them. Placed in the corner by
+            position: absolute it sat on top of the Thai button (the title's padding did not
+            keep the row out from under it) */}
         <IconButton
           aria-label="Close"
           onClick={onClose}
-          sx={{ position: 'absolute', right: 8, top: 8 }}
+          sx={{ flexShrink: 0, ml: 1, width: 36, height: 36 }}
         >
           <CloseIcon fontSize="small" />
         </IconButton>

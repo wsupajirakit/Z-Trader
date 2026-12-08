@@ -37,6 +37,16 @@ describe('the guide to setting risk', () => {
     expect(row).toHaveTextContent('−$11.97');
     expect(row).toHaveTextContent('+$20.86');
 
+    // Close sits in the title row after the language buttons, not on top of them
+    const languages = within(dialog).getByRole('group', { name: 'Language' });
+    const close = within(dialog).getByRole('button', { name: 'Close' });
+    expect(close.parentElement).toBe(languages.parentElement);
+    expect(
+      languages.compareDocumentPosition(close) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(close).not.toHaveStyle({ position: 'absolute' });
+
     await user.click(within(dialog).getByRole('button', { name: 'ไทย' }));
     expect(
       await screen.findByRole('dialog', { name: 'วิธีตั้งค่าความเสี่ยง' }),

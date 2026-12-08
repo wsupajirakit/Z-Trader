@@ -1016,6 +1016,11 @@ dashboard, at the owner's request. Checked by its own three tests, the web typec
 large suites were not rerun (the owner: they cost too much CPU), and the dialog has not been looked
 at in a browser yet.
 
+The owner's first look at it found the Close button lying on top of the Thai button: it was placed
+in the corner of the title by `position: absolute`, and the row ran under it. Close is now in the
+title row after the language buttons with a gap, and all three are larger (36 px high). A test
+fails if Close is taken out of the row again.
+
 **Still open.** The server has to be redeployed to get this build; from then on the "Why no trade"
 tab answers the question directly. The laptop cannot read the server's records (another API key).
 
