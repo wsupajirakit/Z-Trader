@@ -51,6 +51,18 @@ export interface MarketStatus {
 }
 
 /** อ่านเวลา/วันตามโซน New York (รองรับ DST อัตโนมัติ) */
+/**
+ * The daily rollover, 16:55-18:05 New York: banks roll their books, quotes thin out or stop for
+ * minutes at a time and spreads widen. The market counts as open, but a quiet price feed in this
+ * hour says nothing about the feed.
+ */
+export const ROLLOVER_ET: readonly [number, number] = [16 * 60 + 55, 18 * 60 + 5];
+
+export function inRollover(now = new Date()): boolean {
+    const { min } = etParts(now);
+    return min >= ROLLOVER_ET[0] && min < ROLLOVER_ET[1];
+}
+
 export function etParts(now: Date): { min: number; dow: number } {
     const parts = new Intl.DateTimeFormat('en-US', {
         timeZone: 'America/New_York',

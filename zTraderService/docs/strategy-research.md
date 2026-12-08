@@ -601,12 +601,14 @@ slot rule: a waiting order holds a slot as an open trade does):
   larger share of doubled windows). Two slots would fill more often, 5.7 times a week, at worse
   odds: 20% doubled, 70% at the floor. It is one number in `built-in-profiles.ts` for an owner who
   wants it.
-- **What 7 Dec looked like**, replayed on public five-minute prices (not the broker's feed, so an
-  approximation; gold not included): the breaks of the Asian range that came inside the window
-  were all on the side the EMA200(1h) filter refuses (45 of the 54 intraday rounds; in the other 9
-  no bar had closed outside the range yet). Swing proposed a limit order on each pair for most of
-  the day with stops of 77-126 pips, $7.20-$11.03 at 0.01 lot, above the $6 the budget allows;
-  none of them would have filled that day.
+- **What 7 Dec looked like, by the server's own log** (the owner's export, 05:00 UTC onwards, the
+  whole window included). Intraday ran 72 rounds inside its window: 45 found a break on the side
+  the EMA200(1h) filter refuses (15 on each FX pair) and 27 found no bar closed outside the range
+  yet (18 of them gold). Swing ran 56 rounds: 29 proposals had a stop over the budget (EURUSD:
+  91.7 pips, $9 at 0.01 lot against the $6 allowed), 20 were setups already dropped for having
+  waited more than 12 hours, the AI vetoed 5 and 2 fell below the minimum confidence. No order,
+  and no fault. A replay of that day on public five-minute prices, made before the log arrived,
+  had given the same 45 rounds against the filter and the same stops.
 
 **A wider stop at the same reward ratio (L3).** Commission and spread are a fixed number of pips
 and the lot follows the stop, so a stop twice as far halves the cost of a trade in R. Full replay
@@ -637,6 +639,18 @@ in one log line and one archive file each, some five hundred a day. Now:
   a sent order ("Order Executed Successfully! ... SKIPPED"); a day like 7 Dec makes over a hundred
   of them. It now has a plain heading, and the same reason for the same instrument and mode is
   said once a day.
+
+**Three more things that log showed, fixed the same day:**
+
+- **The AI was asked about trades that could not be taken.** 36 calls on 7 Dec, 13,000 tokens
+  each, for swing proposals that were then skipped for the budget: most of the day's quota of 50.
+  A trade whose own stop does not fit the budget is now skipped before the AI is asked.
+- **Telegram was not set up on the server**, so nothing reached the owner, and the log said so
+  for every notification: 140 lines of an export that holds 2,000. It is said once now. The token
+  and the chat id still have to be set on the server.
+- **The price feed was "repaired" 51 times in the rollover hour** (17:00-18:00 New York, when
+  quotes stop for minutes at a time). The watchdog that re-subscribes a silent feed now leaves
+  that hour alone.
 
 ### Small accounts: $50 and $100 (addendum I, 2 Dec)
 

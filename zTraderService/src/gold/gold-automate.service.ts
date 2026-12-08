@@ -23,7 +23,7 @@ import {
     type RoundTrace,
 } from './records/round-context';
 import { INTERVAL_MS } from './domain/gold-modes';
-import { etParts, marketStatus } from './domain/market-hours';
+import { etParts, marketStatus, inRollover } from './domain/market-hours';
 import {
     fmtBkk,
     fmtResume,
@@ -414,6 +414,9 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             tick != null &&
             tickAge > STALE_TICK_MS &&
             marketStatus(new Date(), p.hours).open &&
+            // quotes stop for minutes at a time in the rollover hour: on 7 Dec 2026 the server tore the
+            // subscription down and set it up again 51 times between 17:00 and 18:00 New York
+            !inRollover() &&
             Date.now() - (this.lastSpotResubAt.get(p.key) ?? 0) > SPOT_RESUB_COOLDOWN_MS;
 
         if (stale) {
@@ -3026,6 +3029,14 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                     decision = led;
                     st.lastAssist = (proposal as any) ?? null;
                     trace.ai_answer = proposal ?? null;
+                } else if (
+                    aiMode !== 'off' &&
+                    decision.order_type !== 'NO_TRADE' &&
+                    this.skipBeforeAi(decision, sizeCap, p)
+                ) {
+                    // the rule's own stop does not fit the risk budget: no AI call for a trade that
+                    // cannot be taken (the budget check below ends the round)
+                    st.lastAssist = null;
                 } else if (aiMode !== 'off' && decision.order_type !== 'NO_TRADE') {
                     const news = await this.newsForAssist(p, p.modes[mode]?.news ?? 15);
                     // โควตาอาจหมดระหว่าง await news (หลายตราสาร x หลายโหมดยิงพร้อมกัน
@@ -3591,6 +3602,17 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             }
         }
         return null;
+    }
+
+    /**
+     * Why the AI is not asked about a trade the rules propose, or null. A trade whose own stop
+     * costs more than the risk budget at the smallest lot is skipped whatever the AI answers (it
+     * can make a position smaller, not below 0.01 lot). On 7 Dec 2026 the server asked the AI 36
+     * times about swing trades it then skipped for the budget: 13,000 tokens each, and most of the
+     * day's quota of 50 calls.
+     */
+    private skipBeforeAi(d: GoldDecision, sizeCap: GoldSize | null, p: InstrumentProfile): string | null {
+        return d.order_type === 'NO_TRADE' ? null : this.checkRiskBudget(d, sizeCap, p);
     }
 
     /** null = ผ่าน · string = เหตุผลที่ไม้นี้เสี่ยงเงินเกินงบแม้ใช้ lot ต่ำสุด */

@@ -611,3 +611,10 @@ L2 and L3 are registered here before any of their numbers was computed.
   ended (domain/round-tally.ts, GET /gold/why), how often each Port profile trades in its
   description with the live-rule figures, and a no-order notice once a day per reason instead of
   one per round under the heading of a sent order.
+- The server's own log of 7 Dec (read 8 Dec 2026 11:19 +07, system clock; exported by the owner, 05:00 UTC
+  onwards) agrees with L1 and with the replay of that day on public prices: intraday 72 rounds in
+  its window, 45 against the EMA200(1h) filter (15 on each FX pair), 27 without a closed break (18
+  of them gold); swing 56 rounds, 29 over the budget, 20 setups dropped by the 12-hour cap, 5 AI
+  vetoes, 2 below the minimum confidence; no order. It also showed 36 AI calls for trades the
+  budget then refused, a Telegram warning for every notification (not configured there) and 51
+  re-subscriptions of the price feed in the rollover hour; all three were fixed.

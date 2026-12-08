@@ -12,6 +12,8 @@ export class TelegramService {
     private readonly botToken: string;
     private readonly chatId: string;
 
+    private missingSaid = false;
+
     constructor(private configService: ConfigService) {
         this.botToken = this.configService.get<string>('TELEGRAM_BOT_TOKEN') || '';
         this.chatId = this.configService.get<string>('TELEGRAM_CHAT_ID') || '';
@@ -49,7 +51,13 @@ export class TelegramService {
     private async sendMessage(text: string) {
         if (demoContext.active) return; // demo role: never notify the real chat
         if (!this.botToken || !this.chatId) {
-            this.logger.warn('Telegram Bot Token or Chat ID not configured. Skipping notification.');
+            // said once: it used to be a line for every notification, 140 of them in a day's log
+            if (!this.missingSaid) {
+                this.missingSaid = true;
+                this.logger.warn(
+                    'Telegram is not configured (TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID): no notification is sent. This is said once.',
+                );
+            }
             return;
         }
 

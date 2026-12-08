@@ -915,7 +915,19 @@ has raised expected profit so far; that still stands.
   slot rule.
 - Tools: `tools/replay/slot_rule.py`, `tools/replay/stop_width.py`. Tests: `test/round-tally.test.js`.
 
-**Still open.** The server has to be redeployed to get this build. Its records could not be read
-from the laptop (another API key), so the account of 7 Dec above is a replay, not the server's own
-log; from this build on the "Why no trade" tab answers it directly.
+**The server's own log** (exported by the owner the same morning) confirmed it round for round:
+intraday 72 rounds inside its window, 45 against the EMA200(1h) filter and 27 without a closed
+break; swing 56 rounds, 29 over the budget, 20 setups dropped by the 12-hour cap, 5 AI vetoes, 2
+below the minimum confidence. It also showed three defects, fixed the same day:
+
+- 36 AI calls a day for swing trades the budget then refused (13,000 tokens each, most of the
+  quota of 50). A trade whose own stop does not fit the budget is now skipped before the AI is asked.
+- Telegram is not set up on the server: nothing reached the owner, and the warning was logged for
+  every notification (140 lines a day). It is logged once now. **The token and chat id still have
+  to be set on the server.**
+- The price subscription was torn down and set up again 51 times in the rollover hour
+  (17:00-18:00 New York). The stale-feed watchdog now leaves that hour alone.
+
+**Still open.** The server has to be redeployed to get this build; from then on the "Why no trade"
+tab answers the question directly. The laptop cannot read the server's records (another API key).
 
