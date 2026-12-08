@@ -10,7 +10,9 @@ service trades a **DEMO** account by default. LIVE needs two explicit switches (
   setups enter *with* the break (a STOP past the closing bar), London open only — the measurement behind that
   is in [docs/breakout-entry.md](docs/breakout-entry.md).
   Every measured rule value sits in `TA_TUNING`; `tools/replay/ta_replay.js` replays the engine over the
-  broker's own history before a value changes. What 13 months of that history say — the sweep setup is off,
+  broker's own history before a value changes, and with `--accounts` a whole account: a risk profile's
+  instruments and modes together under the loop's own limits (slots, budget, lot, floor, daily stop), which is
+  where the figures in the Port profiles' descriptions come from. What 13 months of that history say — the sweep setup is off,
   the 5m break uses a wide stop, and no setup has a proven edge yet — is in [docs/ta-tuning.md](docs/ta-tuning.md).
 - **Optional AI, under rails.** The decision mode is chosen on the dashboard: *TA only*, *TA → AI confirm*
   (Gemini confirms, adjusts or vetoes a TA setup), *TA + AI lead* (Gemini also proposes a setup when TA finds
@@ -31,7 +33,7 @@ service trades a **DEMO** account by default. LIVE needs two explicit switches (
   on the day they were opened) and a swap check for swing and position trades. Settings changed from the dashboard are persisted so
   that a restart can never silently fall back to looser `.env` values. **Risk profiles** (built-in
   Conservative / Balanced / Aggressive / Micro account, Port $50 and Port $100 each in a lasting, a
-  high-risk and a two-trades-at-a-time version, plus saved ones; amounts in USD or % of the balance) apply a whole set at once through
+  high-risk and a three-trades-at-a-time version, plus saved ones; amounts in USD or % of the balance) apply a whole set at once through
   the same validated path, and are audited. A profile is the whole set-up: its limits and account floor,
   what it trades (modes and instruments), whether the AI checks its trades, and how its orders are handled
   (exit shape and wait cap per mode, swap check, time exit, order clean-up). Every built-in carries all of

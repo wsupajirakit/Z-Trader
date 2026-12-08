@@ -34,8 +34,16 @@ read. It records the method, the results and how to re-run every number.
   it was dropped. The one known number is the swap: a swing trade is held through 7-10 swap nights.
 - **More fills are there to be had, not for free (addendum M, 8 Dec).** Without its EMA200(1h)
   filter the intraday rule fills 15 times a week instead of 9.6, and the added trades lose
-  (-0.027R and -0.086R a trade; untuned -0.118R, t -3.1): the filter stays. Two profiles with two
-  trades at a time fill 6-7 times a week at worse odds than one at a time.
+  (-0.027R and -0.086R a trade; untuned -0.118R, t -3.1): the filter stays.
+- **How much to risk a trade (addendum O, 8 Dec).** A $50 account replayed at every budget from
+  $1.5 to $10: up to $2 a trade it reached its floor in at most 5% of the one-year windows, from
+  $2.5 in 39-59%, from $8 in 73%, and the share that doubled stops rising near 20% at $5-$6. No
+  budget raises the average. "Port $50" now risks $2 and the two high-risk $50 profiles $6.
+- **Three trades at a time fill 7-8 times a week and reach the floor more often (addendum N, 8
+  Dec).** Replayed as whole accounts: one at a time 4.2-4.4 fills a week and 54-56% of the
+  one-year windows below the floor, three at a time 7.2-8.1 and 71-74%; 16-23% doubled either way.
+  A lot rounded up over the budget had been costing a $5 account 3-11% of its FX fills; fixed, and
+  the trades it brings back are ordinary ones (+0.049R, t +0.6).
 - **A day without a trade is normal for the small-account profiles, and a wider stop does not
   help (addendum L, 8 Dec).** "Port $50 · high risk" fills 3.4 times a week and has no fill on 37%
   of weekdays. An intraday stop 1.5 or 2 times as far, at the same reward ratio, changes the mean
@@ -91,9 +99,30 @@ read. It records the method, the results and how to re-run every number.
   position order is cancelled when the rule stops proposing it, a swing setup that has waited 12
   hours is dropped, and every waiting entry order is cancelled once the loop has been off for five
   minutes.
-- **8 Dec 2026: two profiles for more fills** (addendum M): "Port $50 · high risk · 2 at a time"
-  and "Port $100 · high risk · 2 at a time", two slots, intraday only, each with its own odds in
-  its description. The EMA200(1h) filter of the intraday rule was measured and stays.
+- **8 Dec 2026: both three-at-a-time profiles risk twice as much, at the owner's request and
+  without a replay**: "Port $50 · high risk · 3 at a time" $12 a trade (24% of the account, daily
+  stop $36), "Port $100 · high risk · 3 at a time" $20 (20%, daily stop $60). The rule's stop and
+  target stay where they are in pips; the lot doubles, so each is worth twice the dollars. Not
+  measured at these amounts. The nearest replays (addenda N and O): $50 at $6 a trade 23% of the
+  one-year windows doubled and 72% fell below the floor, at $10 16% and 81%; $100 at $10 21% and
+  71%. Addendum O flagged three at a time above $6 as not worth its risk; the owner chose it
+  knowing that.
+- **8 Dec 2026: a fourth step, also at the owner's request and without a replay**: "Port $50 ·
+  high risk · 3 at a time · $30 a trade" and "Port $100 · high risk · 3 at a time · $50 a trade",
+  two and a half times the amount of three at a time (60% and 50% of the account a trade; daily
+  stops $90 and $150, above the balance, so the floor is the limit that acts). One stop takes half
+  the account and the three slots together can lose more than it holds: on a real account of that
+  size the broker's margin limit decides first. Nothing above $10 a trade has been replayed for
+  either account.
+- **8 Dec 2026: the $50 profiles risk more a trade** (addendum O): "Port $50" $2 (was $1.5), "Port
+  $50 · high risk" and "· 3 at a time" $6 (was $5), each by a rule fixed before its replay.
+- **8 Dec 2026: a lot rounded up over the budget steps down** (addendum N). A trade was refused
+  as over the budget when only the rounding of its lot put it there; it is now taken one lot step
+  smaller. Every Port profile's description carries the figures of its account replay.
+- **8 Dec 2026: two profiles for more fills** (addenda M and N): "Port $50 · high risk · 3 at a
+  time" and "Port $100 · high risk · 3 at a time", three slots (two at first, three at the owner's
+  request the same day), intraday only, each with its own odds in its description. The EMA200(1h)
+  filter of the intraday rule was measured and stays.
 - **8 Dec 2026: three defects the server's log showed** were fixed: no AI call for a trade the
   budget refuses, the Telegram warning once, no re-subscribing of prices in the rollover hour.
 - **8 Dec 2026: the bot says why it did not trade** (addendum L). A tally of how every round
@@ -605,7 +634,8 @@ slot rule: a waiting order holds a slot as an open trade does):
   only. The bot also counts waiting orders, so a swing order that fits the budget holds the one
   slot while it waits. With that rule the profile fills 3.4 times a week instead of 3.7. The 94
   one-year windows again, live rule: 26% doubled, 54% ended at the floor, median -80% (simulated:
-  26%, 59%, -81%); "Port $100 · high risk" 29%, 55%, -81%. The descriptions carry these figures.
+  26%, 59%, -81%); "Port $100 · high risk" 29%, 55%, -81%. The descriptions carried these figures
+  until the accounts were replayed whole (addendum N above).
 - **The registered choice leaves both high-risk profiles as they are** (the mode set with the
   larger share of doubled windows). Two slots would fill more often, 5.7 times a week, at worse
   odds: 20% doubled, 70% at the floor. It is one number in `built-in-profiles.ts` for an owner who
@@ -685,9 +715,142 @@ refused every break of the day. It had never been measured on the nine years.
   one; 24% doubled, 68% at the floor). One at a time the figures are 26% / 54% and 29% / 55%:
   more trades, worse odds. They trade intraday only, because a waiting swing order holds a slot
   and the profile then fills less often (for $100: 4.1 a week with swing against 6.7 without).
+  These are the calculated figures of that morning. The same day the two became three at a time
+  and every figure was replaced by an account replay: addendum N above.
 - On a DEMO account of some size the profiles in % of the balance (Balanced, Aggressive) are the
   ones that show the bot at work: with four slots and no budget in the way the rules fill about
   7.5 times a week, and 16% of weekdays have no fill.
+
+### How much to risk a trade (addendum O, 8 Dec)
+
+The owner watched a 0.01-lot trade make $0.67 and asked for more: first "not too risky, but more
+profit", then "far too little, raise it; without daring there is never much profit; but with a
+reason". A $50 account replayed whole at every budget from $1.5 to $10 (intraday, one at a time,
+four instruments, floor at $10):
+
+| A trade | Of the account | Fills a week | Doubled | Fell below $10 | Below the start | Median | Middle 80% |
+|---|---|---|---|---|---|---|---|
+| $1.5 | 3% | 1.2 | 0% | 0% | 57% | -3% | -42% to +35% |
+| **$2** | 4% | 2.5 | 5% | 5% | 34% | +19% | -47% to +83% |
+| $2.5 | 5% | 3.3 | 7% | 45% | 72% | -51% | -83% to +69% |
+| $3 | 6% | 3.7 | 10% | 39% | 60% | -17% | -83% to +96% |
+| $4 | 8% | 4.1 | 11% | 54% | 68% | -81% | -86% to +104% |
+| $5 | 10% | 4.2 | 16% | 54% | 65% | -80% | -86% to +142% |
+| **$6** | 12% | 4.3 | 24% | 59% | 62% | -82% | -89% to +184% |
+| $8 | 16% | 4.4 | 20% | 73% | 76% | -84% | -92% to +236% |
+| $10 | 20% | 4.4 | 20% | 73% | 76% | -86% | -96% to +329% |
+
+- **No budget raises the average.** The rules have no measured edge, so a larger budget makes the
+  wins and the losses larger together. What the table measures is what more risk buys: how often
+  a year ends doubled, and how often the account reaches its floor on the way.
+- **Up to $2 a trade the floor is out of reach in nearly every year; one step further it is not**
+  (5% of the windows at $2, 45% at $2.5). $2 is the largest budget that met the condition fixed
+  before the replays (at most 10% of the windows below the floor), and **"Port $50" now risks $2 a
+  trade** (was $1.5; daily stop $6). It fills twice as often, 2.5 times a week, because stops up
+  to 24 pips fit instead of 18: 60% of the EURUSD and USDJPY intraday trades and a quarter of the
+  GBPUSD ones.
+- **From $5 up, more risk stops buying a better chance of doubling.** The share that doubled stays
+  near 20% (16-24%; the 94 windows overlap and are worth about nine separate years, which cannot
+  tell these apart), while the share that fell below the floor steps from 54-59% at $5-$6 to 73%
+  at $8 and $10. Three at a time the same: $8 gives 20% doubled and 78% below the floor, $10 16%
+  and 81%, against 22% and 74% at $5. Nothing above $6 does better than $6 on either count.
+- **Both high-risk $50 profiles now risk $6 a trade** (were $5; daily stop $18), each by its own
+  replay under a rule fixed before it (doubled not below the $5 figure, floor share not more than
+  10 points above it). "Port $50 · high risk": 24% doubled, 43% below the floor (at $5: 17%, 44%),
+  3.1 fills a week against 3.5, because more swing orders fit the budget and hold the one slot
+  while they wait. "Port $50 · high risk · 3 at a time": 23% and 72% (22%, 74%), 7.5 fills a week.
+- **The medians of +19% and +12% are not an edge.** A median sits wherever the split falls between
+  the windows that reached the floor (near -80%) and those that did not.
+- **$100**, four instruments, one at a time, at $3 / $4 / $5 / $6 / $8: below the floor 9% / 11%
+  / 13% / 29% / 56%, doubled 0% / 2% / 3% / 9% / 14%. None beats "Port $100" as it is ($2 on the
+  FX pairs, two at a time: no window below the floor, median +17%), and at $10 "Port $100 · high
+  risk" already has 22% doubled and 56% below the floor. The $100 profiles are unchanged.
+- **What a 0.01-lot trade is.** On a 17-pip stop it is the full size of a $1.5 or $2 budget, or
+  the half size of a $5 one: the AI check sends a range break it doubts at half size, 0.0146 lot,
+  and the broker's step makes that 0.01. At $6 the same trade is 0.04 lot at full size and 0.02 at
+  half.
+- **After the result the owner doubled the two three-at-a-time profiles anyway** ($12 and $20 a
+  trade, daily stops $36 and $60), without a replay: "too little". This is a choice of how much
+  is at stake, not a finding. On the 17-pip stop above, $12 is 0.07 lot (a stop of $11.97, the
+  target of 29.8 pips $20.86) and $20 is 0.12 lot ($20.52 and $35.76); at half size 0.04 and
+  0.06. The fourth step the owner added the same hour ($30 and $50 a trade) is 0.18 lot ($30.78
+  at the stop, $53.64 at the target) and 0.29 lot ($49.59 and $86.42).
+
+### Three trades at a time, and an account replayed whole (addendum N, 8 Dec)
+
+The owner asked why "Port $50 · high risk · 2 at a time" trades intraday only and so seldom, then
+for three trades at a time, and for research behind it instead of a guess.
+
+**The account mode of the replay.** The figures of a profile had been a calculation laid over
+trades replayed one instrument at a time (addenda I and L). `ta_replay.js --accounts` replays a
+profile's instruments and modes together, bar by bar, with the loop's own guards in the loop's
+order: the exposures on the instrument and in total (open trades and waiting orders), the floor
+and the daily stop before the rule runs, the budget and the lot after it. With every limit off it
+gives the standard replay's 4,231 intraday orders one for one. Where a slot is scarce it differs
+from the calculation, because the loop does not run the rule in a round that finds its slots
+full: that day's break is not used up, and a later round trades it at another price. With one
+slot 14-15% of the fills are such late entries, with three 1-2%. In the intraday-only accounts
+their mean R cannot be told from that of the others (no period beyond t -1.8 or +1.0). In the two
+accounts tried with swing added to three slots, where a waiting swing order holds its instrument,
+they did worse on few trades (48 at -0.311R, t -2.1, in training for $50; 24 at -0.673R, t -3.2,
+in validation for $100): one more reason those profiles trade intraday only. Nothing in the loop
+was changed for it.
+
+**How many at a time** (intraday on the four instruments, fills a week with no balance behind
+it, then the 94 one-year windows):
+
+| At a time | $50 at $5: fills a week, weekdays without one | doubled, fell below $10, median | $100 at $10: fills a week, weekdays without one | doubled, fell below $20, median |
+|---|---|---|---|---|
+| 1 | 4.2, 26% | 16%, 54%, -80% | 4.4, 24% | 22%, 56%, -81% |
+| 2 | 6.5, 22% | 18%, 71%, -83% | 7.1, 18% | 22%, 70%, -83% |
+| **3** | **7.2, 22%** | **22%, 74%, -85%** | **8.1, 18%** | **21%, 71%, -83%** |
+| 4 | 7.3, 22% | 23%, 71%, -84% | 8.3, 18% | 20%, 71%, -84% |
+
+- **Both two-at-a-time profiles are now three at a time**, as the owner asked: "Port $50 · high
+  risk · 3 at a time" and "Port $100 · high risk · 3 at a time". 7.2 and 8.1 fills a week, a
+  weekday in five without one. A fourth slot adds 0.1-0.2 a week. (The figures of this section
+  are at $5 and $10 a trade; the $50 profiles went to $6 later the same day, addendum O above.)
+- **What it costs.** The share of windows that doubled does not move with the slots (16-23%, which
+  94 overlapping windows cannot tell apart). The share that fell below the floor does: 54-56% one
+  at a time, 70-74% from two up. More trades at once is the same account reaching its floor in
+  more of the years, not a better chance of doubling.
+- **Why so few, and why intraday only.** The rule itself, with no account in the way, fills 8.7
+  times a week on the four instruments: one break of the Asian range per side, instrument and
+  day, in the 02:30-07:00 New York window. A $5 budget takes 97-99% of the FX fills and one gold
+  fill in three, 7.3 a week at most. With swing added and three slots the account fills less
+  often: 7.0 a week against 7.2 for $50, 6.4 against 8.1 for $100, because a waiting swing order
+  holds a slot (and its instrument) while it waits.
+- **Over a year an account trades less than its weekly figure**: once below the floor it stops.
+  Averaged over the 94 windows the three-at-a-time profiles make 3.2 and 3.7 fills a week.
+
+**The lot that was rounded up (N1), a defect.** The bot rounded the lot to the nearest step and
+then refused the trade when the rounded lot risked more than 1.2 x the budget, also when one step
+less fitted: $5 on a 31-pip EURUSD stop is 0.016 lot, 0.02 after rounding, $6.20 at risk, refused
+as "over the budget" although 0.01 lot costs $3.10. At a $5 budget that was 5% of the EURUSD, 11%
+of the GBPUSD and 3% of the USDJPY intraday fills; at $10, 6% of the gold fills and 4-10% of the
+swing fills. The lot now steps down in that case (`domain/lot-size.ts`); a trade that fitted keeps
+its lot. The trades this brings back, all four profile budgets together: 245 at +0.049R (t +0.6)
+in the training years, 95 at +0.045R (t +0.3) in validation. They are the rule's ordinary trades
+at stop widths the rounding happened to exclude: no edge, and the registered condition for
+taking the fix back (t <= -2.0) is far away.
+
+| Profile, old rounding → fixed | Fills a week | Weekdays without a fill | Doubled | Fell below the floor | Median |
+|---|---|---|---|---|---|
+| Port $50 | 1.2 → 1.2 | 77% → 77% | 0% → 0% | 0% → 0% | -3% → -3% |
+| Port $50 · high risk | 3.4 → 3.5 | 41% → 39% | 19% → 17% | 45% → 44% | -17% → -18% |
+| Port $50 · high risk · 3 at a time | 6.7 → 7.2 | 24% → 22% | 24% → 22% | 70% → 74% | -84% → -85% |
+| Port $100 | 3.0 → 3.2 | 54% → 53% | 0% → 0% | 0% → 0% | +16% → +17% |
+| Port $100 · high risk | 4.4 → 4.4 | 24% → 24% | 21% → 22% | 57% → 56% | -81% → -81% |
+| Port $100 · high risk · 3 at a time | 8.0 → 8.1 | 19% → 18% | 20% → 21% | 72% → 71% | -83% → -83% |
+
+**The descriptions carry the account replay's figures now** (the right-hand side of the table).
+Against the calculated ones of addendum L the fills a week are within 0.3 everywhere, and the
+odds of the high-risk profiles are not: "Port $50 · high risk" 17% doubled and 44% below the floor
+(calculated: 26% and 54%), "Port $100 · high risk" 22% and 56% (29% and 55%). Its median of -18%
+against -80% says little: the windows split almost evenly into those that reached the floor,
+near -80%, and those that did not, and the median sits wherever the split falls. The shares are
+the figures to read. The tables of addenda I and L below stay as they were registered
+(`slot_rule.py --round-up` reproduces them).
 
 ### Small accounts: $50 and $100 (addendum I, 2 Dec)
 
@@ -911,6 +1074,14 @@ python3 -I tools/replay/wait_age.py /tmp/j
 python3 -I tools/replay/wait_age.py /tmp/j "cap 12 h=traded=traded-cap720.jsonl"
 # addendum H: stale orders cancelled
 node tools/replay/ta_replay.js $H --modes swing --symbols EURUSD,GBPUSD,USDJPY --max-open 4 --cancel-stale swing --quiet
+# addendum O: a $50 and a $100 account at every budget, and the two high-risk $50 profiles at $6
+node tools/replay/ta_replay.js $H --cancel-stale swing,position --max-wait swing=720 --accounts tools/replay/accounts/addendum-o.json --accounts-out /tmp/o/accounts.json
+# addendum N: accounts replayed whole (validation first: limits off = the standard replay), the trades
+# the lot step-down brings back, the late entries
+node tools/replay/ta_replay.js $H --cancel-stale swing,position --max-wait swing=720 --accounts tools/replay/accounts/addendum-n.json --accounts-out /tmp/n/accounts.json --accounts-trades /tmp/n/trades
+node tools/replay/ta_replay.js $H --modes swing --symbols EURUSD,GBPUSD,USDJPY --cancel-stale swing,position --max-wait swing=720 --quiet --out /tmp/n/swing.jsonl
+python3 -I tools/replay/lot_step.py /tmp/i/intraday.jsonl /tmp/n/swing.jsonl
+python3 -I tools/replay/late_entries.py /tmp/i/intraday.jsonl /tmp/n/trades
 # addendum M: the intraday rule without its EMA200(1h) filter, against the K0 replays of addendum K
 node tools/replay/ta_replay.js $H --modes intraday --symbols EURUSD,GBPUSD,USDJPY,XAUUSD --max-open 4 --tune intradayEma200Filter=false --quiet --out /tmp/m/traded-noema.jsonl
 node tools/replay/ta_replay.js $H --modes intraday --symbols AUDUSD,NZDUSD,USDCAD,USDCHF,EURGBP,EURJPY,GBPJPY --clone $CL --max-open 4 --tune intradayEma200Filter=false --quiet --out /tmp/m/untuned-noema.jsonl

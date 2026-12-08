@@ -163,10 +163,12 @@ describe('risk profiles', () => {
             'Aggressive',
             'Port $50',
             'Port $50 · high risk',
-            'Port $50 · high risk · 2 at a time',
+            'Port $50 · high risk · 3 at a time',
+            'Port $50 · high risk · 3 at a time · $30 a trade',
             'Port $100',
             'Port $100 · high risk',
-            'Port $100 · high risk · 2 at a time',
+            'Port $100 · high risk · 3 at a time',
+            'Port $100 · high risk · 3 at a time · $50 a trade',
             'Micro account',
         ]);
         const byName = Object.fromEntries(res.body.profiles.map((p: any) => [p.name, p]));
@@ -184,7 +186,7 @@ describe('risk profiles', () => {
         assert.deepEqual(res.body.strategy, { modes: ['intraday'], instruments: ['EURUSD', 'GBPUSD', 'USDJPY'] });
         assert.equal(res.body.applied.min_balance_usd, 10);
         const s = (await op.agent.get('/api/dashboard/settings').expect(200)).body;
-        assert.equal(s.risk_usd_per_trade, 1.5);
+        assert.equal(s.risk_usd_per_trade, 2);
         assert.equal(s.min_balance_usd, 10);
         assert.deepEqual(s.risk_profile, { id: 'builtin:port50', name: 'Port $50', modified: false, changed: [] });
         const st = (await op.agent.get('/api/dashboard/status').expect(200)).body;
@@ -204,7 +206,7 @@ describe('risk profiles', () => {
             .expect(409);
         assert.match(refused.body.message, /Stop the loop first/);
         const s2 = (await op.agent.get('/api/dashboard/settings').expect(200)).body;
-        assert.equal(s2.risk_usd_per_trade, 1.5);
+        assert.equal(s2.risk_usd_per_trade, 2);
         await op.agent
             .post('/api/dashboard/automate')
             .set('x-csrf-token', op.csrf)

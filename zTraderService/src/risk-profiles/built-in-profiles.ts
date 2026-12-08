@@ -164,10 +164,16 @@ export const BUILT_IN_PROFILES: readonly BuiltInProfile[] = [
     // Small accounts (docs/strategy-research.md, addendum I). At 0.01 lot the risk budget does not set
     // the size of a trade, it decides which trades are taken: one whose stop costs more than 1.2 x the
     // budget is skipped. The figures in the descriptions are 94 one-year runs of the replay 2018-2026,
-    // made with the rules alone and their own exits, and with the bot's own slot rule: a waiting order
-    // holds a slot as an open trade does (addendum L, tools/replay/slot_rule.py). How often a profile
-    // trades is in its description, because a day without a trade is the usual day for all four and
-    // was read as a fault on 7 Dec 2026. The exits here are those (RULES_STANDARD). The AI
+    // made with the rules alone and their own exits, the profile's instruments replayed together under
+    // its own limits as the loop applies them: a waiting order holds a slot as an open trade does, the
+    // slots are counted before the rule runs, the budget and the lot after it (addendum N,
+    // tools/replay/ta_replay.js --accounts tools/replay/accounts/addendum-n.json). How often a profile
+    // trades is in its description, because a day without a trade is the usual day for the one-at-a-time
+    // ones and was read as a fault on 7 Dec 2026. The $50 budgets were raised on 8 Dec 2026 at the
+    // owner's request, each to what a rule fixed before its replay allowed (addendum O): $1.5 to $2 is
+    // the largest budget that fell below the floor in at most 10% of the windows ($2.5: 45%); $5 to $6
+    // is the last budget before that share steps up ($8: 73%) with no more windows doubling.
+    // The exits here are those (RULES_STANDARD). The AI
     // check is on at the owner's request: it can only drop or tighten a trade the rules propose, so the
     // bot takes at most the trades behind those figures, and how the figures move with it is not known.
     // For exactly what was measured, write ai: AI_OFF.
@@ -175,13 +181,13 @@ export const BUILT_IN_PROFILES: readonly BuiltInProfile[] = [
         id: 'builtin:port50',
         name: 'Port $50',
         description:
-            'About $50, meant to last: 0.01 lot, intraday on the three FX pairs, only trades whose stop costs up to $1.80, ' +
-            'one at a time, nothing new below $10. About one trade a week: four weekdays in five bring none. Replay ' +
-            '2018-2026, 94 one-year runs: none doubled, none fell below $10, half ended below the start (-35% to +28% ' +
-            'for the middle 80%).',
+            'About $50, meant to last: the smallest lots, intraday on the three FX pairs, only trades whose stop costs up ' +
+            'to $2.40, one at a time, nothing new below $10. Two or three trades a week: every second weekday brings ' +
+            'none. Replay 2018-2026, 94 one-year runs: 5% doubled, 5% fell below $10, 34% ended below the start (-46% to ' +
+            '+83% for the middle 80%).',
         values: {
-            risk_per_trade: usd(1.5),
-            daily_max_loss: usd(4.5),
+            risk_per_trade: usd(2),
+            daily_max_loss: usd(6),
             max_open_positions: 1,
             max_open_positions_total: 1,
             min_confidence: 6,
@@ -197,14 +203,14 @@ export const BUILT_IN_PROFILES: readonly BuiltInProfile[] = [
         id: 'builtin:port50-high',
         name: 'Port $50 · high risk',
         description:
-            'About $50, taking risk on purpose: about $5 (10%) a trade, intraday and swing, one at a time, nothing new ' +
-            'below $10. About three trades a week: one weekday in three brings none. Nearly all of them are intraday on ' +
-            'the FX pairs; two gold trades in three and five swing trades in six are skipped, because their stop costs ' +
-            'more than $6 at 0.01 lot. Replay 2018-2026, 94 one-year runs: 26% doubled, 54% fell below $10, median -80%. ' +
+            'About $50, taking risk on purpose: about $6 (12%) a trade, intraday and swing, one at a time, nothing new ' +
+            'below $10. About three trades a week: every second weekday brings none. Five in six are intraday; more ' +
+            'than half of the gold trades and two swing trades in three are skipped, because their stop costs more ' +
+            'than $7.20 at 0.01 lot. Replay 2018-2026, 94 one-year runs: 24% doubled, 43% fell below $10, median +12%. ' +
             'The rules have no measured edge: more risk widens the outcomes, it does not raise the average.',
         values: {
-            risk_per_trade: usd(5),
-            daily_max_loss: usd(15),
+            risk_per_trade: usd(6),
+            daily_max_loss: usd(18),
             max_open_positions: 1,
             max_open_positions_total: 1,
             min_confidence: 6,
@@ -216,22 +222,71 @@ export const BUILT_IN_PROFILES: readonly BuiltInProfile[] = [
             rules: RULES_STANDARD,
         },
     },
-    // Two at a time: for the owner who wants more fills (8 Dec 2026). The same budget and floor as the
-    // high-risk profile, two slots instead of one, intraday only: a waiting swing order would hold a
-    // slot and the profile would fill less often, not more (addendum L). More trades, not better
-    // trades: fewer of the 94 windows doubled and more ended at the floor than one at a time.
+    // Three at a time: for the owner who wants more fills (8 Dec 2026: two at first, three at the
+    // owner's request the same day; addendum N). The same budget and floor as the high-risk profile,
+    // three slots instead of one, intraday only: a waiting swing order holds a slot, and with swing
+    // the account replay fills less often (at $5 and $10 a trade: 7.0 a week against 7.2 for $50, 6.4
+    // against 8.1 for $100). A fourth slot adds next to nothing (7.3 and 8.3 a week). More trades,
+    // not better trades: about as many of the 94 windows doubled as one at a time, and far more fell
+    // below the floor. Three at a time above $6 does worse on both counts ($8: 20% doubled, 78% below
+    // the floor; $10: 16%, 81%).
+    //
+    // Later on 8 Dec 2026 the owner asked for twice the amount in both, at once and without a replay,
+    // knowing the lines above: $6 to $12 and $10 to $20 a trade. What goes with the amount went with
+    // it: the daily stop is still three trades ($36, $60). Nothing else has to move. The lot is the
+    // budget over the stop distance, so the rule's entry, stop and target stay where they are in pips
+    // and the lot doubles: the stop and the target are each worth twice the dollars, and their ratio
+    // is the rule's. No lot cap is set here: the instruments' own (gold 0.1, an FX pair 2) are far
+    // above these lots, and a cap typed on the Risk page still applies. These amounts have no replay
+    // of their own; the descriptions give the nearest ones and say so.
     {
-        id: 'builtin:port50-high2',
-        name: 'Port $50 · high risk · 2 at a time',
+        id: 'builtin:port50-high3',
+        name: 'Port $50 · high risk · 3 at a time',
         description:
-            'About $50, as "high risk" with two trades at once instead of one: about $5 (10%) a trade, intraday, ' +
-            'nothing new below $10. About six trades a week: one weekday in four brings none. More trades, worse ' +
-            'odds than one at a time. Replay 2018-2026, 94 one-year runs: 19% doubled, 69% fell below $10, median -81%.',
+            'About $50, as "high risk" with up to three trades at once instead of one and twice its amount: about ' +
+            '$12 (24%) a trade, intraday, nothing new below $10. Three stops at once cost $36, the daily stop. About ' +
+            'eight trades a week: one weekday in five brings none. More trades, and the account falls below the ' +
+            'floor far more often than one at a time. The amount was doubled from $6 on 8 Dec 2026 at the ' +
+            "owner's request and has no replay of its own. Replay 2018-2026, 94 one-year runs, at the amounts next " +
+            'to it: $6 a trade 23% doubled, 72% fell below $10; $10 a trade 16% doubled, 81% fell below $10. The ' +
+            'rules have no measured edge: more risk widens the outcomes, it does not raise the average.',
         values: {
-            risk_per_trade: usd(5),
-            daily_max_loss: usd(15),
+            risk_per_trade: usd(12),
+            daily_max_loss: usd(36),
             max_open_positions: 1,
-            max_open_positions_total: 2,
+            max_open_positions_total: 3,
+            min_confidence: 6,
+            loss_cooldown_bars: 1,
+            scalp_max_per_day: 1,
+            min_balance: usd(10),
+            strategy: { modes: INTRADAY, instruments: ALL4 },
+            ai: AI_ASSIST,
+            rules: RULES_STANDARD,
+        },
+    },
+    // The owner's fourth step ("v4", 8 Dec 2026): as three at a time with two and a half times its
+    // amount, added at once and without a replay. $30 a trade is 60% of a $50 account and $50 is half
+    // of a $100 one: one stop takes half the account, and the three slots together can lose more than
+    // it holds, so on a real account of that size the broker's margin limit decides before the stops
+    // do. The daily stop is three trades as in every Port profile ($90, $150): above the balance, so
+    // the floor is the limit that acts. Gold is the one place the lot can be held back: the
+    // instrument's cap is 0.1 lot, which a gold stop narrower than $3 (at $30) or $5 (at $50) reaches.
+    {
+        id: 'builtin:port50-high3-30',
+        name: 'Port $50 · high risk · 3 at a time · $30 a trade',
+        description:
+            'About $50, as "high risk · 3 at a time" with two and a half times its amount: about $30 (60%) a ' +
+            'trade, intraday, up to three at once, nothing new below $10. One stop takes more than half the ' +
+            "account; three at once cost $90, more than the account holds, and a broker's margin limit may " +
+            "refuse the trades. Added on 8 Dec 2026 at the owner's request; it has no replay of its own. Replay " +
+            '2018-2026, 94 one-year runs, at the largest amount replayed ($10 a trade): 16% doubled, 81% fell ' +
+            'below $10. The rules have no measured edge: more risk widens the outcomes, it does not raise the ' +
+            'average.',
+        values: {
+            risk_per_trade: usd(30),
+            daily_max_loss: usd(90),
+            max_open_positions: 1,
+            max_open_positions_total: 3,
             min_confidence: 6,
             loss_cooldown_bars: 1,
             scalp_max_per_day: 1,
@@ -247,7 +302,7 @@ export const BUILT_IN_PROFILES: readonly BuiltInProfile[] = [
         description:
             'About $100, meant to last: 0.01 lot, intraday on the three FX pairs, only trades whose stop costs up to $2.40, ' +
             'two at a time, nothing new below $20. About three trades a week: every second weekday brings none. Replay ' +
-            '2018-2026, 94 one-year runs: none doubled, none fell below $20, 29% ended below the start (-42% to +54% ' +
+            '2018-2026, 94 one-year runs: none doubled, none fell below $20, 27% ended below the start (-47% to +55% ' +
             'for the middle 80%).',
         values: {
             risk_per_trade: usd(2),
@@ -268,8 +323,8 @@ export const BUILT_IN_PROFILES: readonly BuiltInProfile[] = [
         name: 'Port $100 · high risk',
         description:
             'About $100, taking risk on purpose: about $10 (10%) a trade, intraday, one at a time, nothing new below ' +
-            '$20. About four trades a week: one weekday in four brings none. Replay 2018-2026, 94 one-year runs: 29% ' +
-            'doubled, 55% fell below $20, median -81%. The rules have no measured edge: more risk widens the outcomes, ' +
+            '$20. About four trades a week: one weekday in four brings none. Replay 2018-2026, 94 one-year runs: 22% ' +
+            'doubled, 56% fell below $20, median -81%. The rules have no measured edge: more risk widens the outcomes, ' +
             'it does not raise the average.',
         values: {
             risk_per_trade: usd(10),
@@ -287,17 +342,47 @@ export const BUILT_IN_PROFILES: readonly BuiltInProfile[] = [
     },
 
     {
-        id: 'builtin:port100-high2',
-        name: 'Port $100 · high risk · 2 at a time',
+        id: 'builtin:port100-high3',
+        name: 'Port $100 · high risk · 3 at a time',
         description:
-            'About $100, as "high risk" with two trades at once instead of one: about $10 (10%) a trade, intraday, ' +
-            'nothing new below $20. About seven trades a week: one weekday in five brings none. More trades, worse ' +
-            'odds than one at a time. Replay 2018-2026, 94 one-year runs: 24% doubled, 68% fell below $20, median -81%.',
+            'About $100, as "high risk" with up to three trades at once instead of one and twice its amount: about ' +
+            '$20 (20%) a trade, intraday, nothing new below $20. Three stops at once cost $60, the daily stop. About ' +
+            'eight trades a week: one weekday in five brings none. More trades, and the account falls below the ' +
+            'floor more often than one at a time. The amount was doubled from $10 on 8 Dec 2026 at the ' +
+            "owner's request and has no replay of its own. Replay 2018-2026, 94 one-year runs, nearest to it: $10 a " +
+            'trade 21% doubled, 71% fell below $20; a $50 account at the same 20% a trade 16% doubled, 81% fell ' +
+            'below its floor. The rules have no measured edge: more risk widens the outcomes, it does not raise ' +
+            'the average.',
         values: {
-            risk_per_trade: usd(10),
-            daily_max_loss: usd(30),
+            risk_per_trade: usd(20),
+            daily_max_loss: usd(60),
             max_open_positions: 1,
-            max_open_positions_total: 2,
+            max_open_positions_total: 3,
+            min_confidence: 6,
+            loss_cooldown_bars: 1,
+            scalp_max_per_day: 1,
+            min_balance: usd(20),
+            strategy: { modes: INTRADAY, instruments: ALL4 },
+            ai: AI_ASSIST,
+            rules: RULES_STANDARD,
+        },
+    },
+    {
+        id: 'builtin:port100-high3-50',
+        name: 'Port $100 · high risk · 3 at a time · $50 a trade',
+        description:
+            'About $100, as "high risk · 3 at a time" with two and a half times its amount: about $50 (50%) a ' +
+            'trade, intraday, up to three at once, nothing new below $20. One stop takes half the account; three ' +
+            "at once cost $150, more than the account holds, and a broker's margin limit may refuse the trades. " +
+            "Added on 8 Dec 2026 at the owner's request; it has no replay of its own. Replay 2018-2026, 94 " +
+            'one-year runs, at the largest amounts replayed: $100 at $10 a trade 21% doubled, 71% fell below $20; ' +
+            'a $50 account at 20% a trade 16% doubled, 81% fell below its floor. The rules have no measured ' +
+            'edge: more risk widens the outcomes, it does not raise the average.',
+        values: {
+            risk_per_trade: usd(50),
+            daily_max_loss: usd(150),
+            max_open_positions: 1,
+            max_open_positions_total: 3,
             min_confidence: 6,
             loss_cooldown_bars: 1,
             scalp_max_per_day: 1,

@@ -656,3 +656,169 @@ months of bars (docs/ta-tuning.md) and has never been measured on the nine years
   and 25% of weekdays without one for $50, 6.7 and 19% for $100; 94 windows: 19% doubled, 69% at
   the floor, median -81%; 24%, 68%, -81%. More trades at worse odds than one at a time (26% / 54%
   and 29% / 55%), and said so in their descriptions.
+
+## Addendum N — registered 8 Dec 2026 13:58 +07 (system clock)
+Reason: the owner asked why "Port $50 · high risk · 2 at a time" trades intraday only and so
+seldom, then for three trades at a time, and for real research behind it, no guessing.
+What had been seen before this registration (13:35-13:55, tools/replay/slot_rule.py on the saved
+one-at-a-time replays of addendum I, i.e. the method of addendum L): fills a week and the
+94-window odds of the $50 and $100 high-risk budgets with 1 to 4 slots (three slots: 6.7 a week,
+22% doubled, 70% at the floor for $50; 7.9, 21%, 72% for $100), and that the bot's lot rounding
+refuses 4-12% of the FX intraday fills at a $5 budget; with the step-down of N1 the same
+simulation gave 7.2 a week, 21%, 72% and 8.0, 24%, 69%. The R of the trades the rounding refuses
+had not been looked at, and no replay with an account's limits inside it existed.
+- Why the simulation is not enough: it lays the slot cap and the budget over trades replayed one
+  instrument at a time. The live loop checks its slots before it runs the rule, so a break that
+  found the slots full is not used up and can be traded in a later round at another price; the
+  simulation drops it. How much that matters was a guess.
+- N0, the tool: ta_replay.js gets an account mode: the chosen instruments and modes replayed
+  together, bar by bar, with the loop's own guards in the loop's order: exposures (open positions
+  and waiting orders) per instrument and in total, the account floor and the daily stop of three
+  budgets, all checked before the rule runs; the risk budget after the rule, with the bot's own
+  lot function. Validation before any figure is read: with every limit off it must give the
+  standard replay's trades one for one (intraday, four instruments, 2018-2026).
+- N1, the lot (a defect; fixed unless the condition below fails): the bot rounds the lot to the
+  nearest step and then refuses the trade when the rounded lot risks more than 1.2 x the budget,
+  also when one step less fits ($5, 31-pip stop: 0.016 -> 0.02 lot = $6.20, refused; 0.01 lot =
+  $3.10). Fix: one step down when rounding up alone breaks the budget. The trades this adds are
+  measured on the standard one-at-a-time replays (intraday and swing, traded instruments) at the
+  budgets of the built-in profiles ($1.5, $2, $5, $10): n, mean R, t (day-clustered), train
+  2018-2022 and validation 2023-2024. The fix stays unless those trades, the four budgets pooled,
+  lose with t <= -2.0 in training or in validation. It is not an edge and will not be called
+  one: they are the same rule's trades at a stop width the rounding happened to exclude.
+- N2, three at a time (the owner's choice, not a test): both two-at-a-time profiles become
+  three-at-a-time whatever the figures. Reported from the account replay, with the old lot
+  rounding and the new: 1 to 4 slots at $5 on $50 and at $10 on $100 (intraday, four
+  instruments): fills a week with no account behind it, the share of weekdays without a fill,
+  and the 94 one-year windows of addendum I (doubled, ended below the start, fell below the
+  floor, median, middle 80%).
+- N3, the figures in the descriptions: every Port profile is replayed in the account mode with
+  the fixed lot, and its description gets those figures in place of the simulated ones. The
+  simulated ones of addenda I and L stay in the record as registered (slot_rule.py --round-up
+  reproduces them). The registered choice of modes of addendum L is not re-opened.
+- 2025-2026: the 94 windows include them, as in addenda I and L (they describe a profile; nothing
+  is tuned on them). N1's condition reads training and validation only.
+- N4, added 8 Dec 2026 14:09 +07 (system clock), after the validation of N0 had passed (4,231 orders of the
+  standard intraday replay reproduced one for one) and the first two accounts had been read ($50
+  at $5 with the old rounding, one and two at a time), before any trade of an account run was
+  looked at. Seen there: with one slot the account replay fills more often than the simulation
+  (4.1 a week against 3.8) and its windows differ (17% doubled, 48% below the floor, against 23%
+  and 59%). The mechanism that could explain it: a break that found the slots full is traded in a
+  later round, which the rule on its own would have refused as a later break of the same side.
+  Reported, no decision in this addendum: for every account of N2, the fills whose signal is not
+  the standard replay's signal for that instrument, side and day ("late"), against the others:
+  n, mean R, t (day-clustered), train and validation. Changing what the loop does with a break
+  while its slots are full would be a change of the rule and needs its own registered test.
+- Result (8 Dec 2026 14:21 +07, system clock; registered 13:58, N4 added 14:09; the account replay was
+  written 14:19 and the swing replay and the N1 measurement 14:20 by their file times).
+  N0: with every limit off the account mode gives the 4,231 orders of the standard intraday replay
+  one for one (signal time, entry, stop, outcome, R). N1: the step-down stays. The trades it
+  brings back, four budgets pooled: 245 at +0.049R (t +0.6) in training, 95 at +0.045R (t +0.3) in
+  validation (all fills of the same replays: -0.011R and +0.063R); by budget $1.5: 10 and 3,
+  $2: 32 and 13, $5: 137 at -0.089R (t -0.9) and 58 at -0.018R, $10: 66 and 21. They were 2.7-11.4%
+  of an instrument's intraday fills at $5 and 4.0-10.3% of the swing fills at $10. Not an edge.
+  N2, account replay, fixed lot, intraday on four instruments, 1 / 2 / 3 / 4 at a time. $50 at
+  $5: 4.2 / 6.5 / 7.2 / 7.3 fills a week, 26% / 22% / 22% / 22% of weekdays without one; 94
+  windows: doubled 16% / 18% / 22% / 23%, fell below the floor 54% / 71% / 74% / 71%, median -80%
+  / -83% / -85% / -84%. $100 at $10: 4.4 / 7.1 / 8.1 / 8.3 a week, 24% / 18% / 18% / 18%;
+  doubled 22% / 22% / 21% / 20%, floor 56% / 70% / 71% / 71%, median -81% / -83% / -83% / -84%.
+  With the old rounding: $50 4.1 / 6.1 / 6.7 / 6.8 a week, doubled 17% / 16% / 24% / 23%, floor
+  48% / 70% / 70% / 69%; $100 4.4 / 7.0 / 8.0 / 8.1, doubled 21% / 21% / 20% / 20%, floor 57% /
+  68% / 72% / 72%. With swing and three slots: $50 7.0 a week (22%, 73%), $100 6.4 (23%, 69%).
+  Both profiles are now three at a time (builtin:port50-high3, builtin:port100-high3).
+  N3, the other profiles, fixed lot (old rounding in brackets): Port $50 1.2 a week, 77% of
+  weekdays without a fill, none doubled, none below the floor, 57% below the start, -42% to +35%
+  (1.2, 77%, 55%, -39% to +34%); Port $50 high risk 3.5 a week, 39%, 17% doubled, 44% below the
+  floor, median -18% (3.4, 41%, 19%, 45%, -17%); Port $100 3.2 a week, 53%, none doubled, none
+  below the floor, 27% below the start, -47% to +55% (3.0, 54%, 27%, -48% to +54%); Port $100
+  high risk is the one-at-a-time row of N2. The descriptions carry these figures.
+  N4, reported: late entries are 14-15% of the intraday fills with one slot, 6-7% with two, 1-2%
+  with three. One slot, $50: on time -0.039R / +0.033R (training / validation), late -0.017R (t
+  -0.2) / +0.067R (t +0.4); $100: on time -0.032R / +0.053R, late -0.072R (t -0.9) / +0.016R. In
+  the intraday-only accounts no period has a t beyond -1.8 or +1.0. In the two accounts with
+  swing added to three slots, where a waiting swing order holds its instrument, the late intraday
+  entries did worse on few trades: $50 48 at -0.311R (t -2.1) in training and 12 at +0.079R in
+  validation; $100 86 at -0.135R (t -1.1) and 24 at -0.673R (t -3.2). No built-in profile trades
+  that combination. Nothing was changed for it.
+  2025-2026 was read only inside the 94 windows, as registered.
+
+## Addendum O — registered 8 Dec 2026 16:33 +07 (system clock), before any of these accounts was replayed
+Reason: the owner watched a trade of 0.01 lot make $0.67 and asked whether the risk should be
+raised: "not too risky, but more profit". Known from addendum N (account replay, fixed lot): $50
+at $1.5 a trade on the three FX pairs never fell below its floor and never doubled (57% of the
+windows below the start, -42% to +35%); $50 at $5 on four instruments fell below the floor in 54%
+of the windows and doubled in 16%. Nothing between the two has been replayed.
+- Not a test of the rule: the rules have no measured edge, and a larger budget makes wins and
+  losses larger in proportion. What is measured is how fast the chance of reaching the floor
+  rises with the budget, so that the answer is a figure and not a guess.
+- Accounts (ta_replay.js --accounts tools/replay/accounts/addendum-o.json; intraday, one at a
+  time, fixed lot, floor at 20% of the start, daily stop of three budgets): $50 at $1.5, $2,
+  $2.5, $3, $4 and $5 a trade, each on the three FX pairs and on the four instruments; $100 at $3,
+  $4, $5, $6 and $8 on the four instruments ($2 on FX with two slots and $10 are in addendum N).
+- Reported for each: fills a week with no balance behind it, weekdays without a fill, and the 94
+  one-year windows: doubled, below the start, fell below the floor, median, middle 80%.
+- "Not too risky" is fixed here, before the figures: the account fell below its floor in at most
+  10% of the 94 windows. The budget named to the owner is the largest one that meets it, per
+  account size; if none above the present "meant to last" budget meets it, the answer is not to
+  raise it. No profile is added or changed by this addendum unless the owner asks.
+- 2025-2026: inside the 94 windows, as in addenda I, L and N.
+- O2, added 8 Dec 2026 16:43 +07 (system clock), after the 17 accounts above had been read (run written
+  16:41: $50 fell below its floor in 0% of the windows at $1.5, 5% at $2, 43-45% at $2.5, 36-39%
+  at $3, 49-54% at $4, 54-55% at $5; doubled 0%, 5%, 6-7%, 7-10%, 11%, 16-17%) and the owner had
+  answered "far too little, raise it more; without daring there is never much profit; but with a
+  reason". Not yet replayed: anything above $5 on $50. Accounts, same set-up (intraday, four
+  instruments, fixed lot): $50 at $6, $8 and $10 one at a time, and at $8 and $10 three at a
+  time. Reported as above. What it is for: to say where a larger budget stops raising even the
+  share of windows that doubled. Fixed before the figures: a budget is "not worth its risk" when
+  its share of doubled windows is not above that of $5 (16% one at a time, 22% three at a time,
+  addendum N) while more windows fell below the floor.
+- O3, added 8 Dec 2026 16:46 +07 (system clock), after O2 had been read (run written 16:45: $50 on four
+  instruments, one at a time, at $6 / $8 / $10: doubled 24% / 20% / 20%, fell below the floor 59%
+  / 73% / 73%; three at a time at $8 / $10: doubled 20% / 16%, floor 78% / 81%). Reading: from $5
+  up the share that doubled stays near 20% (16-24%, which 94 overlapping windows cannot tell
+  apart) while the share below the floor climbs from 54-59% at $5-$6 to 73% from $8: $6 is the
+  last budget before that step. The owner asked for the risk to be raised to what can be
+  justified. Decision rules, fixed before these two profiles are replayed at $6:
+  (a) "Port $50" goes from $1.5 to $2 a trade (daily stop $6): by O's own rule it is the largest
+  budget with at most 10% of the windows below the floor (5%; fills 2.5 a week against 1.2).
+  (b) "Port $50 · high risk" (intraday and swing, one at a time) and "Port $50 · high risk · 3 at
+  a time" (intraday) are each replayed at $6 with their own set-up. Each goes from $5 to $6 (daily
+  stop $18) if its share of doubled windows at $6 is not below its share at $5 (17% and 22%,
+  addendum N) and its share below the floor is not more than 10 points above the one at $5 (44%
+  and 74%); otherwise it stays at $5. Nothing above $6 is offered: O2 has no figure for it that
+  is better than $6. The $100 profiles are not touched (the owner runs the $50 ones; $100 at $3
+  to $8 is in O and shows no budget that beats the present ones on the same terms).
+- Result (8 Dec 2026 16:50 +07, system clock; registered 16:33, O2 added 16:43, O3 16:46; the three runs
+  were written 16:41, 16:45 and 16:48 by their file times). $50, intraday, one at a time, four
+  instruments, at $1.5 / $2 / $2.5 / $3 / $4 / $5 / $6 / $8 / $10 a trade: fills a week 1.2 / 2.5
+  / 3.3 / 3.7 / 4.1 / 4.2 / 4.3 / 4.4 / 4.4; doubled 0% / 5% / 7% / 10% / 11% / 16% / 24% / 20%
+  / 20%; fell below the floor 0% / 5% / 45% / 39% / 54% / 54% / 59% / 73% / 73%; below the start
+  57% / 34% / 72% / 60% / 68% / 65% / 62% / 76% / 76%; median -3% / +19% / -51% / -17% / -81% /
+  -80% / -82% / -84% / -86%. On the three FX pairs alone the figures are the same up to $2 and
+  within 5 points above. O's rule ("not too risky" = at most 10% of the windows below the floor):
+  $2 is the largest budget that meets it. O2's flag ("not worth its risk"): three at a time, $8
+  (20% doubled, 78% below the floor) and $10 (16%, 81%) are flagged against $5 (22%, 74%); one at
+  a time no budget is flagged by the letter of the rule (24%, 20%, 20% against 16%), and the
+  reading is that the doubled share stops rising at $6 while the floor share steps from 59% to
+  73%. $100, four instruments, one at a time, at $3 / $4 / $5 / $6 / $8: doubled 0% / 2% / 3% / 9%
+  / 14%, below the floor 9% / 11% / 13% / 29% / 56%, median -7% / -16% / -4% / +10% / -81%; $3
+  meets O's rule and does not beat "Port $100" as it is (no window below the floor, median +17%),
+  so the $100 profiles are unchanged. O3: "Port $50 · high risk" at $6: 3.1 fills a week, 47% of
+  weekdays without one, 24% doubled, 43% below the floor, 48% below the start, median +12% (at
+  $5: 3.5, 39%, 17%, 44%, 57%, -18%); "· 3 at a time" at $6: 7.5 a week, 21%, 23% doubled, 72%
+  below the floor, median -85% (at $5: 7.2, 22%, 22%, 74%, -85%). Both meet rule (b). Done:
+  "Port $50" $2 a trade and a $6 daily stop; both high-risk $50 profiles $6 and $18. The medians
+  of +19% and +12% are not an edge: the rule's mean is about 0R, and a median sits wherever the
+  split between the windows that reached the floor and those that did not happens to fall.
+- After the result (8 Dec 2026 17:03 +07, system clock), the owner's decision, not a test and
+  not registered as one: "still far too little: double it, no test". Both three-at-a-time profiles
+  risk twice as much: builtin:port50-high3 $12 a trade with a $36 daily stop (was $6 and $18),
+  builtin:port100-high3 $20 and $60 (was $10 and $30). No replay was run for these amounts, and
+  the descriptions say so. O2 had flagged three at a time above $6 as not worth its risk ($8: 20%
+  doubled, 78% below the floor; $10: 16%, 81%); the owner chose it knowing that. The rule's
+  entry, stop and target are untouched: the lot is the budget over the stop distance.
+- The same hour (17:06 +07, system clock), again the owner's decision and not a test: a fourth
+  step, two and a half times the amount of three at a time. New profiles builtin:port50-high3-30
+  ($30 a trade, daily stop $90) and builtin:port100-high3-50 ($50, $150); three slots, intraday,
+  four instruments, the floors of $10 and $20. No replay; nothing above $10 a trade has been
+  replayed for either account, and the descriptions say so.

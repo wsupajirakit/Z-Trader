@@ -8,6 +8,7 @@
  *  - a profile may carry a strategy; applying it sets the loop's selection and never starts the loop
  *  - a profile may carry an account floor; below it the loop opens nothing new
  *  - the selection survives a restart; whether the loop runs never does
+ *  - a lot that only rounding up puts over the budget steps down; the trade is not refused
  *
  * Uses dist/ (no broker, no network, no Mongo): npm run build:api && node --test test/small-accounts.test.js
  */
@@ -21,6 +22,8 @@ const { BUILT_IN_PROFILES, parseProfileValues, resolveProfile } = require(path.j
 const { RiskProfilesService } = require(path.join(DIST, 'risk-profiles/risk-profiles.service'));
 const { GoldAutomateService } = require(path.join(DIST, 'gold/gold-automate.service'));
 const { DomainError } = require(path.join(DIST, 'gold/domain/domain-error'));
+const { orderLots } = require(path.join(DIST, 'gold/domain/lot-size'));
+const { INSTRUMENTS } = require(path.join(DIST, 'gold/domain/instruments'));
 
 const byId = (id) => BUILT_IN_PROFILES.find((p) => p.id === id);
 const BASE = {
@@ -46,35 +49,75 @@ test('four small-account profiles exist, each with a budget, a daily stop of thr
         assert.ok(!p.values.strategy.modes.includes('scalp'), 'scalp is the one setup measured as losing');
         assert.match(p.description, /Replay 2018-2026/);
     }
-    // "meant to last" risks 2-3% of the account a trade, "high risk" 10%
-    assert.equal(resolveProfile(byId('builtin:port50').values, null).risk_usd_per_trade, 1.5);
+    // "meant to last" risks 2-4% of the account a trade, "high risk" 10-12% (the $50 ones were raised by addendum O)
+    assert.equal(resolveProfile(byId('builtin:port50').values, null).risk_usd_per_trade, 2);
     assert.equal(resolveProfile(byId('builtin:port100').values, null).risk_usd_per_trade, 2);
-    assert.equal(resolveProfile(byId('builtin:port50-high').values, null).risk_usd_per_trade, 5);
+    assert.equal(resolveProfile(byId('builtin:port50-high').values, null).risk_usd_per_trade, 6);
     assert.equal(resolveProfile(byId('builtin:port100-high').values, null).risk_usd_per_trade, 10);
-    // the high-risk descriptions say what the replay did, both ways
-    assert.match(byId('builtin:port50-high').description, /26% doubled, 54% fell below \$10/);
-    assert.match(byId('builtin:port100-high').description, /29% doubled, 55% fell below \$20/);
+    // the high-risk descriptions say what the replay did, both ways (the account replay of addendum N)
+    assert.match(byId('builtin:port50-high').description, /24% doubled, 43% fell below \$10/);
+    assert.match(byId('builtin:port100-high').description, /22% doubled, 56% fell below \$20/);
     // ... and every one says how often it trades: a day without a trade is the usual day (addendum L)
-    assert.match(byId('builtin:port50').description, /About one trade a week: four weekdays in five bring none/);
-    assert.match(byId('builtin:port50-high').description, /About three trades a week: one weekday in three brings none/);
+    assert.match(byId('builtin:port50').description, /Two or three trades a week: every second weekday brings none.*5% doubled, 5% fell below \$10/);
+    assert.match(byId('builtin:port50-high').description, /About three trades a week: every second weekday brings none/);
     assert.match(byId('builtin:port100').description, /About three trades a week: every second weekday brings none/);
     assert.match(byId('builtin:port100-high').description, /About four trades a week: one weekday in four brings none/);
 });
 
-test('the two-at-a-time profiles: the budget and floor of the high-risk one, two slots, intraday only, and their own odds', () => {
-    for (const [id, parent] of [['builtin:port50-high2', 'builtin:port50-high'], ['builtin:port100-high2', 'builtin:port100-high']]) {
+test('the three-at-a-time profiles: twice the budget of the high-risk one, its floor, three slots, intraday only, and the nearest odds', () => {
+    assert.equal(byId('builtin:port50-high2'), undefined, 'two at a time became three at a time on 8 Dec 2026');
+    assert.equal(byId('builtin:port100-high2'), undefined);
+    for (const [id, parent] of [['builtin:port50-high3', 'builtin:port50-high'], ['builtin:port100-high3', 'builtin:port100-high']]) {
         const p = byId(id);
         const a = resolveProfile(p.values, null);
         const b = resolveProfile(byId(parent).values, null);
-        for (const k of ['risk_usd_per_trade', 'daily_max_loss_usd', 'min_balance_usd', 'max_open_positions']) assert.equal(a[k], b[k], `${id}: ${k}`);
-        assert.equal(a.max_open_positions_total, 2, id);
+        for (const k of ['min_balance_usd', 'max_open_positions']) assert.equal(a[k], b[k], `${id}: ${k}`);
+        // twice the amount since 8 Dec 2026 (the owner's choice, no replay), and what goes with it:
+        // the daily stop is still three trades, and no lot cap of the profile holds the lot back
+        assert.equal(a.risk_usd_per_trade, 2 * b.risk_usd_per_trade, `${id}: twice the budget`);
+        assert.equal(a.daily_max_loss_usd, 3 * a.risk_usd_per_trade, `${id}: a daily stop of three trades`);
+        assert.equal(p.values.max_lot, undefined, `${id}: no lot cap`);
+        assert.match(p.description, /has no replay of its own/, id);
+        assert.equal(a.max_open_positions_total, 3, id);
         assert.equal(b.max_open_positions_total, 1, parent);
         // a waiting swing order would hold a slot: with swing the profile fills less often, not more
         assert.deepEqual(p.values.strategy.modes, ['intraday'], id);
-        assert.match(p.description, /More trades, worse odds than one at a time/);
+        assert.match(p.description, /More trades, and the account falls below the floor (far )?more often than one at a time/);
     }
-    assert.match(byId('builtin:port50-high2').description, /About six trades a week.*19% doubled, 69% fell below \$10/);
-    assert.match(byId('builtin:port100-high2').description, /About seven trades a week.*24% doubled, 68% fell below \$20/);
+    assert.equal(resolveProfile(byId('builtin:port50-high3').values, null).risk_usd_per_trade, 12);
+    assert.equal(resolveProfile(byId('builtin:port100-high3').values, null).risk_usd_per_trade, 20);
+    assert.match(byId('builtin:port50-high3').description, /about \$12 \(24%\) a trade.*\$36, the daily stop.*\$6 a trade 23% doubled, 72% fell below \$10; \$10 a trade 16% doubled, 81%/);
+    assert.match(byId('builtin:port100-high3').description, /about \$20 \(20%\) a trade.*\$60, the daily stop.*\$10 a trade 21% doubled, 71% fell below \$20/);
+    // the doubled lot keeps the rule's stop and target: twice the lot on the same distance
+    const stop = 0.00171 * INSTRUMENTS.EURUSD.unitsPerLot; // 17.1 pips of EURUSD: $171 a lot
+    assert.equal(orderLots(6 / stop, stop, 6 * 1.2), 0.04);
+    assert.equal(orderLots(12 / stop, stop, 12 * 1.2), 0.07);
+    assert.equal(orderLots(20 / stop, stop, 20 * 1.2), 0.12);
+});
+
+test('the fourth step: three at a time with two and a half times its amount, everything else the same, and no figure it has not earned', () => {
+    for (const [id, parent, usd] of [['builtin:port50-high3-30', 'builtin:port50-high3', 30], ['builtin:port100-high3-50', 'builtin:port100-high3', 50]]) {
+        const p = byId(id);
+        assert.ok(p, id);
+        const a = resolveProfile(p.values, null);
+        const b = resolveProfile(byId(parent).values, null);
+        assert.equal(a.risk_usd_per_trade, usd, id);
+        assert.equal(a.risk_usd_per_trade, 2.5 * b.risk_usd_per_trade, `${id}: 2.5 x the amount of three at a time`);
+        assert.equal(a.daily_max_loss_usd, 3 * a.risk_usd_per_trade, `${id}: a daily stop of three trades`);
+        for (const k of ['min_balance_usd', 'max_open_positions', 'max_open_positions_total', 'min_confidence']) assert.equal(a[k], b[k], `${id}: ${k}`);
+        assert.deepEqual(p.values.strategy, byId(parent).values.strategy, id);
+        assert.deepEqual(p.values.ai, byId(parent).values.ai, `${id}: the AI check stays on`);
+        assert.deepEqual(p.values.rules, byId(parent).values.rules, `${id}: the rule's own stop and target`);
+        assert.equal(p.values.max_lot, undefined, `${id}: no lot cap`);
+        // it says what it is: no replay behind it, and more at stake at once than the account holds
+        assert.match(p.description, /no replay of its own/, id);
+        assert.match(p.description, /more than the account holds/, id);
+        assert.match(p.name, new RegExp(`3 at a time · \\$${usd} a trade$`), id);
+    }
+    // the same stop, the same target, a larger lot: 17.1 pips of EURUSD at $30 and at $50
+    const stop = 0.00171 * INSTRUMENTS.EURUSD.unitsPerLot;
+    assert.equal(orderLots(30 / stop, stop, 30 * 1.2), 0.18);
+    assert.equal(orderLots(50 / stop, stop, 50 * 1.2), 0.29);
 });
 
 test('a profile without a floor clears the floor of the one applied before it', () => {
@@ -138,8 +181,8 @@ test('applying a small-account profile sets the limits, then the selection — a
     // the limits; the AI and the order rules that come with the profile are in test/profile-bundles.test.js
     const limits = Object.fromEntries(Object.entries(calls[0][1]).filter(([k]) => !/^(ai_|exit_|max_wait_|swap_|scalp_flat|cancel_)/.test(k)));
     assert.deepEqual(limits, {
-        risk_usd_per_trade: 1.5,
-        daily_max_loss_usd: 4.5,
+        risk_usd_per_trade: 2,
+        daily_max_loss_usd: 6,
         max_open_positions: 1,
         max_open_positions_total: 1,
         min_confidence: 6,
@@ -273,3 +316,42 @@ test('no floor set: the balance is not even asked for', async () => {
         assert.equal(o.asked, 0);
     }
 });
+
+// ---- the lot on a small budget (addendum N, 8 Dec 2026) ----
+function sized(budget) {
+    const o = Object.create(GoldAutomateService.prototype);
+    o.overrides = new Map([['GOLD_RISK_USD_PER_TRADE', String(budget)]]);
+    o.configService = { get: (k, d) => d };
+    o.logger = { log() {}, warn() {}, error() {}, debug() {} };
+    return o;
+}
+const EUR = INSTRUMENTS.EURUSD;
+// $5 on a 31-pip stop is 0.016 lot. Rounded to the nearest step it is 0.02 lot and $6.20 at risk,
+// more than the $6 the budget allows; 0.01 lot risks $3.10.
+const BREAK_31 = { order_type: 'BUY_STOP', entry: 1.085, sl: 1.0819, tp1: 1.091, size: 'full', confidence: 7 };
+
+test('a lot that only rounding up puts over the budget steps down, and the trade is taken', () => {
+    const bot = sized(5);
+    assert.equal(bot.resolveVolume('full', null, BREAK_31.entry, BREAK_31.sl, EUR), 0.01);
+    assert.equal(bot.checkRiskBudget(BREAK_31, null, EUR), null, 'until 8 Dec 2026: "actual risk $6 at 0.02 lot exceeds the budget $5"');
+    assert.equal(bot.skipBeforeAi(BREAK_31, null, EUR), null, 'and it goes on to the AI check');
+});
+
+test('a lot rounded up inside the tolerance is kept, a stop that does not fit at 0.01 lot is still refused, a larger budget sizes as before', () => {
+    const bot = sized(5);
+    // 29.4 pips: 0.017 lot -> 0.02 lot = $5.88, inside 1.2 x $5
+    assert.equal(bot.resolveVolume('full', null, 1.085, 1.08206, EUR), 0.02);
+    // 70 pips: $7 at 0.01 lot
+    assert.match(bot.checkRiskBudget({ ...BREAK_31, sl: 1.078 }, null, EUR), /actual risk \$7 at 0\.01 lot exceeds the budget \$5/);
+    assert.equal(sized(150).resolveVolume('full', null, BREAK_31.entry, BREAK_31.sl, EUR), 0.48);
+    assert.equal(sized(1500).resolveVolume('full', null, 1.08, 1.077, EUR), 2, 'the lot cap of the instrument still applies');
+});
+
+test('orderLots: the nearest step, never below one step, one step down only when rounding up breaks the limit', () => {
+    assert.equal(orderLots(0.0161, 310, 6), 0.01);
+    assert.equal(orderLots(0.017, 294, 6), 0.02);
+    assert.equal(orderLots(0.004, 1250, 6), 0.01, 'never below 0.01: the budget check then refuses it');
+    assert.equal(orderLots(0.484, 310, 180), 0.48);
+    assert.equal(orderLots(0.0161, null, null), 0.02, 'not sized by risk: the nearest step');
+});
+

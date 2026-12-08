@@ -3,8 +3,10 @@
   python3 -I tools/replay/small_accounts.py <dir with intraday/scalp/swing/swing-near .jsonl from ta_replay --out> <out.json>
 
 An account is opened on the first day of a month and run for 12 months, for every start month.
-Sizing as the bot does it: lots = max(0.01, round(B x size factor / (stop x value per lot), 2)); the
-trade is skipped when its risk at those lots exceeds 1.2 B. B is fixed in dollars for the window.
+Sizing as the bot did it until 8 Dec 2026: lots = max(0.01, round(B x size factor / (stop x value per
+lot), 2)); the trade is skipped when its risk at those lots exceeds 1.2 B. B is fixed in dollars for the
+window. (Since then the lot steps down when rounding up alone breaks the budget, and an account is
+replayed with its limits inside the replay: ta_replay.js --accounts, addendum N.)
 """
 import json, math, os, sys, datetime, statistics as st
 

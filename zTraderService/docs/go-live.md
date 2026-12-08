@@ -213,8 +213,8 @@ In order of force. Know all of them before the first real trade.
 - After any restart: the loop is off until you start it (or running again, with `GOLD_RESUME_LOOP=true`);
   the settings and the selection are the saved ones.
 - A day without a trade: read the "Why no trade" tab of the Trades page (or `GET /gold/why`) before
-  concluding anything. The small-account profiles have no fill on one weekday in three to four in
-  five (the figure is in each profile's description); the tab says what stopped each round.
+  concluding anything. The small-account profiles have no fill on one weekday in five to one in
+  two (the figure is in each profile's description); the tab says what stopped each round.
 - Disk: the `archive` and `data` volumes, and one `archive housekeeping` line a day.
 - Your own stop rule from section 1. The research says the likely path is a slow decline; a faster one is a
   defect to find, not a streak to wait out.

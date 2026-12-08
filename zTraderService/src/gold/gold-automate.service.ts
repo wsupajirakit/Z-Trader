@@ -69,6 +69,7 @@ import { DomainError, OrderSkipped } from './domain/domain-error';
 import { demoContext } from '../common/demo/demo-context';
 import { AI_STRICTNESS_LEVELS, type AiStrictness, STRICTNESS_MIN_AI_CONFIDENCE } from './ai/ai-strictness';
 import { EXIT_RULE, RULE_DEFAULTS, RULE_MODES } from './domain/rule-defaults';
+import { orderLots } from './domain/lot-size';
 import { classifyOutcome, modeLine, RoundTally, type TallySummary, utcDay } from './domain/round-tally';
 import { isRangeBreak, RANGE_BREAK_DOUBT_SIZE, RANGE_BREAK_HARD_VETO } from './ai/range-break-rules';
 
@@ -3710,7 +3711,16 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             usd_per_unit_per_lot: perUnit,
             raw_lots: lots,
             max_lot: maxLot,
-            lots: Math.min(maxLot, Math.max(0.01, Math.round(lots * 100) / 100)),
+            // nearest lot step; one step down when rounding up alone would put the trade over the
+            // budget that checkRiskBudget allows (domain/lot-size.ts)
+            lots: Math.min(
+                maxLot,
+                orderLots(
+                    lots,
+                    perUnit != null ? slDist * perUnit : null,
+                    riskUsd != null ? riskUsd * parseFloat(this.cfg('GOLD_RISK_TOLERANCE', '1.2')) : null,
+                ),
+            ),
         };
     }
 

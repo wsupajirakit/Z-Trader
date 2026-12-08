@@ -38,11 +38,28 @@
  *   --clone AUDUSD=EURUSD,EURJPY=USDJPY     replay a pair the bot has no profile for with another
  *                                           pair's rules (does the rule hold on pairs it was not tuned on?)
  *   --out trades.jsonl                      one line per order (signal, fill, exit, R)
+ *   --accounts accounts.json                the account mode (below) instead of the report per mode
+ *   --accounts-out summary.json             its figures as JSON     --accounts-trades <dir>   its orders, one file each
  *   --reasons 12                            how many NO_TRADE reasons to list per mode
  *
  * Costs: the spread of the DEMO feed plus the commission seen in the trade ledger (0.006% of the
  * price per round trip). Bars are bid prices: buys fill and sells exit at bid + spread.
  * Results are in R (multiples of the initial risk).
+ *
+ * The account mode (--accounts, addendum N of tools/research/plan.md). The file is a list of
+ *   { "name", "start": 50, "budget": 5, "slots": 3, "per_instrument": 1, "modes": [..], "symbols": [..],
+ *     "lot": "round-up" (optional: the bot's lot rounding before 8 Dec 2026), "windows": false (optional) }
+ * and each entry is replayed with its instruments and modes together, bar by bar, under the loop's own
+ * guards in the loop's order. Before the rule runs: exposures on the instrument (open positions and
+ * waiting orders, all modes) against per_instrument, exposures in total against slots, the account
+ * floor (20% of the start) and the daily stop (three budgets lost in a UTC day). After the rule: the
+ * risk budget, with the bot's lot function (dist/gold/domain/lot-size): a trade whose lot risks more
+ * than 1.2 x the budget is skipped, and its break is used up for the day as in the loop. A round that
+ * found the slots full has not run the rule, so its break is still there for a later round. 0 switches
+ * a limit off. Each account is replayed once over the whole history with no balance behind it (fills
+ * a week, weekdays without a fill) and once per one-year window from every month's first day, March
+ * 2018 to December 2025, with the balance (doubled, below the start, fell below the floor).
+ * What is open when a window ends runs to its exit. No AI here either.
  */
 const fs = require('fs');
 const path = require('path');
@@ -52,7 +69,8 @@ const ROOT = path.resolve(__dirname, '..', '..');
 const ta_mod = require(path.join(ROOT, 'dist/gold/analysis/gold-ta.service'));
 const { GoldTaService } = ta_mod;
 const { enrich } = require(path.join(ROOT, 'dist/gold/domain/indicators'));
-const { INSTRUMENTS, seriesKey } = require(path.join(ROOT, 'dist/gold/domain/instruments'));
+const { INSTRUMENTS, seriesKey, usdPerUnitMovePerLot } = require(path.join(ROOT, 'dist/gold/domain/instruments'));
+const { orderLots } = require(path.join(ROOT, 'dist/gold/domain/lot-size'));
 const { sessionBlock } = require(path.join(ROOT, 'dist/gold/domain/session-gate'));
 const { etParts } = require(path.join(ROOT, 'dist/gold/domain/market-hours'));
 const { INTERVAL_MS } = require(path.join(ROOT, 'dist/gold/domain/gold-modes'));
@@ -102,6 +120,7 @@ const MAX_WAIT = Object.fromEntries(
 const DUPLICATE_PIPS = 3; // as in gold-automate.service: the same side this close to an open position is the same setup
 const N_REASONS = parseInt(opt('reasons', '10'), 10);
 const OUT = opt('out');
+const ACCOUNTS = opt('accounts');
 const QUIET = flag('quiet');
 const BASE = opt('base', '5m');
 const RR = Object.fromEntries((opt('rr', '') || '').split(',').filter(Boolean).map((kv) => kv.split('=')).map(([k, v]) => [k, Number(v)]));
@@ -160,6 +179,20 @@ function load(symbol, tf) {
     const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : zlib.gunzipSync(fs.readFileSync(`${file}.gz`)).toString('utf8');
     const rows = JSON.parse(text);
     return rows.map((r) => ({ ts: r[0], open: r[1], high: r[2], low: r[3], close: r[4], volume: r[5] || 0 }));
+}
+const LOADED = new Map();
+/** the account mode replays the same history many times: each file is read once */
+function loadOnce(symbol, tf) {
+    const key = `${symbol}|${tf}`;
+    if (!LOADED.has(key)) LOADED.set(key, load(symbol, tf));
+    return LOADED.get(key);
+}
+function dataFor(symbol, mode, read = load) {
+    const p = INSTRUMENTS[symbol];
+    const data = {};
+    for (const s of p.modes[mode].sets.filter((x) => x.symbol === p.key)) data[s.tf] = read(symbol, s.tf);
+    if (!data[BASE]) data[BASE] = read(symbol, BASE);
+    return data;
 }
 /** last index with bars[i].ts <= t, or -1 */
 function lastAtOrBefore(bars, t) {
@@ -274,14 +307,70 @@ function close(o, px, outcome, ts, symbol) {
     return { ...o, outcome, r, exitTs: ts, exitPx: px };
 }
 
+// The account mode replays the same rounds in every account and window. What the rule answers at a
+// round, and whether the session gate is open, depend on the instrument, the mode and the time only.
+const DECISIONS = ACCOUNTS ? new Map() : null;
+const GATES = ACCOUNTS ? new Map() : null;
+function decide(symbol, mode, p, spec, sets, data, t) {
+    const key = DECISIONS ? `${symbol}|${mode}|${t}` : null;
+    if (key && DECISIONS.has(key)) return DECISIONS.get(key);
+    const series = {};
+    for (const s of sets) series[seriesKey(p, s.tf)] = enrich(seriesAt(data, s.tf, s.nBars, t));
+    const realNow = Date.now;
+    Date.now = () => t;
+    let d;
+    try {
+        d = ta.analyze(mode, series, { rrMin: RR[mode] ?? spec.rrMin, sizeCap: null, profile: p });
+    } finally {
+        Date.now = realNow;
+    }
+    if (key) {
+        // only what the replay reads: nine years of rounds are kept
+        d =
+            d.order_type === 'NO_TRADE'
+                ? { order_type: d.order_type, reason: d.reason }
+                : {
+                      order_type: d.order_type,
+                      entry: d.entry,
+                      sl: d.sl,
+                      tp1: d.tp1,
+                      rr_tp1: d.rr_tp1,
+                      confidence: d.confidence,
+                      size: d.size,
+                      playbook_ref: d.playbook_ref,
+                      valid_until_utc: d.valid_until_utc,
+                      reason: d.reason,
+                  };
+        DECISIONS.set(key, d);
+    }
+    return d;
+}
+function gated(symbol, mode, p, t) {
+    const key = GATES ? `${symbol}|${mode}|${t}` : null;
+    if (key && GATES.has(key)) return GATES.get(key);
+    const et = etParts(new Date(t));
+    const closed = !!sessionBlock(mode, p.session, et.min, et.dow);
+    if (key) GATES.set(key, closed);
+    return closed;
+}
+
 // ---------- one instrument × one mode ----------
-function replay(symbol, mode, data, sink) {
+/**
+ * A generator, so that several instruments and modes can be replayed together under one account
+ * (ctx.account): it yields a sort key before every step that reads or changes what the account
+ * shares, first the fills and exits of a bar and then its round, and whoever drives it resumes the
+ * generator with the smallest key. Driven alone to its end it is the replay of one instrument and mode.
+ */
+function* run(symbol, mode, data, ctx = {}) {
+    const from = ctx.from ?? FROM;
+    const to = ctx.to ?? TO;
+    const acct = ctx.account ?? null;
     const p = INSTRUMENTS[symbol];
     const spec = p.modes[mode];
     const sets = spec.sets.filter((s) => s.symbol === p.key);
     const m5 = data[BASE];
     const period = PERIOD_MIN[mode] * 60_000;
-    const stats = { rounds: 0, gated: 0, reasons: new Map(), signals: 0, lowConf: 0, busy: 0, cooldown: 0, laterBreak: 0, chased: 0, duplicate: 0, cancelled: 0, waited: 0 };
+    const stats = { rounds: 0, gated: 0, reasons: new Map(), signals: 0, lowConf: 0, busy: 0, cooldown: 0, laterBreak: 0, chased: 0, duplicate: 0, cancelled: 0, waited: 0, slots: 0, floor: 0, dailyStop: 0, budget: 0 };
     // the setup the rule is proposing now: side, level and the first round of the unbroken run (live: setupAge())
     let setup = null;
     // the rule ran and does not propose the working order's trade any more: the order goes (live: cancelStale())
@@ -297,19 +386,27 @@ function replay(symbol, mode, data, sink) {
     const positions = [];
     let lossUntil = 0;
     const breakDay = new Map();
-    const realNow = Date.now;
+    // what the loop counts as exposure on an instrument: open positions and waiting orders
+    acct?.runners.push({ symbol, count: () => positions.length + (order ? 1 : 0) });
 
-    const start = Math.max(FROM, m5[0].ts + 30 * 86_400_000);
+    const start = Math.max(from, m5[0].ts + 30 * 86_400_000);
     for (let k = lastAtOrBefore(m5, start); k < m5.length; k++) {
         if (k < 0) continue;
         const bar = m5[k];
         const T = bar.ts + M5; // this bar has just closed
-        if (T > TO) break;
+        const past = T > to;
+        if (past) {
+            // under an account what is open runs to its exit, so that a window's result holds every trade it took
+            if (!acct || positions.length === 0) break;
+            order = null;
+        }
+        if (acct && (positions.length || order)) yield T * 2;
 
         for (let i = 0; i < positions.length; i++) {
             const done = step(positions[i], bar, symbol);
             if (done) {
                 trades.push(done);
+                acct?.closed(done);
                 if (done.outcome === 'sl') lossUntil = T + COOLDOWN_BARS * period;
                 positions.splice(i--, 1);
             }
@@ -318,6 +415,7 @@ function replay(symbol, mode, data, sink) {
             const done = step(order, bar, symbol);
             if (done) {
                 trades.push(done);
+                acct?.closed(done);
                 if (done.outcome === 'sl') lossUntil = T + COOLDOWN_BARS * period;
                 order = null;
             } else if (order.state === 'open') {
@@ -330,14 +428,30 @@ function replay(symbol, mode, data, sink) {
             mode === 'position'
                 ? T % 86_400_000 === (BASE === '5m' ? 22 * 3_600_000 + 10 * 60_000 : 23 * 3_600_000)
                 : T % period === 0;
-        if (!due) continue;
+        if (!due || past) continue;
         const t = T + OFFSET_MS[mode];
-        const et = etParts(new Date(t));
-        if (sessionBlock(mode, p.session, et.min, et.dow)) {
+        if (gated(symbol, mode, p, t)) {
             stats.gated++;
             continue;
         }
         stats.rounds++;
+        if (acct) {
+            yield T * 2 + 1;
+            // the loop's guards before the rule runs
+            if (acct.perInstrument && acct.exposure(symbol) >= acct.perInstrument) {
+                stats.busy++;
+                continue;
+            }
+            if (acct.slots && acct.total() >= acct.slots) {
+                stats.slots++;
+                continue;
+            }
+            const block = acct.blocked(t);
+            if (block) {
+                stats[block]++;
+                continue;
+            }
+        }
         if (positions.length >= MAX_OPEN) {
             stats.busy++;
             continue;
@@ -347,15 +461,7 @@ function replay(symbol, mode, data, sink) {
             continue;
         }
 
-        const series = {};
-        for (const s of sets) series[seriesKey(p, s.tf)] = enrich(seriesAt(data, s.tf, s.nBars, t));
-        Date.now = () => t;
-        let d;
-        try {
-            d = ta.analyze(mode, series, { rrMin: RR[mode] ?? spec.rrMin, sizeCap: null, profile: p });
-        } finally {
-            Date.now = realNow;
-        }
+        const d = decide(symbol, mode, p, spec, sets, data, t);
         if (d.order_type === 'NO_TRADE') {
             count(stats.reasons, d.reason.replace(/-?\d+(\.\d+)?/g, 'N').slice(0, 110));
             dropStale(t);
@@ -392,6 +498,12 @@ function replay(symbol, mode, data, sink) {
                 continue;
             }
             breakDay.set(key, t);
+        }
+        // the risk budget: after the rule, so the day's break is used up as in the loop
+        const sized = acct?.budget ? acct.size(d, p) : null;
+        if (acct?.budget && !sized) {
+            stats.budget++;
+            continue;
         }
         // placeOrder(): a new round replaces the working order of this mode
         const sp = SPREAD[symbol];
@@ -434,6 +546,7 @@ function replay(symbol, mode, data, sink) {
             rr: d.rr_tp1,
             confidence: d.confidence,
             size: d.size, // the rule's size (full / half / quarter): the lot size follows it
+            ...(sized ? { lots: sized.lots, riskUsd: risk * sized.perUnit * sized.lots } : {}),
             signalTs: t,
             setupTs: setup.since, // first round of the run that proposed this setup
             expires: Math.min(
@@ -451,8 +564,93 @@ function replay(symbol, mode, data, sink) {
             order = null;
         }
     }
-    for (const tr of trades) sink(tr);
     return { stats, trades };
+}
+function replay(symbol, mode, data, sink) {
+    const g = run(symbol, mode, data);
+    let n = g.next();
+    while (!n.done) n = g.next();
+    for (const tr of n.value.trades) sink(tr);
+    return n.value;
+}
+
+// ---------- the account around the rules (--accounts) ----------
+const DAY = 86_400_000;
+const SIZE_FACTOR = { full: 1, half: 0.5, quarter: 0.25 };
+const RISK_TOLERANCE = 1.2; // GOLD_RISK_TOLERANCE
+function account(spec, withBalance) {
+    const budget = spec.budget || 0;
+    const a = {
+        slots: spec.slots || 0,
+        perInstrument: spec.per_instrument || 0,
+        budget,
+        runners: [],
+        balance: withBalance ? spec.start : null,
+        floor: withBalance ? 0.2 * spec.start : null,
+        fellBelowFloor: false,
+        dayPnl: new Map(),
+        exposure: (symbol) => a.runners.reduce((n, r) => n + (r.symbol === symbol ? r.count() : 0), 0),
+        total: () => a.runners.reduce((n, r) => n + r.count(), 0),
+        /** floor and daily stop, as accountFloorBlock() and the daily-stop guard of the loop */
+        blocked(t) {
+            if (a.balance != null && a.balance < a.floor) return 'floor';
+            if (budget && (a.dayPnl.get(Math.floor(t / DAY)) ?? 0) <= -3 * budget) return 'dailyStop';
+            return null;
+        },
+        /** the lot as sizeOrder(), refused as checkRiskBudget(): null = over the budget */
+        size(d, p) {
+            const perUnit = usdPerUnitMovePerLot(p, d.entry);
+            const usdPerLot = Math.abs(d.entry - d.sl) * perUnit;
+            const raw = (budget * (SIZE_FACTOR[d.size] ?? 1)) / usdPerLot;
+            const lots = Math.min(
+                p.maxLot,
+                spec.lot === 'round-up' ? Math.max(0.01, Math.round(raw * 100) / 100) : orderLots(raw, usdPerLot, budget * RISK_TOLERANCE),
+            );
+            return usdPerLot * lots > budget * RISK_TOLERANCE ? null : { lots, perUnit };
+        },
+        closed(tr) {
+            if (tr.fillTs == null || !tr.riskUsd) return;
+            const pnl = tr.r * tr.riskUsd;
+            const day = Math.floor(tr.exitTs / DAY);
+            a.dayPnl.set(day, (a.dayPnl.get(day) ?? 0) + pnl);
+            if (a.balance != null) {
+                a.balance += pnl;
+                if (a.balance < a.floor) a.fellBelowFloor = true;
+            }
+        },
+    };
+    return a;
+}
+/** the instruments and modes of one account replayed together, from `from` to `to` */
+function together(spec, from, to, withBalance) {
+    const acct = account(spec, withBalance);
+    const registry = Object.keys(INSTRUMENTS);
+    const pairs = [];
+    for (const mode of spec.modes) {
+        for (const symbol of spec.symbols) {
+            const p = INSTRUMENTS[symbol];
+            if (!p.tradableModes || p.tradableModes.includes(mode)) pairs.push({ symbol, mode });
+        }
+    }
+    // rounds of the same bar: in the order of the loop's offsets, then the loop's order of instruments
+    pairs.sort((x, y) => OFFSET_MS[x.mode] - OFFSET_MS[y.mode] || registry.indexOf(x.symbol) - registry.indexOf(y.symbol));
+    const gens = pairs.map((x) => run(x.symbol, x.mode, dataFor(x.symbol, x.mode, loadOnce), { from, to, account: acct }));
+    const next = gens.map((g) => g.next());
+    for (;;) {
+        let best = -1;
+        for (let i = 0; i < next.length; i++) {
+            if (!next[i].done && (best < 0 || next[i].value < next[best].value)) best = i;
+        }
+        if (best < 0) break;
+        next[best] = gens[best].next();
+    }
+    const trades = [];
+    const stats = {};
+    for (const n of next) {
+        for (const tr of n.value.trades) trades.push(tr);
+        for (const [k, v] of Object.entries(n.value.stats)) if (typeof v === 'number') stats[k] = (stats[k] ?? 0) + v;
+    }
+    return { acct, trades, stats };
 }
 
 // ---------- report ----------
@@ -473,6 +671,83 @@ function line(label, trades, weeks) {
     );
 }
 
+/** how often an account fills: per week, the share of weekdays without a fill, the longest gap in days */
+function frequency(trades) {
+    const f = trades.filter((t) => FILLED.has(t.outcome)).sort((x, y) => x.fillTs - y.fillTs);
+    const by = (k) => f.reduce((m, t) => ({ ...m, [t[k]]: (m[t[k]] ?? 0) + 1 }), {});
+    if (f.length < 2) return { fills: f.length, per_week: 0, no_fill: 1, gap: 0, by_mode: by('mode'), by_symbol: by('symbol') };
+    const a = f[0].fillTs;
+    const b = f[f.length - 1].fillTs;
+    const days = new Set(f.map((t) => Math.floor(t.fillTs / DAY)));
+    let weekdays = 0;
+    let without = 0;
+    for (let d = Math.floor(a / DAY); d <= Math.floor(b / DAY); d++) {
+        const dow = new Date(d * DAY).getUTCDay();
+        if (dow === 0 || dow === 6) continue;
+        weekdays++;
+        if (!days.has(d)) without++;
+    }
+    const sorted = [...days].sort((x, y) => x - y);
+    let gap = 0;
+    for (let i = 1; i < sorted.length; i++) gap = Math.max(gap, sorted[i] - sorted[i - 1]);
+    return { fills: f.length, per_week: f.length / ((b - a) / (7 * DAY)), no_fill: without / weekdays, gap, by_mode: by('mode'), by_symbol: by('symbol') };
+}
+function runAccounts() {
+    const specs = JSON.parse(fs.readFileSync(ACCOUNTS, 'utf8'));
+    const windows = [];
+    for (let y = 2018, m = 3; y < 2025 || (y === 2025 && m <= 12); m === 12 ? (y++, (m = 1)) : m++) {
+        windows.push([Date.UTC(y, m - 1, 1), Date.UTC(y + 1, m - 1, 1)]);
+    }
+    const pct = (v) => `${(100 * v).toFixed(0)}%`;
+    const signed = (v) => `${v >= 0 ? '+' : ''}${(100 * v).toFixed(0)}%`;
+    const summary = [];
+    const tradesDir = opt('accounts-trades');
+    if (tradesDir) fs.mkdirSync(tradesDir, { recursive: true });
+    for (const spec of specs) {
+        const t0 = Date.now();
+        const whole = together(spec, FROM, TO, false);
+        const freq = frequency(whole.trades);
+        if (tradesDir) {
+            const slug = spec.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+            fs.writeFileSync(path.join(tradesDir, `${slug}.jsonl`), whole.trades.map((t) => JSON.stringify(t)).join('\n') + '\n');
+        }
+        const row = { name: spec.name, spec, whole: { ...freq, stats: whole.stats } };
+        let line =
+            `${spec.name.padEnd(44)} ${freq.per_week.toFixed(1).padStart(5)}/wk  no fill on ${pct(freq.no_fill).padStart(4)} of weekdays  gap ${String(freq.gap).padStart(3)} d` +
+            `  [slots full ${whole.stats.slots}, instrument busy ${whole.stats.busy}, over budget ${whole.stats.budget}, daily stop ${whole.stats.dailyStop}]`;
+        if (spec.windows !== false && spec.start) {
+            const rs = windows.map(([a, b]) => {
+                const w = together(spec, a, b - 1, true);
+                return { ret: w.acct.balance / spec.start - 1, out: w.acct.fellBelowFloor, fills: w.trades.filter((t) => FILLED.has(t.outcome)).length };
+            });
+            const ret = rs.map((r) => r.ret).sort((x, y) => x - y);
+            const q = (v) => ret[Math.min(ret.length - 1, Math.max(0, Math.round(v * (ret.length - 1))))];
+            const median = ret.length % 2 ? ret[(ret.length - 1) / 2] : (ret[ret.length / 2 - 1] + ret[ret.length / 2]) / 2;
+            row.windows = {
+                n: rs.length,
+                per_week: rs.reduce((s2, r) => s2 + r.fills, 0) / rs.length / 52.18,
+                doubled: rs.filter((r) => r.ret >= 1).length / rs.length,
+                below_start: rs.filter((r) => r.ret < 0).length / rs.length,
+                fell_below_floor: rs.filter((r) => r.out).length / rs.length,
+                median,
+                p10: q(0.1),
+                p90: q(0.9),
+            };
+            const w = row.windows;
+            line +=
+                `\n${''.padEnd(44)} ${w.n} windows: doubled ${pct(w.doubled).padStart(4)}  below the start ${pct(w.below_start).padStart(4)}  fell below the floor ${pct(w.fell_below_floor).padStart(4)}` +
+                `  median ${signed(w.median).padStart(5)}  middle 80% ${signed(w.p10)} to ${signed(w.p90)}  (${w.per_week.toFixed(1)} fills/wk over the year)`;
+        }
+        console.log(`${line}   ${((Date.now() - t0) / 1000).toFixed(0)} s`);
+        summary.push(row);
+    }
+    if (opt('accounts-out')) fs.writeFileSync(opt('accounts-out'), JSON.stringify(summary, null, 1));
+}
+if (ACCOUNTS) {
+    runAccounts();
+    process.exit(0);
+}
+
 const out = OUT ? fs.createWriteStream(OUT) : null;
 const all = [];
 for (const mode of MODES) {
@@ -483,9 +758,7 @@ for (const mode of MODES) {
     for (const symbol of SYMBOLS) {
         const p = INSTRUMENTS[symbol];
         if (!flag('all-modes') && p.tradableModes && !p.tradableModes.includes(mode)) continue;
-        const data = {};
-        for (const s of p.modes[mode].sets.filter((x) => x.symbol === p.key)) data[s.tf] = load(symbol, s.tf);
-        if (!data[BASE]) data[BASE] = load(symbol, BASE);
+        const data = dataFor(symbol, mode);
         const m5 = data[BASE];
         const a = Math.max(FROM, m5[0].ts + 30 * 86_400_000);
         const b = Math.min(TO, m5[m5.length - 1].ts);

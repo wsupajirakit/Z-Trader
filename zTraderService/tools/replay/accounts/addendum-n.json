@@ -1,0 +1,414 @@
+[
+ {
+  "name": "limits off (validation)",
+  "start": 0,
+  "budget": 0,
+  "slots": 0,
+  "per_instrument": 0,
+  "modes": [
+   "intraday"
+  ],
+  "symbols": [
+   "EURUSD",
+   "GBPUSD",
+   "USDJPY",
+   "XAUUSD"
+  ],
+  "windows": false
+ },
+ {
+  "name": "$50 at $5, intraday, 1 at a time, lot rounded up",
+  "start": 50,
+  "budget": 5,
+  "slots": 1,
+  "per_instrument": 1,
+  "modes": [
+   "intraday"
+  ],
+  "symbols": [
+   "EURUSD",
+   "GBPUSD",
+   "USDJPY",
+   "XAUUSD"
+  ],
+  "lot": "round-up"
+ },
+ {
+  "name": "$50 at $5, intraday, 2 at a time, lot rounded up",
+  "start": 50,
+  "budget": 5,
+  "slots": 2,
+  "per_instrument": 1,
+  "modes": [
+   "intraday"
+  ],
+  "symbols": [
+   "EURUSD",
+   "GBPUSD",
+   "USDJPY",
+   "XAUUSD"
+  ],
+  "lot": "round-up"
+ },
+ {
+  "name": "$50 at $5, intraday, 3 at a time, lot rounded up",
+  "start": 50,
+  "budget": 5,
+  "slots": 3,
+  "per_instrument": 1,
+  "modes": [
+   "intraday"
+  ],
+  "symbols": [
+   "EURUSD",
+   "GBPUSD",
+   "USDJPY",
+   "XAUUSD"
+  ],
+  "lot": "round-up"
+ },
+ {
+  "name": "$50 at $5, intraday, 4 at a time, lot rounded up",
+  "start": 50,
+  "budget": 5,
+  "slots": 4,
+  "per_instrument": 1,
+  "modes": [
+   "intraday"
+  ],
+  "symbols": [
+   "EURUSD",
+   "GBPUSD",
+   "USDJPY",
+   "XAUUSD"
+  ],
+  "lot": "round-up"
+ },
+ {
+  "name": "$50 at $5, intraday, 1 at a time",
+  "start": 50,
+  "budget": 5,
+  "slots": 1,
+  "per_instrument": 1,
+  "modes": [
+   "intraday"
+  ],
+  "symbols": [
+   "EURUSD",
+   "GBPUSD",
+   "USDJPY",
+   "XAUUSD"
+  ]
+ },
+ {
+  "name": "$50 at $5, intraday, 2 at a time",
+  "start": 50,
+  "budget": 5,
+  "slots": 2,
+  "per_instrument": 1,
+  "modes": [
+   "intraday"
+  ],
+  "symbols": [
+   "EURUSD",
+   "GBPUSD",
+   "USDJPY",
+   "XAUUSD"
+  ]
+ },
+ {
+  "name": "$50 at $5, intraday, 3 at a time",
+  "start": 50,
+  "budget": 5,
+  "slots": 3,
+  "per_instrument": 1,
+  "modes": [
+   "intraday"
+  ],
+  "symbols": [
+   "EURUSD",
+   "GBPUSD",
+   "USDJPY",
+   "XAUUSD"
+  ]
+ },
+ {
+  "name": "$50 at $5, intraday, 4 at a time",
+  "start": 50,
+  "budget": 5,
+  "slots": 4,
+  "per_instrument": 1,
+  "modes": [
+   "intraday"
+  ],
+  "symbols": [
+   "EURUSD",
+   "GBPUSD",
+   "USDJPY",
+   "XAUUSD"
+  ]
+ },
+ {
+  "name": "$100 at $10, intraday, 1 at a time, lot rounded up",
+  "start": 100,
+  "budget": 10,
+  "slots": 1,
+  "per_instrument": 1,
+  "modes": [
+   "intraday"
+  ],
+  "symbols": [
+   "EURUSD",
+   "GBPUSD",
+   "USDJPY",
+   "XAUUSD"
+  ],
+  "lot": "round-up"
+ },
+ {
+  "name": "$100 at $10, intraday, 2 at a time, lot rounded up",
+  "start": 100,
+  "budget": 10,
+  "slots": 2,
+  "per_instrument": 1,
+  "modes": [
+   "intraday"
+  ],
+  "symbols": [
+   "EURUSD",
+   "GBPUSD",
+   "USDJPY",
+   "XAUUSD"
+  ],
+  "lot": "round-up"
+ },
+ {
+  "name": "$100 at $10, intraday, 3 at a time, lot rounded up",
+  "start": 100,
+  "budget": 10,
+  "slots": 3,
+  "per_instrument": 1,
+  "modes": [
+   "intraday"
+  ],
+  "symbols": [
+   "EURUSD",
+   "GBPUSD",
+   "USDJPY",
+   "XAUUSD"
+  ],
+  "lot": "round-up"
+ },
+ {
+  "name": "$100 at $10, intraday, 4 at a time, lot rounded up",
+  "start": 100,
+  "budget": 10,
+  "slots": 4,
+  "per_instrument": 1,
+  "modes": [
+   "intraday"
+  ],
+  "symbols": [
+   "EURUSD",
+   "GBPUSD",
+   "USDJPY",
+   "XAUUSD"
+  ],
+  "lot": "round-up"
+ },
+ {
+  "name": "$100 at $10, intraday, 1 at a time",
+  "start": 100,
+  "budget": 10,
+  "slots": 1,
+  "per_instrument": 1,
+  "modes": [
+   "intraday"
+  ],
+  "symbols": [
+   "EURUSD",
+   "GBPUSD",
+   "USDJPY",
+   "XAUUSD"
+  ]
+ },
+ {
+  "name": "$100 at $10, intraday, 2 at a time",
+  "start": 100,
+  "budget": 10,
+  "slots": 2,
+  "per_instrument": 1,
+  "modes": [
+   "intraday"
+  ],
+  "symbols": [
+   "EURUSD",
+   "GBPUSD",
+   "USDJPY",
+   "XAUUSD"
+  ]
+ },
+ {
+  "name": "$100 at $10, intraday, 3 at a time",
+  "start": 100,
+  "budget": 10,
+  "slots": 3,
+  "per_instrument": 1,
+  "modes": [
+   "intraday"
+  ],
+  "symbols": [
+   "EURUSD",
+   "GBPUSD",
+   "USDJPY",
+   "XAUUSD"
+  ]
+ },
+ {
+  "name": "$100 at $10, intraday, 4 at a time",
+  "start": 100,
+  "budget": 10,
+  "slots": 4,
+  "per_instrument": 1,
+  "modes": [
+   "intraday"
+  ],
+  "symbols": [
+   "EURUSD",
+   "GBPUSD",
+   "USDJPY",
+   "XAUUSD"
+  ]
+ },
+ {
+  "name": "Port $50, lot rounded up",
+  "start": 50,
+  "budget": 1.5,
+  "slots": 1,
+  "per_instrument": 1,
+  "modes": [
+   "intraday"
+  ],
+  "symbols": [
+   "EURUSD",
+   "GBPUSD",
+   "USDJPY"
+  ],
+  "lot": "round-up"
+ },
+ {
+  "name": "Port $50",
+  "start": 50,
+  "budget": 1.5,
+  "slots": 1,
+  "per_instrument": 1,
+  "modes": [
+   "intraday"
+  ],
+  "symbols": [
+   "EURUSD",
+   "GBPUSD",
+   "USDJPY"
+  ]
+ },
+ {
+  "name": "Port $50 · high risk, lot rounded up",
+  "start": 50,
+  "budget": 5,
+  "slots": 1,
+  "per_instrument": 1,
+  "modes": [
+   "intraday",
+   "swing"
+  ],
+  "symbols": [
+   "EURUSD",
+   "GBPUSD",
+   "USDJPY",
+   "XAUUSD"
+  ],
+  "lot": "round-up"
+ },
+ {
+  "name": "Port $50 · high risk",
+  "start": 50,
+  "budget": 5,
+  "slots": 1,
+  "per_instrument": 1,
+  "modes": [
+   "intraday",
+   "swing"
+  ],
+  "symbols": [
+   "EURUSD",
+   "GBPUSD",
+   "USDJPY",
+   "XAUUSD"
+  ]
+ },
+ {
+  "name": "Port $100, lot rounded up",
+  "start": 100,
+  "budget": 2,
+  "slots": 2,
+  "per_instrument": 1,
+  "modes": [
+   "intraday"
+  ],
+  "symbols": [
+   "EURUSD",
+   "GBPUSD",
+   "USDJPY"
+  ],
+  "lot": "round-up"
+ },
+ {
+  "name": "Port $100",
+  "start": 100,
+  "budget": 2,
+  "slots": 2,
+  "per_instrument": 1,
+  "modes": [
+   "intraday"
+  ],
+  "symbols": [
+   "EURUSD",
+   "GBPUSD",
+   "USDJPY"
+  ]
+ },
+ {
+  "name": "$50 at $5, intraday and swing, 3 at a time",
+  "start": 50,
+  "budget": 5,
+  "slots": 3,
+  "per_instrument": 1,
+  "modes": [
+   "intraday",
+   "swing"
+  ],
+  "symbols": [
+   "EURUSD",
+   "GBPUSD",
+   "USDJPY",
+   "XAUUSD"
+  ]
+ },
+ {
+  "name": "$100 at $10, intraday and swing, 3 at a time",
+  "start": 100,
+  "budget": 10,
+  "slots": 3,
+  "per_instrument": 1,
+  "modes": [
+   "intraday",
+   "swing"
+  ],
+  "symbols": [
+   "EURUSD",
+   "GBPUSD",
+   "USDJPY",
+   "XAUUSD"
+  ]
+ }
+]

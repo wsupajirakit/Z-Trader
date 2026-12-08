@@ -540,15 +540,22 @@ says (its swing and position stops are too wide for the smallest lot). Every pro
 | Conservative | 0.5% | 2% | 2 / 3 | 8 | - | swing, position | EURUSD, GBPUSD, USDJPY | assist, strict | swing 0.5:2 |
 | Balanced | 1% | 4% | 4 / 6 | 7 | - | intraday, swing, position | all four | assist | swing 0.5:2 |
 | Aggressive | 2% | 6% | 6 / 10 | 6 | - | intraday, swing, position | all four | assist | swing 0.5:2 |
-| Port $50 | $1.5 | $4.5 | 1 / 1 | 6 | $10 | intraday | EURUSD, GBPUSD, USDJPY | assist | rule's own |
-| Port $50 · high risk | $5 | $15 | 1 / 1 | 6 | $10 | intraday, swing | all four | assist | rule's own |
+| Port $50 | $2 | $6 | 1 / 1 | 6 | $10 | intraday | EURUSD, GBPUSD, USDJPY | assist | rule's own |
+| Port $50 · high risk | $6 | $18 | 1 / 1 | 6 | $10 | intraday, swing | all four | assist | rule's own |
+| Port $50 · high risk · 3 at a time | $12 | $36 | 1 / 3 | 6 | $10 | intraday | all four | assist | rule's own |
+| Port $50 · high risk · 3 at a time · $30 a trade | $30 | $90 | 1 / 3 | 6 | $10 | intraday | all four | assist | rule's own |
 | Port $100 | $2 | $6 | 1 / 2 | 6 | $20 | intraday | EURUSD, GBPUSD, USDJPY | assist | rule's own |
 | Port $100 · high risk | $10 | $30 | 1 / 1 | 6 | $20 | intraday | all four | assist | rule's own |
+| Port $100 · high risk · 3 at a time | $20 | $60 | 1 / 3 | 6 | $20 | intraday | all four | assist | rule's own |
+| Port $100 · high risk · 3 at a time · $50 a trade | $50 | $150 | 1 / 3 | 6 | $20 | intraday | all four | assist | rule's own |
 | Micro account | $10 (gold max lot 0.01) | $30 | 1 / 1 | 7 | - | intraday | XAUUSD | assist | rule's own |
 
 Cooldown after a loss: Conservative 6 bars, Balanced 3, Aggressive 1, Port profiles 1, Micro 3.
 
 **The Port profiles' odds** (94 one-year runs of the replay, 2018-2026, rules alone, no AI):
+
+As first measured on 2 Dec (a calculation over trades replayed one instrument at a time, budgets
+of $1.5 and $5 for $50):
 
 | Profile | Trades a week | Doubled | Ended below start | Went out (hit the floor) | Median (middle 80%) |
 |---|---|---|---|---|---|
@@ -557,13 +564,26 @@ Cooldown after a loss: Conservative 6 bars, Balanced 3, Aggressive 1, Port profi
 | Port $100 | 2.9 | 0% | 29% | 0% | +15% (-47% to +54%) |
 | Port $100 · high risk | 2.6 | 28% | 64% | 60% | -81% (-87% to +249%) |
 
+As they are since 8 Dec (each account replayed whole, addenda N and O; fills a week while the
+account trades):
+
+| Profile | Fills a week | Weekdays without a fill | Doubled | Ended below start | Fell below the floor | Median (middle 80%) |
+|---|---|---|---|---|---|---|
+| Port $50 ($2) | 2.5 | 54% | 5% | 34% | 5% | +19% (-46% to +83%) |
+| Port $50 · high risk ($6) | 3.1 | 47% | 24% | 48% | 43% | +12% (-89% to +202%) |
+| Port $50 · high risk · 3 at a time (replayed at $6; it now risks $12, not replayed) | 7.5 | 21% | 23% | 74% | 72% | -85% (-96% to +350%) |
+| Port $100 ($2) | 3.2 | 53% | 0% | 27% | 0% | +17% (-47% to +55%) |
+| Port $100 · high risk ($10) | 4.4 | 24% | 22% | 63% | 56% | -81% (-86% to +164%) |
+| Port $100 · high risk · 3 at a time (replayed at $10; it now risks $20, not replayed) | 8.1 | 18% | 21% | 72% | 71% | -83% (-93% to +319%) |
+
 The lasting profiles were picked by the registered rule; the high-risk ones were added after seeing the table, at
 the owner's request ("risk is fine, otherwise you do not get rich, but it must be clear"), and are labelled as
 such. The mean over all runs is near zero for both high-risk profiles (+1% and +10%), carried by a few very large
 years. Micro account is older than the research and has no replay of its own.
 
 Apply without the dashboard: `POST /gold/risk-profiles/apply {"id": "builtin:<id>"}` with the API key. Ids:
-`conservative`, `balanced`, `aggressive`, `port50`, `port50-high`, `port100`, `port100-high`, `micro`.
+`conservative`, `balanced`, `aggressive`, `port50`, `port50-high`, `port50-high3`, `port50-high3-30`, `port100`,
+`port100-high`, `port100-high3`, `port100-high3-50`, `micro`.
 
 ---
 
@@ -933,9 +953,58 @@ filter that refused every break on 7 Dec, EMA200(1h), was measured on the nine y
 the intraday rule fills 15 times a week instead of 9.6, and the trades it adds lose (-0.027R a
 trade in training, -0.086R in validation; untuned pairs -0.118R, t -3.1). The filter stays: more
 fills that way are bought with money. What gives more fills without touching the rule is the
-profile, so two were added, each with its own odds: "Port $50 · high risk · 2 at a time" (5.9
-fills a week; 19% of the one-year windows doubled, 69% ended at the floor) and "Port $100 · high
-risk · 2 at a time" (6.7 a week; 24%, 68%). One at a time: 26% / 54% and 29% / 55%.
+profile, so two were added with two trades at a time, each with its own odds.
+
+**"Three at a time, and real research, no guessing"** (addendum N, the same afternoon). The owner
+asked why the two-at-a-time profile trades intraday only and so seldom, and for three at a time.
+
+- **The replay got an account mode** (`ta_replay.js --accounts`): a profile's instruments and
+  modes replayed together under the loop's own guards in the loop's order (slots and floor before
+  the rule runs, budget and lot after it). With every limit off it reproduces the standard replay
+  order for order. The profile figures until then were a calculation over trades replayed one
+  instrument at a time, and for the odds of the one-slot profiles that calculation was off.
+- **Three at a time** (both profiles renamed, ids `builtin:port50-high3` / `builtin:port100-high3`):
+  7.2 fills a week for $50 and 8.1 for $100, against 4.2 and 4.4 one at a time. 22% and 21% of
+  the one-year windows doubled, 74% and 71% fell below the floor (one at a time: 16% / 54% and 22%
+  / 56%). More trades reach the floor more often; they do not double more often.
+- **Why not more**: the intraday rule fills 8.7 times a week on four instruments with no account
+  in the way, a $5 budget takes one gold trade in three, and swing makes it fill less often (a
+  waiting order holds a slot).
+- **A defect found on the way**: a lot rounded up over the budget made the bot refuse a trade that
+  fits one lot step smaller (3-11% of the FX intraday fills at $5). Fixed in `domain/lot-size.ts`;
+  the trades it brings back are ordinary ones (+0.049R, t +0.6 in training).
+- Every Port profile's description now carries the account replay's figures.
+- Tools: `tools/replay/accounts/addendum-n.json`, `tools/replay/lot_step.py`,
+  `tools/replay/late_entries.py`.
+
+**"Far too little, raise it; but with a reason"** (addendum O, the same afternoon). The owner
+watched a 0.01-lot trade make $0.67. A $50 account was replayed whole at every budget from $1.5 to
+$10 a trade. No budget raises the average (the rules have no edge); what more risk buys is in the
+table of `docs/strategy-research.md`: up to $2 a trade the account reached its floor in at most 5%
+of the one-year windows, from $2.5 in 39-59%, from $8 in 73%, and the share of years that doubled
+stops rising near 20% at $5-$6. Changed, each by a rule fixed before its replay: "Port $50" $1.5
+to $2 a trade; "Port $50 · high risk" and "· 3 at a time" $5 to $6. Nothing above $6 is offered:
+it does worse than $6 on both counts. The $100 profiles are unchanged (no budget from $3 to $8
+beats them). Accounts: `tools/replay/accounts/addendum-o.json`.
+
+**"Still far too little: double it, no test"** (the same afternoon, the owner's decision). Both
+three-at-a-time profiles risk twice as much: "Port $50 · high risk · 3 at a time" $12 a trade and
+a $36 daily stop, "Port $100 · high risk · 3 at a time" $20 and $60. Nothing was replayed for it,
+and the descriptions say so and give the nearest replays ($50 at $10 a trade: 16% of the one-year
+windows doubled, 81% fell below the floor; $100 at $10: 21%, 71%). The rule's entry, stop and
+target do not move: the lot is the budget over the stop distance, so the lot doubles and the stop
+and the target are each worth twice the dollars. To set an amount by hand: the Risk page, "Risk
+per trade" and "Daily stop" (and "Max lot" per instrument, which caps the lot whatever the
+budget), or `risk_per_trade` / `daily_max_loss` of the profile in
+`zTraderService/src/risk-profiles/built-in-profiles.ts`, then restart and apply it again.
+
+**A fourth step ("v4"), the same hour, the owner's decision.** Two new profiles, as three at a
+time with two and a half times its amount: "Port $50 · high risk · 3 at a time · $30 a trade"
+(`builtin:port50-high3-30`, daily stop $90) and "Port $100 · high risk · 3 at a time · $50 a trade"
+(`builtin:port100-high3-50`, daily stop $150). Three slots, not four: a fourth slot was measured to
+add next to nothing (addendum N). No replay; the descriptions say so. One stop takes 60% and 50%
+of the account, and three at once more than it holds: on a real account of that size the broker's
+margin limit decides before the stops do. Neither has a row in the odds table above.
 
 **Still open.** The server has to be redeployed to get this build; from then on the "Why no trade"
 tab answers the question directly. The laptop cannot read the server's records (another API key).
