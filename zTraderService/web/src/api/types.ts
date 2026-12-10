@@ -542,6 +542,83 @@ export interface LedgerTrade {
   netUsd: number;
   mode?: string;
   strategy?: string;
+  /** why it was opened, in short; null = the bot has no record of the order */
+  why?: TradeWhyBrief | null;
+}
+
+export interface TradeWhyBrief {
+  playbook: string | null;
+  confidence: number | null;
+  reason: string | null;
+  ai_verdict: string | null;
+}
+
+/** GET /dashboard/trades/:positionId/why — everything the bot stored when it sent the order */
+export interface TradeWhy {
+  /** false = no order record of the bot: opened by hand, by another program, or before records were kept */
+  recorded: boolean;
+  order_uuid: string | null;
+  mode: string | null;
+  /** 'ta' = the rules proposed the trade; 'ai' = the AI did */
+  engine: string | null;
+  order_type: string | null;
+  sent_at: string | null;
+  decided: {
+    playbook: string | null;
+    confidence: number | null;
+    reason: string | null;
+    summary: string | null;
+    invalidation: string | null;
+    entry: number | null;
+    sl: number | null;
+    tp: number | null;
+    rr: number | null;
+  };
+  rule: {
+    order_type: string | null;
+    entry: number | null;
+    sl: number | null;
+    tp: number | null;
+    size: string | null;
+    confidence: number | null;
+    playbook: string | null;
+    reason: string | null;
+  } | null;
+  ai: {
+    verdict: string | null;
+    veto_reason: string | null;
+    confidence: number | null;
+    size: string | null;
+    reason: string | null;
+    risk_note: string | null;
+    key_levels: string | null;
+    news_risk: string | null;
+  } | null;
+  sizing: {
+    risk_usd: number | null;
+    size: string | null;
+    effective_size: string | null;
+    sl_distance: number | null;
+    raw_lots: number | null;
+    lots: number | null;
+    max_lot: number | null;
+  } | null;
+  guards: Record<string, unknown> | null;
+  market: {
+    bid: number | null;
+    ask: number | null;
+    spread: number | null;
+  } | null;
+  settings: {
+    risk_profile: string | null;
+    config_hash: string | null;
+    app_version: string | null;
+    ai_mode: string | null;
+    ai_model: string | null;
+    ai_strictness: string | null;
+    risk: Record<string, unknown> | null;
+  };
+  archive_file: string | null;
 }
 
 export interface LedgerResponse {

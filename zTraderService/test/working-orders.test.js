@@ -134,6 +134,13 @@ test('the exposure caps are read again when the order has its turn', async () =>
     const full = bot(rec, { settings: { GOLD_MAX_OPEN_POSITIONS: '2' } });
     await assert.rejects(full.o.placeOrder('scalp', BUY_LIMIT(1.34176), null, GBP, GBP_ID), (e) => e instanceof OrderSkipped && /now has 2 open exposures/.test(e.message));
     assert.equal(full.calls.sent.length, 0);
+    // 0 = no cap on the instrument: the same two exposures no longer stop the order
+    const open = bot(rec, { settings: { GOLD_MAX_OPEN_POSITIONS: '0' } });
+    await open.o.placeOrder('scalp', BUY_LIMIT(1.34176), null, GBP, GBP_ID);
+    assert.equal(open.calls.sent.length, 1, 'no cap: the order goes out');
+    // ... and the same setup is still not entered twice, cap or no cap
+    const twice = bot({ position: [], order: [pending(9, 1.34176, 'gold-intraday-abc')] }, { settings: { GOLD_MAX_OPEN_POSITIONS: '0' } });
+    await assert.rejects(twice.o.placeOrder('scalp', BUY_LIMIT(1.3418), null, GBP, GBP_ID), (e) => e instanceof OrderSkipped && /already working/.test(e.message));
     // the order it replaces does not count against it
     const own = bot({ position: [], order: [pending(1, 1.31, 'gold-swing-a'), pending(7, 1.33, 'gold-scalp-old')] }, { settings: { GOLD_MAX_OPEN_POSITIONS: '2' } });
     await own.o.placeOrder('scalp', BUY_LIMIT(1.34176), null, GBP, GBP_ID);

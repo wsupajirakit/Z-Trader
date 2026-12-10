@@ -46,10 +46,10 @@ export const RISK_FIELDS: readonly RiskField[] = [
   {
     key: 'max_open_positions',
     label: 'Open trades / instrument',
-    min: 1,
+    min: 0,
     max: 20,
     step: 1,
-    help: 'Maximum positions open at once per instrument.',
+    help: 'Maximum positions open at once per instrument (0 = no cap).',
     read: (s) => s.max_open_positions,
   },
   {

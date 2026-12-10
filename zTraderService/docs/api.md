@@ -167,6 +167,8 @@ These are the same handlers that used to live under `/ui/api/*`. Only the prefix
 | GET | `/api/dashboard/archive/:mode/:file?full=1` | viewer | |
 | GET | `/api/dashboard/positions` | viewer | |
 | GET | `/api/dashboard/history?days=` | viewer | 1–365 |
+| GET | `/api/dashboard/trades?status=&limit=&before=` | viewer | the trade ledger, every instrument, newest first; each row has `why` (`playbook`, `confidence`, `reason`, `ai_verdict`) or `null` when the bot has no order for the position |
+| GET | `/api/dashboard/trades/:positionId/why` | viewer | everything stored when the order was sent: `decided` (rule, score, reason, summary, invalidation, levels), `rule` (the rule's proposal before the AI), `ai` (its answer, `null` = not asked), `sizing`, `guards`, `settings`, `archive_file`; `recorded: false` when there is no order record |
 | GET | `/api/dashboard/ai/models` | viewer | Gemini + Claude models with the AI modes each can serve |
 | GET | `/api/dashboard/account` | viewer | `{ available, accountId, mode, balance, currency, leverage }` |
 | POST | `/api/dashboard/instrument` | operator | `{ symbol }` |
@@ -202,7 +204,8 @@ Range breaks (scalp #2 / intraday #2) are the exception at every level: their me
 
 Built-in profiles (`builtin:conservative`, `builtin:balanced`, `builtin:aggressive`, `builtin:port50`,
 `builtin:port50-high`, `builtin:port50-high3`, `builtin:port50-high3-30`, `builtin:port100`, `builtin:port100-high`,
-`builtin:port100-high3`, `builtin:port100-high3-50`, `builtin:micro`) plus profiles saved in MongoDB.
+`builtin:port100-high3`, `builtin:port100-high3-50`, `builtin:test50`, `builtin:test100`, `builtin:test150`,
+`builtin:micro`) plus profiles saved in MongoDB.
 A profile is the whole set-up: its limits (risk per trade and the daily stop in USD or a % of the account balance, an
 optional account floor), and optionally what it trades (`strategy: { modes, instruments }`), the AI check
 (`ai: { mode: off | assist, strictness? }`; a profile never switches on `lead` or `ai_only`) and the order rules

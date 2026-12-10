@@ -1151,7 +1151,8 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
         const map: Record<string, { key: string; min: number; max: number }> = {
             risk_usd_per_trade: { key: 'GOLD_RISK_USD_PER_TRADE', min: 1, max: 100_000 },
             daily_max_loss_usd: { key: 'GOLD_DAILY_MAX_LOSS_USD', min: 0, max: 1_000_000 },
-            max_open_positions: { key: 'GOLD_MAX_OPEN_POSITIONS', min: 1, max: 20 },
+            // 0 = no cap on one instrument
+            max_open_positions: { key: 'GOLD_MAX_OPEN_POSITIONS', min: 0, max: 20 },
             // เพดานรวมทุกตราสารเวลาเปิดหลายตัวพร้อมกัน · 0 = ไม่จำกัด (ใช้แค่เพดานต่อตราสารข้างบน)
             max_open_positions_total: { key: 'GOLD_MAX_OPEN_POSITIONS_TOTAL', min: 0, max: 200 },
             scalp_max_per_day: { key: 'GOLD_SCALP_MAX_PER_DAY', min: 1, max: 50 },
@@ -2785,7 +2786,8 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             const maxOpen = parseInt(this.cfg('GOLD_MAX_OPEN_POSITIONS', '20'), 10);
             const openPositions = await this.getOpenPositions(p, symbolId);
             trace.guards.open_positions = openPositions.count;
-            if (openPositions.count >= maxOpen) {
+            // 0 = no cap on this instrument (as GOLD_MAX_OPEN_POSITIONS_TOTAL below)
+            if (maxOpen > 0 && openPositions.count >= maxOpen) {
                 return (archResult = finish(
                     null,
                     `skipped: ${p.key} has ${openPositions.count} open exposures (open positions + pending orders) >= limit ${maxOpen}`,
@@ -3295,7 +3297,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             symbolId = await this.instruments.resolveSymbolId(prof);
             const maxOpen = parseInt(this.cfg('GOLD_MAX_OPEN_POSITIONS', '20'), 10);
             const open = await this.getOpenPositions(prof, symbolId);
-            if (open.count >= maxOpen)
+            if (maxOpen > 0 && open.count >= maxOpen)
                 throw new DomainError(`open ${prof.key} positions ${open.count} >= max ${maxOpen}`);
         } catch (e) {
             if (!this.pending.has(key)) this.pending.set(key, p); // not executed: can be confirmed again
@@ -3831,7 +3833,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             Date.now(),
             IN_FLIGHT_MS,
         );
-        if (exposures.symbol >= maxOpen) {
+        if (maxOpen > 0 && exposures.symbol >= maxOpen) {
             throw new OrderSkipped(
                 `${p.key} now has ${exposures.symbol} open exposures (open positions + pending orders) >= limit ${maxOpen} — another order went out while this round was running`,
             );

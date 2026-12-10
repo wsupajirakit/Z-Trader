@@ -55,6 +55,11 @@ Every screen and component is new code. The bot-specific parts don't exist in Op
   - Built-in and saved profiles. A % value is shown as the USD amount for the live balance.
   - Apply shows a before → after table.
   - Risk-limit form with server-side ranges (TanStack Form), plus the daily-stop meter and kill switch.
+- **Why a trade was opened** (`features/positions/TradeWhyDialog.tsx`)
+  - Every row of the trade log carries the reason in one line; a click shows everything the bot
+    stored when it sent the order: the rule and its score, the rule's proposal before the AI, the
+    AI's answer, the sizing, what each guard read, the settings of that round, and a link to the
+    round's archive file.
 - **Guide to setting risk** (`features/help/`)
   - The question mark in the top bar opens it on every page: where risk is set, what each field of
     the risk-limit form does, a worked example of the lot at four amounts, and what to know before

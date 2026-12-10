@@ -7,8 +7,8 @@
  *
  * To change a profile, edit its entry below and restart the service, then apply it again:
  *
- *   limits     risk_per_trade, daily_max_loss, max_open_positions (per instrument),
- *              max_open_positions_total, min_confidence (0-8), loss_cooldown_bars,
+ *   limits     risk_per_trade, daily_max_loss (0 = off), max_open_positions (per instrument, 0 = no cap),
+ *              max_open_positions_total (0 = no cap), min_confidence (0-8), loss_cooldown_bars,
  *              scalp_max_per_day, min_balance (account floor), max_lot
  *              amounts are usd(10) or pct(1) = 1% of the balance at the moment of applying
  *   strategy   modes: scalp | intraday | swing | position      instruments: XAUUSD EURUSD GBPUSD USDJPY
@@ -387,6 +387,91 @@ export const BUILT_IN_PROFILES: readonly BuiltInProfile[] = [
             loss_cooldown_bars: 1,
             scalp_max_per_day: 1,
             min_balance: usd(20),
+            strategy: { modes: INTRADAY, instruments: ALL4 },
+            ai: AI_ASSIST,
+            rules: RULES_STANDARD,
+        },
+    },
+
+    // Strategy tests (10 Dec 2026, the owner's request): "I want to see whether the rules are good
+    // enough: open every trade on its own, whatever is still open or waiting". Each is the
+    // three-at-a-time profile of its account with the account's limits off: no cap per instrument,
+    // none in total, no daily stop, no floor (a profile without one clears it), no cooldown after
+    // a loss. The amount, the modes, the instruments, the AI check and the order rules are the
+    // copied profile's. $150 has no profile to copy: $30 a trade, the 20% of "Port $100". What a
+    // round can still be skipped for is the rule's own business (hours, news, the first break of
+    // the day only, a duplicate of a working setup, a stop wider than 1.2 x the amount at 0.01
+    // lot), and the "Why no trade" tab names it every time. With the slots gone no trade is
+    // entered late, so this is what the standard replay ran (one instrument and one trade at a
+    // time; docs/strategy-research.md): no measured edge. Read a live result by its count: a few
+    // dozen trades cannot tell +0.1R a trade from none (about 550 are needed: 4,000 replayed intraday trades have a spread of 1.17R).
+    {
+        id: 'builtin:test50',
+        name: 'Strategy test · $50',
+        description:
+            'A test of the rules, not an account to keep: "Port $50 · high risk · 3 at a time" ($12 a trade, intraday, four ' +
+            'instruments, AI check on) with every account limit taken off. No cap on open or waiting trades, per ' +
+            'instrument or in total; no daily stop; no account floor; no pause after a loss. Every trade the rules ' +
+            'propose is sent. What stays belongs to the rules: one waiting order per instrument (a newer one ' +
+            'replaces it), the same setup is not entered twice, trading hours and news blackouts. It has no replay ' +
+            'of its own; nine years of the same rules replayed one trade at a time came to about 0R a trade before ' +
+            'costs. Nothing stops a run of losses here.',
+        values: {
+            risk_per_trade: usd(12),
+            daily_max_loss: usd(0),
+            max_open_positions: 0,
+            max_open_positions_total: 0,
+            min_confidence: 6,
+            loss_cooldown_bars: 0,
+            scalp_max_per_day: 1,
+            strategy: { modes: INTRADAY, instruments: ALL4 },
+            ai: AI_ASSIST,
+            rules: RULES_STANDARD,
+        },
+    },
+    {
+        id: 'builtin:test100',
+        name: 'Strategy test · $100',
+        description:
+            'A test of the rules, not an account to keep: "Port $100 · high risk · 3 at a time" ($20 a trade, intraday, four ' +
+            'instruments, AI check on) with every account limit taken off. No cap on open or waiting trades, per ' +
+            'instrument or in total; no daily stop; no account floor; no pause after a loss. Every trade the rules ' +
+            'propose is sent. What stays belongs to the rules: one waiting order per instrument (a newer one ' +
+            'replaces it), the same setup is not entered twice, trading hours and news blackouts. It has no replay ' +
+            'of its own; nine years of the same rules replayed one trade at a time came to about 0R a trade before ' +
+            'costs. Nothing stops a run of losses here.',
+        values: {
+            risk_per_trade: usd(20),
+            daily_max_loss: usd(0),
+            max_open_positions: 0,
+            max_open_positions_total: 0,
+            min_confidence: 6,
+            loss_cooldown_bars: 0,
+            scalp_max_per_day: 1,
+            strategy: { modes: INTRADAY, instruments: ALL4 },
+            ai: AI_ASSIST,
+            rules: RULES_STANDARD,
+        },
+    },
+    {
+        id: 'builtin:test150',
+        name: 'Strategy test · $150',
+        description:
+            'A test of the rules, not an account to keep: "Port $100 · high risk · 3 at a time" at the amount for about $150 ($30 a trade, intraday, four ' +
+            'instruments, AI check on) with every account limit taken off. No cap on open or waiting trades, per ' +
+            'instrument or in total; no daily stop; no account floor; no pause after a loss. Every trade the rules ' +
+            'propose is sent. What stays belongs to the rules: one waiting order per instrument (a newer one ' +
+            'replaces it), the same setup is not entered twice, trading hours and news blackouts. It has no replay ' +
+            'of its own; nine years of the same rules replayed one trade at a time came to about 0R a trade before ' +
+            'costs. Nothing stops a run of losses here.',
+        values: {
+            risk_per_trade: usd(30),
+            daily_max_loss: usd(0),
+            max_open_positions: 0,
+            max_open_positions_total: 0,
+            min_confidence: 6,
+            loss_cooldown_bars: 0,
+            scalp_max_per_day: 1,
             strategy: { modes: INTRADAY, instruments: ALL4 },
             ai: AI_ASSIST,
             rules: RULES_STANDARD,

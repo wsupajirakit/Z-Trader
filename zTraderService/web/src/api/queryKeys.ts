@@ -40,6 +40,8 @@ export const qk = {
       ['dashboard', 'history', instrument, days] as const,
     positionsAll: ['dashboard', 'positions'] as const,
     trades: (status: string) => ['dashboard', 'trades', status] as const,
+    tradeWhy: (positionId: number) =>
+      ['dashboard', 'trade-why', positionId] as const,
     positions: (instrument: string) =>
       ['dashboard', 'positions', instrument] as const,
     settings: ['dashboard', 'settings'] as const,

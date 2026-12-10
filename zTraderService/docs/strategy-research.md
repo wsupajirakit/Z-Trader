@@ -99,6 +99,15 @@ read. It records the method, the results and how to re-run every number.
   position order is cancelled when the rule stops proposing it, a swing setup that has waited 12
   hours is dropped, and every waiting entry order is cancelled once the loop has been off for five
   minutes.
+- **10 Dec 2026: three profiles to watch the rules trade on their own** ("Strategy test · $50",
+  "· $100", "· $150"), at the owner's request: three at a time of each account with every account
+  limit off (no cap on open or waiting trades per instrument or in total, no daily stop, no floor,
+  no pause after a loss); $12, $20 and $30 a trade, intraday, four instruments, AI check on. The
+  cap per instrument takes 0 = no cap for it. What can still skip a round is the rule's own (hours,
+  news, the first break of the day only, a duplicate of a working setup, a stop too wide for the
+  amount at 0.01 lot). No replay of their own; the standard replay is the same trading over nine
+  years and found no edge. A live result needs its count read first: about 550 trades to tell
+  +0.1R a trade from none.
 - **8 Dec 2026: both three-at-a-time profiles risk twice as much, at the owner's request and
   without a replay**: "Port $50 · high risk · 3 at a time" $12 a trade (24% of the account, daily
   stop $36), "Port $100 · high risk · 3 at a time" $20 (20%, daily stop $60). The rule's stop and

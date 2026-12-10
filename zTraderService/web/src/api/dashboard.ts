@@ -21,6 +21,7 @@ import type {
   RunRequest,
   RunResult,
   SettingsUpdate,
+  TradeWhy,
   TradeWindows,
   WhySummary,
 } from './types';
@@ -71,6 +72,9 @@ export const dashboardApi = {
     q: { status?: 'open' | 'closed' | 'all'; limit?: number; before?: number },
     signal?: AbortSignal,
   ) => api.get<LedgerResponse>(`${base}/trades`, { query: { ...q }, signal }),
+  /** why a position was opened: what the bot stored when it sent the order */
+  tradeWhy: (positionId: number, signal?: AbortSignal) =>
+    api.get<TradeWhy>(`${base}/trades/${positionId}/why`, { signal }),
   /** EventSource URL for live bid/ask of these instruments (same origin, the session cookie authorises it) */
   quotesStreamUrl: (symbols: readonly string[]) =>
     buildUrl(`${base}/quotes/stream`, { symbols: symbols.join(',') }),

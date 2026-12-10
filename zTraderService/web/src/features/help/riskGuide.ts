@@ -145,7 +145,7 @@ export const RISK_GUIDE: Record<GuideLang, RiskGuideText> = {
         min_balance_usd:
           'While the account balance is below this the bot opens nothing new. 0 = no floor.',
         max_open_positions:
-          'How many trades one instrument may have at once. An order still waiting for its price counts.',
+          'How many trades one instrument may have at once. An order still waiting for its price counts. 0 = no cap.',
         max_open_positions_total:
           'The same, across every instrument together. 0 = no extra cap.',
         min_confidence:
@@ -200,7 +200,7 @@ export const RISK_GUIDE: Record<GuideLang, RiskGuideText> = {
         daily_max_loss_usd:
           'ขาดทุนถึงยอดนี้ในหนึ่งวัน (เวลา UTC) บอทจะไม่เปิดไม้ใหม่จนถึงวันถัดไป ปกติใช้ 3 เท่าของ Risk per trade ใส่ 0 = ปิด',
         min_balance_usd: 'ถ้ายอดเงินในบัญชีต่ำกว่าค่านี้ บอทจะไม่เปิดไม้ใหม่ ใส่ 0 = ไม่มี',
-        max_open_positions: 'จำนวนไม้ที่เปิดพร้อมกันได้ต่อหนึ่งคู่ ออเดอร์ที่ยังรอราคาก็นับด้วย',
+        max_open_positions: 'จำนวนไม้ที่เปิดพร้อมกันได้ต่อหนึ่งคู่ ออเดอร์ที่ยังรอราคาก็นับด้วย ใส่ 0 = ไม่จำกัด',
         max_open_positions_total: 'จำนวนไม้ที่เปิดพร้อมกันได้รวมทุกคู่ ใส่ 0 = ไม่จำกัดเพิ่ม',
         min_confidence:
           'สูตรให้คะแนนแต่ละไม้ 0 ถึง 8 ไม้ที่คะแนนต่ำกว่าค่านี้จะถูกข้าม ยิ่งตั้งสูง ไม้ยิ่งน้อย',

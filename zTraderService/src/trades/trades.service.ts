@@ -9,6 +9,7 @@ import { Order, OrderDocument } from '../orders/schemas/order.schema';
 import type { CtDeal, CtDealList, CtExecutionEvent, CtOrder, CtPosition, CtReconcile } from './ctrader-payloads';
 import { isBuy, isClosed, num } from './ctrader-payloads';
 import { CloseReason, Trade, TradeDocument } from './schemas/trade.schema';
+import { tradeWhy, tradeWhyBrief, type TradeWhy } from './trade-why';
 
 /** ProtoOAExecutionType ORDER_FILLED (3) and ORDER_PARTIAL_FILL (11), by name or number */
 const FILL_EVENTS = new Set<unknown>(['ORDER_FILLED', 'ORDER_PARTIAL_FILL', 3, 11]);
@@ -291,9 +292,21 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
                 ])
                 .exec(),
         ]);
+        // why each was opened, in short, from the bot's order records: one read for the page
+        const uuids = rows.map((r) => r.orderUuid).filter((u): u is string => !!u);
+        const orders = uuids.length
+            ? await this.orders
+                  .find(
+                      { uuid: { $in: uuids } },
+                      { uuid: 1, playbookRef: 1, confidence: 1, reason: 1, 'context.ai_answer.verdict': 1 },
+                  )
+                  .lean()
+                  .exec()
+            : [];
+        const briefOf = new Map(orders.map((o) => [o.uuid, tradeWhyBrief(o)]));
         const t = totals[0];
         return {
-            trades: rows,
+            trades: rows.map((r) => ({ ...r, why: (r.orderUuid ? briefOf.get(r.orderUuid) : null) ?? null })),
             summary: {
                 open: t?.open ?? 0,
                 closed: t?.closed ?? 0,
@@ -303,6 +316,19 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
             },
             next_before: rows.length === limit ? new Date(rows[rows.length - 1].openedAt).getTime() : null,
         };
+    }
+
+    /**
+     * Why a position was opened: the order record the bot wrote when it sent the order, read back
+     * (the rule and its score, the rule's proposal before the AI, the AI's answer, the sizing, what
+     * each guard saw, the settings of that round). `recorded: false` when the bot has no record of it.
+     */
+    async why(positionId: number): Promise<TradeWhy> {
+        const trade = await this.trades.findOne({ positionId }, { orderUuid: 1 }).lean().exec();
+        const order =
+            (trade?.orderUuid ? await this.orders.findOne({ uuid: trade.orderUuid }).lean().exec() : null) ??
+            (await this.orders.findOne({ positionId }).lean().exec());
+        return tradeWhy(order);
     }
 }
 

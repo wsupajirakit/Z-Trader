@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Logger, Param, Post, Query, Req, Res } from '@nestjs/common';
+import { Body, Controller, Get, Logger, Param, ParseIntPipe, Post, Query, Req, Res } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { AccountService } from '../account/account.service';
 import { AuditService } from '../audit/audit.service';
@@ -171,6 +171,12 @@ export class DashboardController {
     @Get('trades')
     async tradeLedger(@Query() q: TradesQuery) {
         return this.trades.list(q);
+    }
+
+    /** why a position was opened: the rule, its score, the AI's answer, the sizing, the guards and the settings of that round */
+    @Get('trades/:positionId/why')
+    async tradeWhy(@Param('positionId', ParseIntPipe) positionId: number) {
+        return this.trades.why(positionId);
     }
 
     /**

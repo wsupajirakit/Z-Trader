@@ -11,6 +11,8 @@ import { tradesQuery } from '../../data/queries';
 import { fmtP } from '../../lib/format';
 import { fmtRunning, fmtUsd } from '../../lib/pnl';
 import { capsLabel } from '../../theme/theme';
+import { TradeWhyDialog } from './TradeWhyDialog';
+import { whyLine } from './tradeWhyText';
 
 const REASON: Record<string, { label: string; color: string; hint: string }> = {
   TP: { label: 'TP', color: 'terminal.up', hint: 'Closed at its take-profit' },
@@ -40,6 +42,8 @@ export function TradeLog() {
   const [older, setOlder] = useState<LedgerTrade[]>([]);
   const [cursor, setCursor] = useState<number | null | undefined>(undefined);
   const [loading, setLoading] = useState(false);
+  /** the trade whose reasons are shown */
+  const [why, setWhy] = useState<LedgerTrade | null>(null);
   const next = cursor === undefined ? (q.data?.next_before ?? null) : cursor;
 
   const rows = useMemo(() => {
@@ -189,6 +193,38 @@ export function TradeLog() {
         muted: true,
         cell: (t) => t.mode ?? t.strategy ?? '—',
       },
+      {
+        id: 'why',
+        header: 'Why',
+        cell: (t) => (
+          <Tooltip title="Why this trade was opened: the rule, its score, the AI's answer, the sizing and the settings of that round">
+            <Button
+              size="small"
+              color="inherit"
+              aria-label={`Why ${t.symbol} ${t.side} ${String(t.positionId)} was opened`}
+              onClick={() => {
+                setWhy(t);
+              }}
+              sx={{
+                display: 'block',
+                maxWidth: 340,
+                px: 0.75,
+                textAlign: 'left',
+                textTransform: 'none',
+                letterSpacing: 0,
+                fontWeight: 400,
+                fontSize: 12,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+                color: t.why ? 'text.primary' : 'text.secondary',
+              }}
+            >
+              {whyLine(t.why) ?? 'No record of the order'}
+            </Button>
+          </Tooltip>
+        ),
+      },
     ],
     [],
   );
@@ -259,6 +295,14 @@ export function TradeLog() {
             Load older trades
           </Button>
         </Box>
+      ) : null}
+      {why ? (
+        <TradeWhyDialog
+          trade={why}
+          onClose={() => {
+            setWhy(null);
+          }}
+        />
       ) : null}
     </Box>
   );

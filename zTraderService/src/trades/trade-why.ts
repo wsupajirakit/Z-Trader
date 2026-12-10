@@ -1,0 +1,226 @@
+/**
+ * Why a trade was opened, read back from the order record the bot wrote when it sent the order:
+ * which rule fired and with what confidence, what the rule proposed before the AI looked, what the
+ * AI answered, how the lot was worked out, what each guard saw, and the settings of that moment.
+ *
+ * Nothing is computed here: every field is what was stored at the time (Order.context is the
+ * RoundTrace of src/gold/records/round-context.ts). A field the record does not have is null, so an
+ * order from before a field existed still reads.
+ */
+
+type Rec = Record<string, unknown>;
+
+const obj = (v: unknown): Rec | null => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Rec) : null);
+const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v : null);
+const numOrNull = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+
+export interface TradeWhy {
+    /** false = no order record of the bot: opened by hand, by another program, or before records were kept */
+    recorded: boolean;
+    order_uuid: string | null;
+    mode: string | null;
+    /** 'ta' = the rules proposed the trade; 'ai' = the AI did */
+    engine: string | null;
+    order_type: string | null;
+    sent_at: string | null;
+    /** what was sent */
+    decided: {
+        /** the rule that fired, e.g. "intraday #2" */
+        playbook: string | null;
+        /** the trade's score, 0-8 */
+        confidence: number | null;
+        reason: string | null;
+        /** the analysis of the round in words */
+        summary: string | null;
+        /** what would have made the setup void */
+        invalidation: string | null;
+        entry: number | null;
+        sl: number | null;
+        tp: number | null;
+        rr: number | null;
+    };
+    /** the rule's own proposal, before any AI layer changed it; null = not stored */
+    rule: {
+        order_type: string | null;
+        entry: number | null;
+        sl: number | null;
+        tp: number | null;
+        size: string | null;
+        confidence: number | null;
+        playbook: string | null;
+        reason: string | null;
+    } | null;
+    /** the AI's answer about this trade; null = the AI was not asked */
+    ai: {
+        verdict: string | null;
+        veto_reason: string | null;
+        confidence: number | null;
+        size: string | null;
+        reason: string | null;
+        risk_note: string | null;
+        key_levels: string | null;
+        news_risk: string | null;
+    } | null;
+    /** how the lot was worked out */
+    sizing: {
+        risk_usd: number | null;
+        size: string | null;
+        effective_size: string | null;
+        sl_distance: number | null;
+        raw_lots: number | null;
+        lots: number | null;
+        max_lot: number | null;
+    } | null;
+    /** what each guard read in that round */
+    guards: Rec | null;
+    market: { bid: number | null; ask: number | null; spread: number | null } | null;
+    /** the settings the order went out under */
+    settings: {
+        risk_profile: string | null;
+        config_hash: string | null;
+        app_version: string | null;
+        ai_mode: string | null;
+        ai_model: string | null;
+        ai_strictness: string | null;
+        risk: Rec | null;
+    };
+    /** the archive file of the round: the bars and indicators the decision was made on */
+    archive_file: string | null;
+}
+
+/** a position without an order record of the bot */
+export const NOT_RECORDED: TradeWhy = {
+    recorded: false,
+    order_uuid: null,
+    mode: null,
+    engine: null,
+    order_type: null,
+    sent_at: null,
+    decided: {
+        playbook: null,
+        confidence: null,
+        reason: null,
+        summary: null,
+        invalidation: null,
+        entry: null,
+        sl: null,
+        tp: null,
+        rr: null,
+    },
+    rule: null,
+    ai: null,
+    sizing: null,
+    guards: null,
+    market: null,
+    settings: {
+        risk_profile: null,
+        config_hash: null,
+        app_version: null,
+        ai_mode: null,
+        ai_model: null,
+        ai_strictness: null,
+        risk: null,
+    },
+    archive_file: null,
+};
+
+/** the short form shown in the trade list */
+export interface TradeWhyBrief {
+    playbook: string | null;
+    confidence: number | null;
+    reason: string | null;
+    ai_verdict: string | null;
+}
+
+export function tradeWhyBrief(order: unknown): TradeWhyBrief | null {
+    const o = obj(order);
+    if (!o) return null;
+    const ai = obj(obj(o.context)?.ai_answer);
+    return {
+        playbook: str(o.playbookRef),
+        confidence: numOrNull(o.confidence),
+        reason: str(o.reason),
+        ai_verdict: str(ai?.verdict),
+    };
+}
+
+export function tradeWhy(order: unknown): TradeWhy {
+    const o = obj(order);
+    if (!o) return NOT_RECORDED;
+    const ctx = obj(o.context);
+    const base = obj(ctx?.base_decision);
+    const ai = obj(ctx?.ai_answer);
+    const sizing = obj(ctx?.sizing);
+    const market = obj(ctx?.market);
+    const config = obj(ctx?.config);
+    const aiCfg = obj(config?.ai);
+    const created = o.createdAt instanceof Date ? o.createdAt.toISOString() : str(o.createdAt);
+    return {
+        recorded: true,
+        order_uuid: str(o.uuid),
+        mode: str(o.mode),
+        engine: str(o.engine),
+        order_type: str(o.orderType),
+        sent_at: created,
+        decided: {
+            playbook: str(o.playbookRef),
+            confidence: numOrNull(o.confidence),
+            reason: str(o.reason),
+            summary: str(o.analysisSummary),
+            invalidation: str(o.invalidation),
+            entry: numOrNull(o.price),
+            sl: numOrNull(o.stopLoss),
+            tp: numOrNull(o.takeProfit),
+            rr: numOrNull(o.rrTp1),
+        },
+        rule: base
+            ? {
+                  order_type: str(base.order_type),
+                  entry: numOrNull(base.entry),
+                  sl: numOrNull(base.sl),
+                  tp: numOrNull(base.tp1),
+                  size: str(base.size),
+                  confidence: numOrNull(base.confidence),
+                  playbook: str(base.playbook_ref),
+                  reason: str(base.reason),
+              }
+            : null,
+        ai: ai
+            ? {
+                  verdict: str(ai.verdict),
+                  veto_reason: str(ai.veto_reason),
+                  confidence: numOrNull(ai.confidence),
+                  size: str(ai.size),
+                  reason: str(ai.reason),
+                  risk_note: str(ai.risk_note),
+                  key_levels: str(ai.key_levels),
+                  news_risk: str(ai.news_risk),
+              }
+            : null,
+        sizing: sizing
+            ? {
+                  risk_usd: numOrNull(sizing.risk_usd),
+                  size: str(sizing.size),
+                  effective_size: str(sizing.effective_size),
+                  sl_distance: numOrNull(sizing.sl_distance),
+                  raw_lots: numOrNull(sizing.raw_lots),
+                  lots: numOrNull(sizing.lots),
+                  max_lot: numOrNull(sizing.max_lot),
+              }
+            : null,
+        guards: obj(ctx?.guards),
+        market: market
+            ? { bid: numOrNull(market.bid), ask: numOrNull(market.ask), spread: numOrNull(market.spread) }
+            : null,
+        settings: {
+            risk_profile: str(o.riskProfile),
+            config_hash: str(o.configHash),
+            app_version: str(obj(config?.app)?.version),
+            ai_mode: str(aiCfg?.mode_effective),
+            ai_model: str(aiCfg?.model),
+            ai_strictness: str(aiCfg?.strictness),
+            risk: obj(config?.risk),
+        },
+        archive_file: str(o.archiveFile),
+    };
+}

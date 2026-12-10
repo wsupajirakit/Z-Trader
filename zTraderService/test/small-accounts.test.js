@@ -120,6 +120,34 @@ test('the fourth step: three at a time with two and a half times its amount, eve
     assert.equal(orderLots(50 / stop, stop, 50 * 1.2), 0.29);
 });
 
+test('the strategy tests: three at a time of each account with every account limit off, and nothing else changed', () => {
+    for (const [id, parent, usd] of [['builtin:test50', 'builtin:port50-high3', 12], ['builtin:test100', 'builtin:port100-high3', 20], ['builtin:test150', 'builtin:port100-high3', 30]]) {
+        const p = byId(id);
+        assert.ok(p, id);
+        const a = resolveProfile(p.values, null);
+        assert.equal(a.risk_usd_per_trade, usd, id);
+        // the limits that are off
+        assert.equal(a.max_open_positions, 0, `${id}: no cap per instrument`);
+        assert.equal(a.max_open_positions_total, 0, `${id}: no cap in total`);
+        assert.equal(a.daily_max_loss_usd, 0, `${id}: no daily stop`);
+        assert.equal(a.min_balance_usd, 0, `${id}: no floor, and the floor of the profile before it is cleared`);
+        assert.equal(a.loss_cooldown_bars, 0, `${id}: no pause after a loss`);
+        // what is copied: what it trades, the AI check, the order rules, the confidence bar
+        const b = byId(parent).values;
+        assert.deepEqual(p.values.strategy, b.strategy, id);
+        assert.deepEqual(p.values.ai, b.ai, `${id}: the AI check stays on`);
+        assert.deepEqual(p.values.rules, b.rules, id);
+        assert.equal(p.values.min_confidence, b.min_confidence, id);
+        assert.match(p.description, /A test of the rules, not an account to keep/, id);
+        assert.match(p.description, /Nothing stops a run of losses here/, id);
+    }
+    assert.equal(resolveProfile(byId('builtin:test50').values, null).risk_usd_per_trade, resolveProfile(byId('builtin:port50-high3').values, null).risk_usd_per_trade);
+    assert.equal(resolveProfile(byId('builtin:test100').values, null).risk_usd_per_trade, resolveProfile(byId('builtin:port100-high3').values, null).risk_usd_per_trade);
+    // a saved profile may carry 0 = no cap per instrument too, and nothing below it
+    assert.equal(parseProfileValues({ ...BASE, max_open_positions: 0 }).max_open_positions, 0);
+    assert.throws(() => parseProfileValues({ ...BASE, max_open_positions: -1 }), BadRequestException);
+});
+
 test('a profile without a floor clears the floor of the one applied before it', () => {
     const balanced = resolveProfile(byId('builtin:balanced').values, 10_000);
     assert.equal(balanced.min_balance_usd, 0);

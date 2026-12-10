@@ -169,6 +169,9 @@ describe('risk profiles', () => {
             'Port $100 · high risk',
             'Port $100 · high risk · 3 at a time',
             'Port $100 · high risk · 3 at a time · $50 a trade',
+            'Strategy test · $50',
+            'Strategy test · $100',
+            'Strategy test · $150',
             'Micro account',
         ]);
         const byName = Object.fromEntries(res.body.profiles.map((p: any) => [p.name, p]));
@@ -440,5 +443,53 @@ describe('AI decision settings', () => {
         assert.equal(res.body.has_gemini_key, false);
         assert.equal(res.body.has_claude_key, false);
         assert.deepEqual(res.body.models, []);
+    });
+});
+
+// last in the file: it leaves the settings of a profile without limits behind
+describe('strategy tests and the reasons of a trade', () => {
+    before(async () => {
+        await t.resetData();
+    });
+
+    it('a strategy test takes every account limit off, and the settings accept "no cap" per instrument', async () => {
+        const op = await admin();
+        const res = await op.agent
+            .post('/api/risk-profiles/builtin:test50/apply')
+            .set('x-csrf-token', op.csrf)
+            .expect(201);
+        assert.deepEqual(res.body.strategy, {
+            modes: ['intraday'],
+            instruments: ['XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY'],
+        });
+        const s = (await op.agent.get('/api/dashboard/settings').expect(200)).body;
+        assert.equal(s.risk_usd_per_trade, 12);
+        assert.equal(s.max_open_positions, 0, 'no cap per instrument');
+        assert.equal(s.max_open_positions_total, 0, 'no cap in total');
+        assert.equal(s.daily_max_loss_usd, 0, 'no daily stop');
+        assert.equal(s.min_balance_usd, 0, 'no floor');
+        assert.equal(s.loss_cooldown_bars, 0, 'no pause after a loss');
+        // by hand as well: 0 is accepted, below it is not
+        await op.agent
+            .post('/api/dashboard/settings')
+            .set('x-csrf-token', op.csrf)
+            .send({ max_open_positions: 0 })
+            .expect(201);
+        await op.agent
+            .post('/api/dashboard/settings')
+            .set('x-csrf-token', op.csrf)
+            .send({ max_open_positions: -1 })
+            .expect(400);
+    });
+
+    it('why a trade was opened: a position the bot has no order for says so; the id must be a number', async () => {
+        const op = await admin();
+        const res = await op.agent.get('/api/dashboard/trades/987654321/why').expect(200);
+        assert.equal(res.body.recorded, false);
+        assert.equal(res.body.decided.reason, null);
+        await op.agent.get('/api/dashboard/trades/abc/why').expect(400);
+        // the trade list carries the short reason field for every row
+        const list = (await op.agent.get('/api/dashboard/trades').expect(200)).body;
+        for (const row of list.trades) assert.ok('why' in row);
     });
 });

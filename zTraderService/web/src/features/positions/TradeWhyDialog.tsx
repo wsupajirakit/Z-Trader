@@ -1,0 +1,304 @@
+import CloseIcon from '@mui/icons-material/Close';
+import Box from '@mui/material/Box';
+import Dialog from '@mui/material/Dialog';
+import DialogContent from '@mui/material/DialogContent';
+import DialogTitle from '@mui/material/DialogTitle';
+import IconButton from '@mui/material/IconButton';
+import { useQuery } from '@tanstack/react-query';
+import type { ReactNode } from 'react';
+import { dashboardApi } from '../../api/dashboard';
+import { qk } from '../../api/queryKeys';
+import type { LedgerTrade, TradeWhy } from '../../api/types';
+import { RouterMuiLink } from '../../components/RouterMuiLink';
+import { ErrorState, LoadingState } from '../../components/States';
+import { fmtP, usd } from '../../lib/format';
+import { archiveParams } from '../archive/archiveSearch';
+import { guardLabel, settingLabel, show } from './tradeWhyText';
+
+type Line = [label: string, value: ReactNode];
+
+/** a titled block of "label | value" lines; lines without a value are left out, an empty block too */
+function Block({
+  title,
+  lines,
+  note,
+}: {
+  title: string;
+  lines: (Line | null)[];
+  note?: string;
+}) {
+  const shown = lines.filter(
+    (l): l is Line => !!l && l[1] !== null && l[1] !== undefined && l[1] !== '',
+  );
+  if (!shown.length && !note) return null;
+  return (
+    <Box component="section" aria-label={title}>
+      <Box
+        component="h3"
+        sx={{
+          m: 0,
+          mb: 0.75,
+          fontSize: 13.5,
+          fontWeight: 700,
+          color: 'primary.main',
+        }}
+      >
+        {title}
+      </Box>
+      {note ? <Box sx={{ color: 'text.secondary' }}>{note}</Box> : null}
+      {shown.length ? (
+        <Box
+          component="dl"
+          sx={{
+            m: 0,
+            display: 'grid',
+            gridTemplateColumns: { xs: '1fr', sm: '190px minmax(0, 1fr)' },
+            columnGap: 2,
+            rowGap: 0.5,
+          }}
+        >
+          {shown.map(([label, value]) => (
+            <Box key={label} sx={{ display: 'contents' }}>
+              <Box component="dt" sx={{ color: 'text.secondary' }}>
+                {label}
+              </Box>
+              <Box
+                component="dd"
+                sx={{ m: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}
+              >
+                {value}
+              </Box>
+            </Box>
+          ))}
+        </Box>
+      ) : null}
+    </Box>
+  );
+}
+
+function Body({ trade, why }: { trade: LedgerTrade; why: TradeWhy }) {
+  const px = (v: number | null | undefined) =>
+    v == null ? null : fmtP(v, trade.digits);
+  if (!why.recorded)
+    return (
+      <Box sx={{ color: 'text.secondary' }}>
+        The bot has no record of an order behind this position: it was opened by
+        hand, by another program, or before records were kept. Nothing about its
+        reason can be shown.
+      </Box>
+    );
+  const d = why.decided;
+  const bar = why.settings.risk?.min_confidence;
+  return (
+    <>
+      <Block
+        title="Why it was opened"
+        lines={[
+          ['Rule that fired', d.playbook],
+          [
+            'Score',
+            d.confidence == null
+              ? null
+              : `${d.confidence} of 8${typeof bar === 'number' ? ` (the bar was ${bar})` : ''}`,
+          ],
+          [
+            'Proposed by',
+            why.engine === 'ai'
+              ? 'The AI'
+              : why.engine === 'ta'
+                ? 'The rules (technical analysis)'
+                : why.engine,
+          ],
+          ['Reason', d.reason],
+          ['What the analysis saw', d.summary],
+          ['Void if', d.invalidation],
+        ]}
+      />
+      <Block
+        title="What was sent"
+        lines={[
+          ['Mode', why.mode?.toLowerCase() ?? trade.mode],
+          ['Order', why.order_type],
+          ['Entry', px(d.entry)],
+          ['Stop', px(d.sl)],
+          ['Target', px(d.tp)],
+          ['Reward to risk', d.rr == null ? null : `${d.rr} : 1`],
+          [
+            'Sent at',
+            why.sent_at
+              ? new Date(why.sent_at).toLocaleString('en-GB', { hour12: false })
+              : null,
+          ],
+        ]}
+      />
+      {why.rule ? (
+        <Block
+          title="The rule's own proposal, before the AI looked"
+          lines={[
+            ['Order', why.rule.order_type],
+            ['Entry', px(why.rule.entry)],
+            ['Stop', px(why.rule.sl)],
+            ['Target', px(why.rule.tp)],
+            ['Size', why.rule.size],
+            [
+              'Score',
+              why.rule.confidence == null
+                ? null
+                : `${why.rule.confidence} of 8`,
+            ],
+            ['Reason', why.rule.reason],
+          ]}
+        />
+      ) : null}
+      {why.ai ? (
+        <Block
+          title="The AI's answer"
+          lines={[
+            [
+              'Verdict',
+              why.ai.verdict
+                ? `${why.ai.verdict}${why.ai.veto_reason && why.ai.veto_reason !== 'none' ? ` (${why.ai.veto_reason})` : ''}`
+                : null,
+            ],
+            [
+              'Its confidence',
+              why.ai.confidence == null ? null : `${why.ai.confidence} of 10`,
+            ],
+            ['Size it allowed', why.ai.size],
+            ['Reason', why.ai.reason],
+            ['Risk it named', why.ai.risk_note],
+            ['Levels it used', why.ai.key_levels],
+            ['News risk', why.ai.news_risk],
+          ]}
+        />
+      ) : (
+        <Block
+          title="The AI's answer"
+          lines={[]}
+          note="The AI was not asked about this trade: the rules decided alone."
+        />
+      )}
+      {why.sizing ? (
+        <Block
+          title="How the lot was worked out"
+          lines={[
+            [
+              'Money at the stop',
+              why.sizing.risk_usd == null ? null : usd(why.sizing.risk_usd),
+            ],
+            [
+              'Size',
+              why.sizing.size && why.sizing.effective_size
+                ? why.sizing.size === why.sizing.effective_size
+                  ? why.sizing.size
+                  : `${why.sizing.size}, sent as ${why.sizing.effective_size}`
+                : (why.sizing.effective_size ?? why.sizing.size),
+            ],
+            ['Stop distance', px(why.sizing.sl_distance)],
+            [
+              'Lot',
+              why.sizing.lots == null
+                ? null
+                : `${why.sizing.lots.toFixed(2)}${why.sizing.raw_lots == null ? '' : ` (worked out as ${why.sizing.raw_lots.toFixed(4)})`}`,
+            ],
+            [
+              'Lot cap',
+              why.sizing.max_lot == null ? null : String(why.sizing.max_lot),
+            ],
+          ]}
+        />
+      ) : null}
+      {why.guards ? (
+        <Block
+          title="What the guards read in that round"
+          lines={Object.entries(why.guards).map(([k, v]): Line => [
+            guardLabel(k),
+            show(v),
+          ])}
+        />
+      ) : null}
+      <Block
+        title="Settings of that round"
+        lines={[
+          ['Risk profile', why.settings.risk_profile],
+          ['AI mode', why.settings.ai_mode],
+          ['AI model', why.settings.ai_model],
+          ['AI strictness', why.settings.ai_strictness],
+          ...Object.entries(why.settings.risk ?? {}).map(([k, v]): Line => [
+            settingLabel(k),
+            show(v),
+          ]),
+          ['Build', why.settings.app_version],
+          ['Configuration id', why.settings.config_hash],
+        ]}
+      />
+      {why.archive_file ? (
+        <Box>
+          <RouterMuiLink
+            to="/archive/$mode/$file"
+            params={archiveParams(why.archive_file.replace(/^archive\//, ''))}
+          >
+            Open the whole round: the bars and indicators it was decided on
+          </RouterMuiLink>
+        </Box>
+      ) : null}
+    </>
+  );
+}
+
+/** everything the bot stored when it sent the order behind this position */
+export function TradeWhyDialog({
+  trade,
+  onClose,
+}: {
+  trade: LedgerTrade;
+  onClose: () => void;
+}) {
+  const q = useQuery({
+    queryKey: qk.dashboard.tradeWhy(trade.positionId),
+    queryFn: ({ signal }) => dashboardApi.tradeWhy(trade.positionId, signal),
+    // what was stored when the order went out does not change
+    staleTime: Infinity,
+  });
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      maxWidth="md"
+      fullWidth
+      aria-labelledby="trade-why-title"
+    >
+      <DialogTitle
+        id="trade-why-heading"
+        sx={{ display: 'flex', alignItems: 'center', gap: 1.5 }}
+      >
+        <Box
+          component="span"
+          id="trade-why-title"
+          sx={{ flex: 1, minWidth: 0 }}
+        >
+          Why this trade · {trade.symbol} {trade.side} {trade.lots.toFixed(2)}
+        </Box>
+        <IconButton
+          aria-label="Close"
+          onClick={onClose}
+          sx={{ flexShrink: 0, width: 36, height: 36 }}
+        >
+          <CloseIcon fontSize="small" />
+        </IconButton>
+      </DialogTitle>
+      <DialogContent
+        dividers
+        sx={{ display: 'grid', gap: 2.5, fontSize: 13, lineHeight: 1.6 }}
+      >
+        {q.isPending ? (
+          <LoadingState />
+        ) : q.isError ? (
+          <ErrorState error={q.error} onRetry={() => void q.refetch()} />
+        ) : (
+          <Body trade={trade} why={q.data} />
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}

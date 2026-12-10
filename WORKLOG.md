@@ -548,9 +548,12 @@ says (its swing and position stops are too wide for the smallest lot). Every pro
 | Port $100 · high risk | $10 | $30 | 1 / 1 | 6 | $20 | intraday | all four | assist | rule's own |
 | Port $100 · high risk · 3 at a time | $20 | $60 | 1 / 3 | 6 | $20 | intraday | all four | assist | rule's own |
 | Port $100 · high risk · 3 at a time · $50 a trade | $50 | $150 | 1 / 3 | 6 | $20 | intraday | all four | assist | rule's own |
+| Strategy test · $50 | $12 | off | no cap / no cap | 6 | - | intraday | all four | assist | rule's own |
+| Strategy test · $100 | $20 | off | no cap / no cap | 6 | - | intraday | all four | assist | rule's own |
+| Strategy test · $150 | $30 | off | no cap / no cap | 6 | - | intraday | all four | assist | rule's own |
 | Micro account | $10 (gold max lot 0.01) | $30 | 1 / 1 | 7 | - | intraday | XAUUSD | assist | rule's own |
 
-Cooldown after a loss: Conservative 6 bars, Balanced 3, Aggressive 1, Port profiles 1, Micro 3.
+Cooldown after a loss: Conservative 6 bars, Balanced 3, Aggressive 1, Port profiles 1, Strategy tests none, Micro 3.
 
 **The Port profiles' odds** (94 one-year runs of the replay, 2018-2026, rules alone, no AI):
 
@@ -583,7 +586,7 @@ years. Micro account is older than the research and has no replay of its own.
 
 Apply without the dashboard: `POST /gold/risk-profiles/apply {"id": "builtin:<id>"}` with the API key. Ids:
 `conservative`, `balanced`, `aggressive`, `port50`, `port50-high`, `port50-high3`, `port50-high3-30`, `port100`,
-`port100-high`, `port100-high3`, `port100-high3-50`, `micro`.
+`port100-high`, `port100-high3`, `port100-high3-50`, `test50`, `test100`, `test150`, `micro`.
 
 ---
 
@@ -1020,6 +1023,32 @@ The owner's first look at it found the Close button lying on top of the Thai but
 in the corner of the title by `position: absolute`, and the row ran under it. Close is now in the
 title row after the language buttons with a gap, and all three are larger (36 px high). A test
 fails if Close is taken out of the row again.
+
+**Strategy tests (10 Dec 2026).** The owner wants to see whether the rules are good enough, each
+trade on its own, whatever is still open or waiting: three new profiles, "Strategy test · $50",
+"· $100" and "· $150" (`builtin:test50`, `test100`, `test150`). Each is "high risk · 3 at a time" of
+its account ($12, $20 a trade; $150 takes $30) with the account's limits off: no cap on open or
+waiting trades per instrument or in total, no daily stop, no floor, no pause after a loss. For it
+"Open trades / instrument" takes 0 = no cap, as the total did already. Kept, because they are the
+rule's and not the account's: one waiting order per instrument that a newer one replaces, no second
+entry of a setup that is already working, hours and news blackouts, the first break of the day
+only. Nothing was replayed for these;
+the standard replay is this trading over nine years, and it found no edge. About 550 trades are
+needed before a live result can tell +0.1R a trade from none. Only the tests of the changed parts
+were run.
+
+**Every trade can be traced back** (the owner: "the log must show afterwards why, what, how, and
+what decided"). The bot already stored all of it on the order record when it sent an order; the
+Trades page did not show it. Now each row of the trade log has a "Why" cell with the reason in one
+line (score, rule, the AI's verdict, the reason), and a click opens "Why this trade": the rule that
+fired and its score against the bar, the reason and what would have voided the setup, what was
+sent, the rule's own proposal before the AI looked, the AI's answer (verdict, confidence, size,
+reason, the risk and levels it named) or that it was not asked, how the lot was worked out, what
+each guard read in that round (open trades, the day's result, the balance), the settings of that
+round (profile, every risk limit, AI mode and model, build), and a link to the round's archive
+file with the bars and indicators. `GET /api/dashboard/trades/:positionId/why`
+(`src/trades/trade-why.ts`: nothing is computed, every field is what was stored). A position the
+bot has no order for says so. Why a round opened no trade stays on the "Why no trade" tab.
 
 **Still open.** The server has to be redeployed to get this build; from then on the "Why no trade"
 tab answers the question directly. The laptop cannot read the server's records (another API key).

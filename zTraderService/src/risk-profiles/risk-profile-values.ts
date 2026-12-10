@@ -85,7 +85,7 @@ export { BUILT_IN_PROFILES } from './built-in-profiles';
 
 /** limits match GoldAutomateService.setSettings, so a stored profile always applies */
 const INT_FIELDS: Record<string, [number, number]> = {
-    max_open_positions: [1, 20],
+    max_open_positions: [0, 20], // 0 = no cap
     max_open_positions_total: [0, 200],
     min_confidence: [0, 8],
     loss_cooldown_bars: [0, 100],

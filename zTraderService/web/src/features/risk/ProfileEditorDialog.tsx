@@ -27,7 +27,7 @@ const INT_FIELDS = [
   {
     key: 'max_open_positions',
     label: 'Open trades / instrument',
-    min: 1,
+    min: 0,
     max: 20,
   },
   {
