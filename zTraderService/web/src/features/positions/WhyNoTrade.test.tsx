@@ -1,8 +1,9 @@
-import { screen } from '@testing-library/react';
+import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
+import { qk } from '../../api/queryKeys';
 import { baseRoutes } from '../../test/fixtures';
-import { stubFetch } from '../../test/fetchStub';
+import { json, stubFetch, type Recorded } from '../../test/fetchStub';
 import { renderCard } from '../../test/renderWithProviders';
 import { WhyNoTrade } from './WhyNoTrade';
 
@@ -55,6 +56,19 @@ const day = (over: object = {}) => ({
   ...over,
 });
 
+const YESTERDAY = '/api/dashboard/why?day=2026-12-07';
+const yesterday = day({
+  day: '2026-12-07',
+  orders: 1,
+  headline: 'One order on 2026-12-07 (UTC).',
+});
+
+/** today's answer for every request but the ones named by their URL */
+const byDay =
+  (others: Record<string, () => Response | Promise<Response>>) =>
+  (req: Recorded) =>
+    others[req.url]?.() ?? json(day());
+
 describe('why no trade', () => {
   it('says in one sentence why there was no order, then lists what stopped the rounds', async () => {
     stubFetch({ ...baseRoutes(), 'GET /api/dashboard/why': day() });
@@ -75,16 +89,111 @@ describe('why no trade', () => {
     expect(screen.getByText('2026-12-08 · today')).toBeInTheDocument();
   });
 
-  it('another day is one click away', async () => {
+  it('a day that is over is read ahead once: a click shows it with no new request', async () => {
     const calls = stubFetch({
       ...baseRoutes(),
-      'GET /api/dashboard/why': day(),
+      'GET /api/dashboard/why': byDay({ [YESTERDAY]: () => json(yesterday) }),
     });
     renderCard(<WhyNoTrade />, 'viewer');
-    await userEvent.click(await screen.findByText('2026-12-07'));
+    await screen.findByText(/No order on 2026-12-08 \(UTC\)/);
+    const asked = () => calls.filter((c) => c.url === YESTERDAY).length;
+    await waitFor(() => {
+      expect(asked()).toBe(1);
+    });
+
+    await userEvent.click(screen.getByRole('button', { name: '2026-12-07' }));
     expect(
-      calls.some((c) => c.url === '/api/dashboard/why?day=2026-12-07'),
-    ).toBe(true);
+      await screen.findByText(/One order on 2026-12-07 \(UTC\)/),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '2026-12-07' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    // back to today and to the day again: still the one request
+    await userEvent.click(
+      screen.getByRole('button', { name: '2026-12-08 · today' }),
+    );
+    await userEvent.click(screen.getByRole('button', { name: '2026-12-07' }));
+    expect(asked()).toBe(1);
+  });
+
+  it('the days stay on screen while a day loads: another day can be chosen', async () => {
+    stubFetch({
+      ...baseRoutes(),
+      // this day never answers
+      'GET /api/dashboard/why': byDay({
+        [YESTERDAY]: () => new Promise<Response>(() => undefined),
+      }),
+    });
+    renderCard(<WhyNoTrade />, 'viewer');
+    await userEvent.click(
+      await screen.findByRole('button', { name: '2026-12-07' }),
+    );
+    expect(await screen.findByText('Loading 2026-12-07…')).toBeInTheDocument();
+    expect(
+      screen.queryByText(/No order on 2026-12-08 \(UTC\)/),
+    ).not.toBeInTheDocument();
+
+    await userEvent.click(
+      screen.getByRole('button', { name: '2026-12-08 · today' }),
+    );
+    expect(
+      screen.getByText(/No order on 2026-12-08 \(UTC\)/),
+    ).toBeInTheDocument();
+  });
+
+  it('a day that cannot be loaded says so under the days, which stay', async () => {
+    stubFetch({
+      ...baseRoutes(),
+      'GET /api/dashboard/why': byDay({
+        [YESTERDAY]: () =>
+          json({ statusCode: 400, message: 'no such day' }, 400),
+      }),
+    });
+    renderCard(<WhyNoTrade />, 'viewer');
+    await userEvent.click(
+      await screen.findByRole('button', { name: '2026-12-07' }),
+    );
+    expect(await screen.findByText('no such day')).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: '2026-12-08 · today' }),
+    ).toBeInTheDocument();
+  });
+
+  it('a refresh that fails keeps the answer on screen and says from when', async () => {
+    let down = false;
+    stubFetch({
+      ...baseRoutes(),
+      'GET /api/dashboard/why': () => {
+        if (down) throw new TypeError('Failed to fetch');
+        return json(day());
+      },
+    });
+    const { queryClient } = renderCard(<WhyNoTrade />, 'viewer');
+    await screen.findByText(/No order on 2026-12-08 \(UTC\)/);
+
+    down = true;
+    void queryClient.invalidateQueries({
+      queryKey: qk.dashboard.why(undefined),
+    });
+    // two retries first, a second and two seconds apart
+    expect(
+      await screen.findByText(
+        /Could not refresh \(Failed to fetch\)/,
+        {},
+        { timeout: 10_000 },
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/No order on 2026-12-08 \(UTC\)/),
+    ).toBeInTheDocument();
+    expect(screen.getByText('15×')).toBeInTheDocument();
+
+    down = false;
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => {
+      expect(screen.queryByText(/Could not refresh/)).not.toBeInTheDocument();
+    });
   });
 
   it('a day without a round says whether the loop is on', async () => {

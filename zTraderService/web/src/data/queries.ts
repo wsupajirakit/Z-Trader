@@ -78,12 +78,23 @@ export const aiModelsQuery = queryOptions({
       : false,
 });
 
-/** why the bot did or did not trade on a UTC day (today when none is given) */
+/**
+ * Why the bot did or did not trade on a UTC day (today when none is given). Only today still
+ * changes, so only today is refreshed, and sooner after a refresh that failed. A day that is over
+ * is read once and kept for as long as the page is open: going back to it needs no request.
+ */
 export const whyQuery = (day: string | undefined) =>
   queryOptions({
     queryKey: qk.dashboard.why(day),
     queryFn: ({ signal }) => dashboardApi.why(day, signal),
-    refetchInterval: POLL_MS.archive,
+    refetchInterval: (query) =>
+      day !== undefined
+        ? false
+        : query.state.status === 'error'
+          ? POLL_MS.retryAfterError
+          : POLL_MS.archive,
+    staleTime: day === undefined ? 0 : Infinity,
+    gcTime: day === undefined ? 5 * 60_000 : Infinity,
   });
 
 export const sidebarArchiveQuery = queryOptions({

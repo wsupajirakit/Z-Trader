@@ -3,8 +3,12 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import type { LedgerResponse, Position } from '../../api/types';
 import { baseRoutes, status } from '../../test/fixtures';
-import { stubFetch } from '../../test/fetchStub';
+import { qk } from '../../api/queryKeys';
+import { json, stubFetch } from '../../test/fetchStub';
 import { renderApp } from '../../test/renderApp';
+import { renderCard } from '../../test/renderWithProviders';
+import { PositionsTable } from './PositionsTable';
+import { TradeLog } from './TradeLog';
 
 const RUNNING: Position = {
   state: 'RUNNING',
@@ -109,4 +113,49 @@ describe('positions and trade log', () => {
       within(summary).getByText('1 closed · 1 won (100%)'),
     ).toBeInTheDocument();
   });
+
+  it.each([
+    [
+      'the open positions',
+      '/api/dashboard/positions',
+      qk.dashboard.positionsAll,
+      () => [RUNNING],
+      <PositionsTable key="p" />,
+      'EURUSD',
+    ],
+    [
+      'the trade log',
+      '/api/dashboard/trades',
+      qk.dashboard.trades('all'),
+      () => LEDGER,
+      <TradeLog key="t" />,
+      'XAUUSD',
+    ],
+  ] as const)(
+    '%s stay on screen when a refresh fails, with a line that says they are old',
+    async (_name, path, key, body, ui, symbol) => {
+      let down = false;
+      stubFetch({
+        ...baseRoutes(),
+        [`GET ${path}`]: () => {
+          if (down) throw new TypeError('Failed to fetch');
+          return json(body());
+        },
+      });
+      const { queryClient } = renderCard(ui, 'viewer');
+      await screen.findByText(symbol);
+
+      down = true;
+      void queryClient.invalidateQueries({ queryKey: key });
+      // two retries first, a second and two seconds apart
+      expect(
+        await screen.findByText(
+          /Could not refresh \(Failed to fetch\)/,
+          {},
+          { timeout: 10_000 },
+        ),
+      ).toBeInTheDocument();
+      expect(screen.getByText(symbol)).toBeInTheDocument();
+    },
+  );
 });

@@ -53,7 +53,12 @@ export const dashboardApi = {
   settings: (signal?: AbortSignal) =>
     api.get<BotSettings>(`${base}/settings`, { signal }),
   why: (day: string | undefined, signal?: AbortSignal) =>
-    api.get<WhySummary>(`${base}/why`, { query: { day }, signal }),
+    // the server answers from memory: ten seconds without an answer is a dead connection
+    api.get<WhySummary>(`${base}/why`, {
+      query: { day },
+      signal,
+      timeoutMs: 10_000,
+    }),
   news: (limit: number, signal?: AbortSignal) =>
     api.get<NewsItem[]>(`${base}/news`, { query: { limit }, signal }),
   archive: (

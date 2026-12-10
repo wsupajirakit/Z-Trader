@@ -22,6 +22,12 @@ export interface RequestOptions {
   query?: Record<string, QueryValue>;
   signal?: AbortSignal;
   /**
+   * Give up when the server has not answered in this many milliseconds (default: wait for as long
+   * as the browser does). For reads that answer at once: no answer means a dead connection, and
+   * giving up lets the query retry instead of waiting on it.
+   */
+  timeoutMs?: number;
+  /**
    * Run the global 401 / password-change handlers (default true). Auth endpoints turn this off:
    * a 401 from `login` is a wrong password and a 401 from `me` is handled by the route guard.
    */
@@ -57,7 +63,10 @@ export class ApiError extends Error {
   }
 }
 
-/** Network failure (server down, offline): no HTTP status at all. */
+/** the abort reason of a request that ran into its `timeoutMs` */
+const TIMED_OUT = Symbol('timed out');
+
+/** Network failure (server down, offline, no answer in time): no HTTP status at all. */
 export class NetworkError extends Error {
   override readonly name = 'NetworkError';
 }
@@ -146,28 +155,50 @@ export async function request<T>(
   path: string,
   options: RequestOptions = {},
 ): Promise<T> {
-  const { body, query, signal, sessionHandlers = true } = options;
+  const { body, query, signal, timeoutMs, sessionHandlers = true } = options;
   const headers = new Headers({ Accept: 'application/json' });
   if (body !== undefined) headers.set('Content-Type', 'application/json');
   if (!SAFE_METHODS.has(method) && !CSRF_EXEMPT.has(path) && csrfToken) {
     headers.set('X-CSRF-Token', csrfToken);
   }
 
+  // the caller's signal and the timeout end the same request; the abort reason tells them apart
+  const ctl = new AbortController();
+  const onAbort = () => {
+    ctl.abort(signal?.reason);
+  };
+  if (signal?.aborted) onAbort();
+  else signal?.addEventListener('abort', onAbort, { once: true });
+  const timer =
+    timeoutMs === undefined
+      ? undefined
+      : setTimeout(() => {
+          ctl.abort(TIMED_OUT);
+        }, timeoutMs);
+
   let res: Response;
+  let data: unknown;
   try {
     res = await fetch(buildUrl(path, query), {
       method,
       headers,
       credentials: 'same-origin',
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: signal ?? null,
+      signal: ctl.signal,
     });
+    data = await readBody(res);
   } catch (e) {
+    if (ctl.signal.reason === TIMED_OUT)
+      throw new NetworkError(
+        `The server did not answer in ${String(Math.round((timeoutMs ?? 0) / 1000))} s`,
+      );
     if (e instanceof DOMException && e.name === 'AbortError') throw e;
     throw new NetworkError(e instanceof Error ? e.message : 'network error');
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
   }
 
-  const data = await readBody(res);
   if (res.ok) return data as T;
 
   const error = new ApiError(

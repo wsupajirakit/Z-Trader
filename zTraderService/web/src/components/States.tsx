@@ -59,3 +59,35 @@ export function ErrorState({
     </Box>
   );
 }
+
+/**
+ * The last refresh failed while an earlier answer is still on screen: the answer stays, with a
+ * line that says it is old and from when. For lists that refresh by themselves.
+ */
+export function RefreshFailed({
+  error,
+  loadedAt,
+  onRetry,
+}: {
+  error: unknown;
+  /** when the answer on screen was loaded (ms since epoch) */
+  loadedAt: number;
+  onRetry: () => void;
+}) {
+  return (
+    <Alert
+      severity="warning"
+      variant="outlined"
+      sx={{ mb: 1.5, py: 0, flexShrink: 0, alignItems: 'center', fontSize: 12 }}
+      action={
+        <Button color="inherit" size="small" onClick={onRetry}>
+          Retry
+        </Button>
+      }
+    >
+      Could not refresh ({describeError(error)}). This is the answer of{' '}
+      {new Date(loadedAt).toLocaleTimeString('en-GB', { hour12: false })}; it is
+      tried again by itself.
+    </Alert>
+  );
+}

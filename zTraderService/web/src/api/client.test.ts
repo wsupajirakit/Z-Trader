@@ -137,6 +137,40 @@ describe('responses and errors', () => {
     await expect(api.get('/api/x')).rejects.toBeInstanceOf(NetworkError);
   });
 
+  /** a fetch that never answers and ends only when its signal is aborted */
+  const hangingFetch = () =>
+    vi.fn(
+      (_url: string, init: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init.signal?.addEventListener('abort', () => {
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+        }),
+    );
+
+  it('gives up on a request that has a timeout and no answer: a network error, so it is retried', async () => {
+    vi.stubGlobal('fetch', hangingFetch());
+    const e = (await api
+      .get('/api/x', { timeoutMs: 20 })
+      .catch((x: unknown) => x)) as Error;
+    expect(e).toBeInstanceOf(NetworkError);
+    expect(e.message).toBe('The server did not answer in 0 s');
+  });
+
+  it('a request ended by its caller is still an abort, with a timeout or without', async () => {
+    vi.stubGlobal('fetch', hangingFetch());
+    for (const timeoutMs of [undefined, 60_000]) {
+      const ctl = new AbortController();
+      const done = api
+        .get('/api/x', { signal: ctl.signal, timeoutMs })
+        .catch((x: unknown) => x);
+      ctl.abort();
+      const e = (await done) as Error;
+      expect(e).not.toBeInstanceOf(NetworkError);
+      expect(e.name).toBe('AbortError');
+    }
+  });
+
   it.each([
     [
       { statusCode: 400, message: 'mode must be scalp', error: 'Bad Request' },

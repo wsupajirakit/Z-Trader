@@ -1050,6 +1050,20 @@ file with the bars and indicators. `GET /api/dashboard/trades/:positionId/why`
 (`src/trades/trade-why.ts`: nothing is computed, every field is what was stored). A position the
 bot has no order for says so. Why a round opened no trade stays on the "Why no trade" tab.
 
+**The "Why no trade" tab hung on another day and showed "Failed to fetch" when left open (10 Dec
+2026, reported from the server).** The route is not the slow part: it answers from a tally in
+memory. The web page was: a click on another day replaced the whole tab, the days included, with a
+spinner until the network answered, with no limit on the wait; and one refresh that failed (the
+tab is refreshed every 30 s, so a laptop waking up or a restart of the server is enough) replaced
+the tab with the error until the next refresh. Now the row of days comes from today's answer and
+never leaves the screen; the days that are over are read once in the background and kept, so a
+click shows one without a request; only today is refreshed, 5 s after a failure instead of 30;
+the request gives up after 10 s without an answer and is retried (`timeoutMs` of
+`web/src/api/client.ts`); and a refresh that fails leaves the last answer in place under a line
+that says so and from when (`RefreshFailed`), on the open-positions and trade-log tabs too. Not
+found: why the connection to the server fails at all. That is between the browser and the server
+and cannot be read from the laptop; this change makes the page ride it out, it does not remove it.
+
 **Still open.** The server has to be redeployed to get this build; from then on the "Why no trade"
 tab answers the question directly. The laptop cannot read the server's records (another API key).
 

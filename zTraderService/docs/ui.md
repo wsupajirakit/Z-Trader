@@ -60,6 +60,15 @@ Every screen and component is new code. The bot-specific parts don't exist in Op
     stored when it sent the order: the rule and its score, the rule's proposal before the AI, the
     AI's answer, the sizing, what each guard read, the settings of that round, and a link to the
     round's archive file.
+- **Why no trade** (`features/positions/WhyNoTrade.tsx`)
+  - Per day and mode: the rounds it ran, the rounds it could trade in, and what stopped the rest.
+  - The row of days stays on screen whatever is loading. Today's answer refreshes every 30 s (5 s
+    after a refresh that failed); a day that is over is read once, in the background, and kept, so
+    a click on it needs no request.
+- **A refresh that fails** keeps the last answer on screen on the three Trades tabs that refresh
+  by themselves (open positions, trade log, why no trade), under a line that says it could not
+  refresh and from when the answer is (`RefreshFailed` in `components/States.tsx`). The error
+  replaces the content only when there is nothing to show yet.
 - **Guide to setting risk** (`features/help/`)
   - The question mark in the top bar opens it on every page: where risk is set, what each field of
     the risk-limit form does, a worked example of the lot at four amounts, and what to know before

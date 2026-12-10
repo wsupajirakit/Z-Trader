@@ -9,6 +9,8 @@ export const POLL_MS = {
   trades: 30_000,
   account: 30_000,
   archive: 30_000,
+  /** a refresh that failed is tried again this soon, not a whole interval later */
+  retryAfterError: 5_000,
   aiModelsRetry: 15_000,
   actorState: 5_000,
   actorLogs: 4_000,

@@ -4,7 +4,11 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useState } from 'react';
 import type { InstrumentListItem, Position, Quote } from '../../api/types';
 import { DataTable, type Column } from '../../components/DataTable';
-import { ErrorState, LoadingState } from '../../components/States';
+import {
+  ErrorState,
+  LoadingState,
+  RefreshFailed,
+} from '../../components/States';
 import {
   instrumentsQuery,
   positionsQuery,
@@ -244,9 +248,13 @@ export function PositionsTable({ compact = false }: { compact?: boolean }) {
     return cols;
   }, [compact, now]);
 
-  if (q.isPending) return <LoadingState />;
-  if (q.isError)
-    return <ErrorState error={q.error} onRetry={() => void q.refetch()} />;
+  // a refresh that failed leaves the last list on screen, marked as old
+  if (q.data === undefined)
+    return q.isError ? (
+      <ErrorState error={q.error} onRetry={() => void q.refetch()} />
+    ) : (
+      <LoadingState />
+    );
 
   const running = rows.filter((r) => r.state === 'RUNNING');
   const waiting = rows.length - running.length;
@@ -261,6 +269,13 @@ export function PositionsTable({ compact = false }: { compact?: boolean }) {
         height: '100%',
       }}
     >
+      {q.isError ? (
+        <RefreshFailed
+          error={q.error}
+          loadedAt={q.dataUpdatedAt}
+          onRetry={() => void q.refetch()}
+        />
+      ) : null}
       {rows.length ? (
         <Box
           aria-label="Open P&L"

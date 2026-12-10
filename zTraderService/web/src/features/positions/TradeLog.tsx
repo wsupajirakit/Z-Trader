@@ -6,7 +6,11 @@ import { useMemo, useState } from 'react';
 import { dashboardApi } from '../../api/dashboard';
 import type { LedgerTrade } from '../../api/types';
 import { DataTable, type Column } from '../../components/DataTable';
-import { ErrorState, LoadingState } from '../../components/States';
+import {
+  ErrorState,
+  LoadingState,
+  RefreshFailed,
+} from '../../components/States';
 import { tradesQuery } from '../../data/queries';
 import { fmtP } from '../../lib/format';
 import { fmtRunning, fmtUsd } from '../../lib/pnl';
@@ -229,9 +233,13 @@ export function TradeLog() {
     [],
   );
 
-  if (q.isPending) return <LoadingState />;
-  if (q.isError)
-    return <ErrorState error={q.error} onRetry={() => void q.refetch()} />;
+  // a refresh that failed leaves the last list on screen, marked as old
+  if (q.data === undefined)
+    return q.isError ? (
+      <ErrorState error={q.error} onRetry={() => void q.refetch()} />
+    ) : (
+      <LoadingState />
+    );
   const s = q.data.summary;
   return (
     <Box
@@ -242,6 +250,13 @@ export function TradeLog() {
         minHeight: 0,
       }}
     >
+      {q.isError ? (
+        <RefreshFailed
+          error={q.error}
+          loadedAt={q.dataUpdatedAt}
+          onRetry={() => void q.refetch()}
+        />
+      ) : null}
       <Box
         aria-label="Trade log summary"
         sx={{
