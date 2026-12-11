@@ -20,6 +20,9 @@ COPY package.json ./
 COPY src ./src
 COPY public ./public
 
+# the loop state (RESUME_ENGINE) lives in a volume mounted here; a new volume takes this owner
+RUN mkdir -p /app/data && chown node:node /app/data
+
 USER node
 EXPOSE 3000
 

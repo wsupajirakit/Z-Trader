@@ -1,4 +1,6 @@
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import path from 'node:path';
 import { tradeLog } from '../logging/logger.js';
 import { STRATEGY_MODES } from '../strategies/modes.js';
 
@@ -16,10 +18,14 @@ export class TradingEngine extends EventEmitter {
      *   strategy: import('../strategies/StrategyController.js').StrategyController,
      *   marketFeed: import('./MarketFeed.js').MarketFeed,
      *   trading: { symbols: string[], mode: string, maxPositions: number },
+     *   stateFile?: string | null,
      * }} deps
+     *   stateFile: where start and stop are written down so a restart can bring back a loop that
+     *   was running (see readSavedState). Null = nothing is written.
      */
-    constructor({ strategy, marketFeed, trading }) {
+    constructor({ strategy, marketFeed, trading, stateFile = null }) {
         super();
+        this.stateFile = stateFile;
         this.strategy = strategy;
         this.marketFeed = marketFeed;
         this.state = {
@@ -47,6 +53,37 @@ export class TradingEngine extends EventEmitter {
         });
         this.marketFeed.on('indicators', (payload) => this.onIndicators(payload));
         this.marketFeed.connect();
+    }
+
+    /** writes whether the loop is running, and what it trades, for the next start-up */
+    persist(running) {
+        if (!this.stateFile) return;
+        try {
+            fs.mkdirSync(path.dirname(this.stateFile), { recursive: true });
+            const { symbols, mode } = this.state;
+            fs.writeFileSync(
+                this.stateFile,
+                JSON.stringify({ running, symbols, mode, at: new Date().toISOString() }, null, 2),
+            );
+        } catch (e) {
+            tradeLog.error(`[Exec] Could not save the loop state (${e.message}): after a restart it will not resume`);
+        }
+    }
+
+    /**
+     * What start() and stop() wrote last.
+     * @returns {{ running: boolean, symbols: unknown, mode: unknown } | null | undefined}
+     *   null = nothing written yet; undefined = there is a file but it cannot be read
+     */
+    readSavedState() {
+        if (!this.stateFile || !fs.existsSync(this.stateFile)) return null;
+        try {
+            const raw = JSON.parse(fs.readFileSync(this.stateFile, 'utf8'));
+            if (typeof raw?.running !== 'boolean') return undefined;
+            return { running: raw.running, symbols: raw.symbols, mode: raw.mode };
+        } catch {
+            return undefined;
+        }
     }
 
     getState() {
@@ -137,6 +174,7 @@ export class TradingEngine extends EventEmitter {
         });
 
         this.emit('state', this.getState());
+        this.persist(true);
 
         if (this.loopInterval) clearInterval(this.loopInterval);
         this.loopInterval = setInterval(() => {
@@ -146,7 +184,13 @@ export class TradingEngine extends EventEmitter {
         this.tick();
     }
 
+    /** an operator's stop: remembered, so a restart does not bring the loop back */
     stop() {
+        this.halt();
+        this.persist(false);
+    }
+
+    halt() {
         tradeLog.info('[Exec] Stopping Trading Loop');
         this.state.isRunning = false;
         if (this.loopInterval) clearInterval(this.loopInterval);
@@ -155,7 +199,8 @@ export class TradingEngine extends EventEmitter {
     }
 
     close() {
-        if (this.state.isRunning) this.stop();
+        // the process is ending, not the operator stopping the loop: what is written stays as it was
+        if (this.state.isRunning) this.halt();
         clearInterval(this.heartbeat);
         this.marketFeed.close();
     }

@@ -28,6 +28,15 @@ const DEMO_READ_ONLY_REQUESTS: ReadonlySet<string> = new Set([
     'ProtoOAUnsubscribeLiveTrendbarReq',
 ]);
 
+/**
+ * A socket can stay "open" while nothing comes through it any more (a connection the network or the
+ * broker dropped without telling us: no close, no error). The heartbeats we send then go nowhere
+ * and every request waits for its timeout: the dashboard's chart and positions spin for ever and the
+ * live prices go stale while the sign-in still says "connected". Spots, answers and the broker's own
+ * heartbeats all arrive on a live socket, so this long without any message means it is dead: it is
+ * dropped and the sign-in retried. Overridable: CTRADER_SILENCE_TIMEOUT_MS / CTRADER_HEARTBEAT_MS.
+ */
+const SILENCE_TIMEOUT_MS_DEFAULT = 90_000;
 const HEARTBEAT_MS = 10_000; // ต้องต่ำกว่า idle timeout ~30s ของ cTrader ให้มีที่เหลือเฟือ
 /**
  * Sign-in watchdog. 4 Nov 2026: the socket stayed open for 12 hours with the account never
@@ -51,6 +60,8 @@ export class CtraderService implements OnModuleInit, OnModuleDestroy {
     private reconnectTimeout?: NodeJS.Timeout;
     private authWatch?: NodeJS.Timeout;
     private reconnectAttempts = 0;
+    /** when the last message of any kind came in on the current socket */
+    private lastRxAt = Date.now();
     private isConnected = false;
     private shuttingDown = false;
     private isAccountAuthorized = false;
@@ -112,6 +123,7 @@ export class CtraderService implements OnModuleInit, OnModuleDestroy {
 
         this.ws.on('open', () => {
             this.isConnected = true;
+            this.lastRxAt = Date.now();
             this.logger.log('WebSocket Connected to cTrader');
             this.startHeartbeat();
             this.startAuthWatch();
@@ -119,6 +131,7 @@ export class CtraderService implements OnModuleInit, OnModuleDestroy {
         });
 
         this.ws.on('message', (data: Buffer) => {
+            this.lastRxAt = Date.now();
             this.handleMessage(data);
         });
 
@@ -703,15 +716,25 @@ export class CtraderService implements OnModuleInit, OnModuleDestroy {
      */
     private startHeartbeat() {
         this.stopHeartbeat();
-        this.heartbeatInterval = setInterval(() => {
-            if (!this.isConnected) return;
-            if (this.renewSessionIfTokenChanged()) return;
-            try {
-                this.send('ProtoHeartbeatEvent', {});
-            } catch {
-                /* หลุดพอดี — on('close') จัดการต่อ */
-            }
-        }, HEARTBEAT_MS);
+        const silenceMs = this.msSetting('CTRADER_SILENCE_TIMEOUT_MS', SILENCE_TIMEOUT_MS_DEFAULT);
+        this.heartbeatInterval = setInterval(
+            () => {
+                if (!this.isConnected) return;
+                if (this.renewSessionIfTokenChanged()) return;
+                const quiet = Date.now() - this.lastRxAt;
+                if (quiet > silenceMs) {
+                    this.reconnectAttempts = 0;
+                    this.dropSocket(`nothing came in from cTrader for ${Math.round(quiet / 1000)} s`);
+                    return;
+                }
+                try {
+                    this.send('ProtoHeartbeatEvent', {});
+                } catch {
+                    /* หลุดพอดี — on('close') จัดการต่อ */
+                }
+            },
+            this.msSetting('CTRADER_HEARTBEAT_MS', HEARTBEAT_MS),
+        );
     }
 
     private stopHeartbeat() {

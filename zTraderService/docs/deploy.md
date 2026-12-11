@@ -216,7 +216,7 @@ over the resource network.
    | `TV_AUTH_TOKEN` or `TV_USERNAME` / `TV_PASSWORD` | no | TradingView sign-in for chart data |
    | `CTRADER_ACCOUNT_MODE`, `CTRADER_ALLOW_LIVE` | no | stay `DEMO` / `false` until you mean real money (see below) |
    | `GOLD_ARCHIVE_GZIP_AFTER_DAYS`, `GOLD_ARCHIVE_KEEP_DAYS` | no | [archive housekeeping](#archive-housekeeping): `1` and `30` when left empty |
-   | `GOLD_RESUME_LOOP` | no | `true`: a loop that was running when the container stopped runs again when it comes back, and a stopped one stays stopped. Left empty, the loop is off after every restart ([go-live.md](go-live.md), section 4) |
+   | `GOLD_RESUME_LOOP` | no | `true`: a loop that was running when the container stopped runs again when it comes back, and a stopped one stays stopped. Left empty, the loop is off after every restart ([go-live.md](go-live.md), section 4) **One switch for everything:** the Actor's loop (Sonic/Scalper) takes it too (`RESUME_ENGINE` in `docker-compose.yml`, state in the `actor-data` volume), so a redeploy brings back every loop that was running and leaves stopped ones stopped. |
 
    The root compose file hands the app the variables it names under `environment:`. Whether Coolify also
    passes a variable that the file does not name depends on the Coolify version: after a deploy, check the

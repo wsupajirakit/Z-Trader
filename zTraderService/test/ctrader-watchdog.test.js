@@ -162,3 +162,43 @@ test('a token-invalidated event ends the session and reconnects', async () => {
         await s.close();
     }
 });
+
+test('a socket that stays open but goes silent is dropped and the sign-in retried', async () => {
+    // signs in, then says nothing at all: no spots, no heartbeats, no close
+    const s = await stub((ws, type) => {
+        if (type === APP_AUTH_REQ) ws.send(frame('ProtoOAApplicationAuthRes', APP_AUTH_RES, {}));
+        if (type === ACCOUNT_AUTH_REQ) ws.send(frame('ProtoOAAccountAuthRes', ACCOUNT_AUTH_RES, { ctidTraderAccountId: 1 }));
+    });
+    const { svc } = service(s.port, { CTRADER_SILENCE_TIMEOUT_MS: '300', CTRADER_HEARTBEAT_MS: '50' });
+    try {
+        await svc.onModuleInit();
+        await until(() => svc.isAuthorized, 2000, 'authorization');
+        await until(() => s.conns.length >= 2, 3000, 'a reconnect after the silence');
+        await until(() => svc.isAuthorized, 2000, 'a fresh authorization');
+    } finally {
+        svc.onModuleDestroy();
+        await s.close();
+    }
+});
+
+test('a socket that keeps hearing from the broker is not dropped', async () => {
+    const HEARTBEAT = 51;
+    const s = await stub((ws, type) => {
+        if (type === APP_AUTH_REQ) ws.send(frame('ProtoOAApplicationAuthRes', APP_AUTH_RES, {}));
+        if (type === ACCOUNT_AUTH_REQ) ws.send(frame('ProtoOAAccountAuthRes', ACCOUNT_AUTH_RES, { ctidTraderAccountId: 1 }));
+    });
+    const { svc } = service(s.port, { CTRADER_SILENCE_TIMEOUT_MS: '300', CTRADER_HEARTBEAT_MS: '50' });
+    try {
+        await svc.onModuleInit();
+        await until(() => svc.isAuthorized, 2000, 'authorization');
+        for (let i = 0; i < 14; i++) {
+            s.conns[0].send(frame('ProtoHeartbeatEvent', HEARTBEAT, {}));
+            await sleep(50);
+        }
+        assert.equal(s.conns.length, 1);
+        assert.equal(svc.isAuthorized, true);
+    } finally {
+        svc.onModuleDestroy();
+        await s.close();
+    }
+});

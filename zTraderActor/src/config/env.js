@@ -88,9 +88,17 @@ export function loadConfig(env = process.env) {
         tradeLotSize: num('TRADE_LOT_SIZE', { def: null, min: 0 }),
     };
 
+    // RESUME_ENGINE=true: a loop that was running when the process stopped runs again when it comes
+    // back, and one that was stopped stays stopped. For a server, where a redeploy or a crash happens
+    // with nobody at the dashboard. Off by default: the loop is off after every restart.
+    const resume = (str('RESUME_ENGINE') ?? 'false').toLowerCase() === 'true';
+    const stateFile = resume ? (str('ENGINE_STATE_FILE') ?? 'data/engine-state.json') : null;
+
     if (problems.length) throw new ConfigError(problems);
 
     return Object.freeze({
+        resume,
+        stateFile,
         port,
         trustProxy,
         logLevel,

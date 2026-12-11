@@ -1067,3 +1067,26 @@ and cannot be read from the laptop; this change makes the page ride it out, it d
 **Still open.** The server has to be redeployed to get this build; from then on the "Why no trade"
 tab answers the question directly. The laptop cannot read the server's records (another API key).
 
+**A loop must survive a push (11 Dec 2026).** The owner pressed Start on the server, pushed, and the
+loop was off: Coolify redeploys on a push, and a restart leaves every loop off unless
+`GOLD_RESUME_LOOP=true`. That switch existed for the gold loop only (`loop-state.json`); the Actor's
+Sonic/Scalper loop kept its state in memory only. Now the Actor remembers too: `start()` and an
+operator's `stop()` write `engine-state.json` (`RESUME_ENGINE`, `ENGINE_STATE_FILE`), a shutdown does
+not (`close()` halts without writing, so a redeploy is not taken for a stop), and at start-up
+`resumeEngine()` starts it again with the symbols and mode it had, or leaves it off when it was
+stopped, never started, or the file cannot be read or is not valid. `docker-compose.yml` passes the
+same `GOLD_RESUME_LOOP` to both and gives the Actor an `actor-data` volume (its root is read-only).
+Tests: `zTraderActor/test/resume.test.js`. Server only: never set on the laptop (shared DEMO account).
+The owner still has to set `GOLD_RESUME_LOOP=true` in Coolify and press Start once afterwards.
+
+**Charts, positions and prices spinning for ever (11 Dec 2026, from the server).** After the
+redeploy the chart and Open positions stayed on "Loading…", the ticks of all four pairs were 167 s old
+and the log repeated "stale, re-subscribing" while cTrader said "connected". Reading of the code, not
+seen in the server's log: the cTrader socket can stay open with nothing coming through it (no close,
+no error), so our heartbeats go nowhere, every request waits for its timeout and re-subscribing on
+a dead socket does nothing. Nothing checked for that. Now `ctrader.service.ts` notes the time of the
+last message of any kind and, on a heartbeat tick, drops the socket when none came for 90 s
+(`CTRADER_SILENCE_TIMEOUT_MS`), so the existing reconnect signs in again. Tests in
+`test/ctrader-watchdog.test.js` (a silent socket is dropped; one that hears the broker is not).
+Not known: whether the broker sends heartbeats on a quiet weekend socket; if it does not, a quiet
+socket reconnects every 90 s (harmless, but visible in the log as "nothing came in").

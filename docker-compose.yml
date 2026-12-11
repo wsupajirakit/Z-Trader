@@ -167,6 +167,11 @@ services:
       TRUST_PROXY: 0
       # shown next to the version on the Actor page and in its start-up log
       APP_COMMIT: ${SOURCE_COMMIT:-}
+      # the same switch as the service's: true = a loop that was running comes back after a restart
+      RESUME_ENGINE: ${GOLD_RESUME_LOOP:-}
+      ENGINE_STATE_FILE: /app/data/engine-state.json
+    volumes:
+      - actor-data:/app/data
     # no domain: the dashboard drives it through /api/actor (Strategy page); no route to MongoDB
     networks:
       - default
@@ -187,3 +192,4 @@ volumes:
   mongo-config:
   archive:
   data:
+  actor-data:

@@ -2,6 +2,7 @@ import { createActor } from './actor.js';
 import { buildInfo } from './config/build.js';
 import { ConfigError, loadConfig } from './config/env.js';
 import { log, setLogLevel } from './logging/logger.js';
+import { resumeEngine } from './services/resumeEngine.js';
 import { IndicatorService } from './services/IndicatorService.js';
 import { KlinesService } from './services/KlinesService.js';
 import { MarketFeed } from './services/MarketFeed.js';
@@ -29,12 +30,18 @@ const strategy = new StrategyController({
     indicatorService: new IndicatorService(),
     tradeDispatcher: new TradeDispatcher(api, config.trading),
 });
-const engine = new TradingEngine({ strategy, marketFeed: new MarketFeed(config.service), trading: config.trading });
+const engine = new TradingEngine({
+    strategy,
+    marketFeed: new MarketFeed(config.service),
+    trading: config.trading,
+    stateFile: config.stateFile,
+});
 const actor = createActor({ config, engine, api });
 
 const { port } = await actor.listen();
 log.info(`zTraderActor ${buildInfo().label} listening on port ${port} (trust proxy hops: ${config.trustProxy})`);
 engine.init();
+if (config.resume) resumeEngine(engine);
 
 let shuttingDown = false;
 async function shutdown(signal) {
