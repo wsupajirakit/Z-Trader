@@ -1,6 +1,12 @@
 import { BadRequestException } from '@nestjs/common';
 import { AI_STRICTNESS_LEVELS, type AiStrictness } from '../gold/ai/ai-strictness';
 import { parseExitShape } from '../gold/domain/exit-shape';
+import {
+    DEFAULT_INTRADAY_SESSIONS,
+    INTRADAY_SESSION_KEYS,
+    parseIntradaySessions,
+    type IntradaySessionKey,
+} from '../gold/domain/intraday-sessions';
 import { EXIT_RULE, RULE_DEFAULTS } from '../gold/domain/rule-defaults';
 import { parseFlatTime } from '../gold/domain/time-exit';
 
@@ -20,7 +26,17 @@ export type ProfileMode = (typeof PROFILE_MODES)[number];
 export interface ProfileStrategy {
     modes: ProfileMode[];
     instruments: ProfileInstrument[];
+    /**
+     * The intraday sessions (gold/domain/intraday-sessions.ts). Missing = London open alone: a
+     * profile that carries a strategy always sets the sessions, so that none stay behind from the
+     * selection before it. The figures of the built-in profiles were replayed with London open.
+     */
+    sessions?: IntradaySessionKey[];
 }
+
+/** the sessions a profile's strategy trades intraday in */
+export const strategySessions = (st: ProfileStrategy): IntradaySessionKey[] =>
+    st.sessions ?? [...DEFAULT_INTRADAY_SESSIONS];
 
 /** the AI modes a profile may carry: lead and AI-only are switched on by hand, never by a profile */
 export const PROFILE_AI_MODES = ['off', 'assist'] as const;
@@ -151,6 +167,14 @@ export function parseProfileValues(raw: unknown): RiskProfileValues {
             return allowed.filter((a) => seen.has(a));
         };
         out.strategy = { modes: list('modes', PROFILE_MODES), instruments: list('instruments', PROFILE_INSTRUMENTS) };
+        const sessions: unknown = (st as { sessions?: unknown }).sessions;
+        if (sessions != null) {
+            const picked = Array.isArray(sessions) ? parseIntradaySessions(sessions) : null;
+            if (!picked) {
+                throw bad(`strategy.sessions must be a list of names from: ${INTRADAY_SESSION_KEYS.join(', ')}`);
+            }
+            out.strategy.sessions = picked;
+        }
     }
     if (r.ai != null) out.ai = parseAi(r.ai, bad);
     if (r.rules != null) out.rules = parseRules(r.rules, bad);

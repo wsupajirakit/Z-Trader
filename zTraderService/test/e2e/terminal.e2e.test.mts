@@ -220,6 +220,69 @@ describe('risk profiles', () => {
         assert.equal((await op.agent.get('/api/dashboard/settings').expect(200)).body.min_balance_usd, 0);
     });
 
+    it('intraday sessions: picked with Start, shown in the status and the schedule, reset by a profile strategy', async () => {
+        const op = await admin();
+        const st0 = (await op.agent.get('/api/dashboard/status').expect(200)).body;
+        assert.deepEqual(st0.intraday_sessions, ['london'], 'London open alone unless others are picked');
+        assert.equal(st0.intraday_session_options.length, 8);
+        // an unknown session is refused by the request shape
+        await op.agent
+            .post('/api/dashboard/automate')
+            .set('x-csrf-token', op.csrf)
+            .send({ enabled: true, modes: ['intraday'], instruments: ['EURUSD'], sessions: ['london', 'lunch'] })
+            .expect(400);
+        const started = await op.agent
+            .post('/api/dashboard/automate')
+            .set('x-csrf-token', op.csrf)
+            .send({
+                enabled: true,
+                modes: ['intraday'],
+                instruments: ['EURUSD'],
+                sessions: ['New-York-Open', 'london'],
+            })
+            .expect(201);
+        assert.deepEqual(started.body.intraday_sessions, ['london', 'new-york-open']);
+        const eur = (await op.agent.get('/api/dashboard/trade-windows').expect(200)).body.instruments.find(
+            (i: { key: string }) => i.key === 'EURUSD',
+        );
+        assert.deepEqual(eur.session.intraday_sessions, [
+            { key: 'london', name: 'London open', from: 150, to: 420 },
+            { key: 'new-york-open', name: 'New York open', from: 550, to: 720 },
+        ]);
+        assert.deepEqual(
+            eur.session.intraday,
+            [150, 420],
+            'the London-open hours of the instrument are still reported',
+        );
+        // a profile that carries a strategy is refused while other sessions run, although its modes match
+        await op.agent
+            .post('/api/dashboard/automate')
+            .set('x-csrf-token', op.csrf)
+            .send({ enabled: true, modes: ['intraday'], instruments: ['EURUSD', 'GBPUSD', 'USDJPY'] })
+            .expect(201);
+        const refused = await op.agent
+            .post('/api/risk-profiles/builtin:port50/apply')
+            .set('x-csrf-token', op.csrf)
+            .expect(409);
+        assert.match(refused.body.message, /intraday sessions/);
+        // stopped, the selection stays; the profile then sets London open again
+        const stopped = await op.agent
+            .post('/api/dashboard/automate')
+            .set('x-csrf-token', op.csrf)
+            .send({ enabled: false })
+            .expect(201);
+        assert.deepEqual(stopped.body.intraday_sessions, ['london', 'new-york-open']);
+        assert.equal(
+            automate().overrides.get('GOLD_INTRADAY_SESSIONS'),
+            'london,new-york-open',
+            'kept across a restart',
+        );
+        await op.agent.post('/api/risk-profiles/builtin:port50/apply').set('x-csrf-token', op.csrf).expect(201);
+        const st = (await op.agent.get('/api/dashboard/status').expect(200)).body;
+        assert.deepEqual(st.intraday_sessions, ['london']);
+        assert.equal(st.enabled, false);
+    });
+
     it('apply goes through the validated settings path, persists the marker and audits', async () => {
         const op = await admin();
         const res = await op.agent

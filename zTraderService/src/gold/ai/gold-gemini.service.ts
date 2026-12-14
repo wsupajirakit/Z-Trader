@@ -13,7 +13,9 @@ import {
     toPips,
     usdPerUnitMovePerLot,
 } from '../domain/instruments';
+import { LONDON, type IntradaySession } from '../domain/intraday-sessions';
 import { marketStatus } from '../domain/market-hours';
+import { intradayHours } from '../domain/session-gate';
 import { demoContext } from '../../common/demo/demo-context';
 import {
     RANGE_BREAK_ANALYST_RULES,
@@ -92,6 +94,8 @@ export interface AssistRuntime {
 export interface AssistContext {
     profile: InstrumentProfile;
     news?: AssistNewsItem[];
+    /** intraday: the session that trades this minute, when the owner has selected sessions (domain/intraday-sessions.ts) */
+    session?: IntradaySession | null;
     /** ตรึงเวลาได้เพื่อให้เทสต์คงที่ — ไม่ส่ง = เวลาปัจจุบัน
      *  (เดิม assist() ฝัง new Date() ไว้ เทสต์ที่ตรึง fixture ไว้ที่วันหนึ่งจึงพังเองเมื่อพ้นวันนั้น) */
     now?: Date;
@@ -535,7 +539,14 @@ export class GoldGeminiService {
         let prompt: string;
         try {
             systemInstruction = this.assistSystemInstruction(profile, mode, ta.entry);
-            prompt = this.buildUserPrompt(mode, ta, series, runtime, { profile, news: ctx?.news ?? [] }, now);
+            prompt = this.buildUserPrompt(
+                mode,
+                ta,
+                series,
+                runtime,
+                { profile, news: ctx?.news ?? [], session: ctx?.session },
+                now,
+            );
         } catch (e: any) {
             this.logger.error(`AI assist could not build the prompt (${e?.message ?? e}) — using the TA result as is`);
             return null;
@@ -632,7 +643,13 @@ export class GoldGeminiService {
         let prompt: string;
         try {
             systemInstruction = this.leadSystemInstruction(profile, mode, refPrice);
-            prompt = this.buildLeadUserPrompt(mode, series, runtime, { profile, news: ctx?.news ?? [] }, now);
+            prompt = this.buildLeadUserPrompt(
+                mode,
+                series,
+                runtime,
+                { profile, news: ctx?.news ?? [], session: ctx?.session },
+                now,
+            );
         } catch (e: any) {
             this.logger.error(`AI lead could not build the prompt (${e?.message ?? e}) — no trade this round`);
             return null;
@@ -922,7 +939,7 @@ export class GoldGeminiService {
             `- Minimum accepted R:R: ${runtime.rrMin}`,
             ...this.portfolioLines(runtime, 'beware of revenge trades'),
             '',
-            ...this.timeBlock(profile, mode, now),
+            ...this.timeBlock(profile, mode, now, ctx?.session),
             '',
             ...this.marketBlock(profile, mode, tfs),
             '',
@@ -1062,7 +1079,7 @@ export class GoldGeminiService {
                 ' (and the system already caps size at half in this mode)',
             ),
             '',
-            ...this.timeBlock(profile, mode, now),
+            ...this.timeBlock(profile, mode, now, ctx?.session),
             '',
             ...this.marketBlock(profile, mode, tfs),
             '',
@@ -1105,7 +1122,12 @@ export class GoldGeminiService {
     // ================= blocks (private) =================
 
     /** เวลา/session: UTC·ไทย·NY, หน้าต่างของโหมด, blackout, Friday cutoff, ขอบเขตถัดไป, สถานะตลาด */
-    private timeBlock(profile: InstrumentProfile, mode: GoldMode, now: Date): string[] {
+    private timeBlock(
+        profile: InstrumentProfile,
+        mode: GoldMode,
+        now: Date,
+        intradaySession: IntradaySession | null = null,
+    ): string[] {
         const et = this.tzParts(now, 'America/New_York');
         const utcMin = now.getUTCHours() * 60 + now.getUTCMinutes();
         // ET ห่างจาก UTC กี่นาที (−240 EDT / −300 EST) → ใช้แปลงนาที ET เป็นเวลาไทย (UTC+7)
@@ -1120,7 +1142,9 @@ export class GoldGeminiService {
 
         const s = profile.session;
         const inScalp = s.scalpWindows.some(([a, b]) => inside(et.min, a, b));
-        const inIntraday = inside(et.min, s.intradayWindow[0], s.intradayWindow[1]);
+        // the hours of every intraday session the loop has selected (London open alone unless the owner picked others)
+        const intradayWindows = intradayHours(s);
+        const inIntraday = intradayWindows.some(([a, b]) => inside(et.min, a, b));
         const activeBlackout = s.blackouts.find((b) => inside(et.min, b.from, b.to));
         const pastFridayCutoff = s.fridayCutoff !== null && et.dow === 5 && et.min >= s.fridayCutoff;
         const session = ET_SESSIONS.find(([a, b]) => et.min >= a && et.min < b)?.[2] ?? '-';
@@ -1130,9 +1154,8 @@ export class GoldGeminiService {
         s.scalpWindows.forEach(([a, b]) =>
             bounds.push({ at: a, label: 'scalp window opens' }, { at: b, label: 'scalp window closes' }),
         );
-        bounds.push(
-            { at: s.intradayWindow[0], label: 'intraday window opens' },
-            { at: s.intradayWindow[1], label: 'intraday window closes' },
+        intradayWindows.forEach(([a, b]) =>
+            bounds.push({ at: a, label: 'intraday window opens' }, { at: b, label: 'intraday window closes' }),
         );
         s.blackouts.forEach((b) =>
             bounds.push({ at: b.from, label: `start of ${b.label_th}` }, { at: b.to, label: `end of ${b.label_th}` }),
@@ -1159,7 +1182,12 @@ export class GoldGeminiService {
             `- ${DOW_EN[et.dow]} (ET) · ${hhmm(et.min)} ET · session: ${session}`,
             `- ${modeWindow}`,
             `- Scalp windows for this instrument: ${s.scalpWindows.map(([a, b]) => rangeTxt(a, b)).join(', ')}`,
-            `- Intraday window: ${rangeTxt(s.intradayWindow[0], s.intradayWindow[1])}`,
+            `- Intraday window: ${intradayWindows.map(([a, b]) => rangeTxt(a, b)).join(', ')}`,
+            ...(mode === 'intraday' && intradaySession && intradaySession.key !== LONDON
+                ? [
+                      `- Intraday session now: ${intradaySession.name}, selected by the owner. In this session the range break (intraday #2) is the first 15m close outside the ${intradaySession.rangeName} (the six hours before the session), one trade per side per session. Where the playbook or the rules say "Asian range", "London break" or "02:30–07:00 ET", read this range and the intraday window above instead: a break in this session is inside its window and is not a late London trade.`,
+                  ]
+                : []),
             `- blackout: ${s.blackouts.map((b) => `${rangeTxt(b.from, b.to)} — ${b.label_th}`).join(' · ') || 'none'}` +
                 (activeBlackout ? ` ← currently inside blackout (${activeBlackout.label_th})` : ''),
             `- Friday cutoff: ${s.fridayCutoff !== null ? `${etBkk(s.fridayCutoff)} no new trades after this time on Friday` : 'none'}` +

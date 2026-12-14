@@ -761,7 +761,7 @@ function Rules({ data, now }: { data: TradeWindows; now: Date }) {
             <th>Symbol</th>
             <th>Market open</th>
             <th>Scalp window</th>
-            <th>Intraday window</th>
+            <th>Intraday sessions</th>
             <th>No new trades (news)</th>
             <th>Friday cutoff</th>
             <th>Swing</th>
@@ -807,13 +807,22 @@ function Rules({ data, now }: { data: TradeWindows; now: Date }) {
                   )}
                 </td>
                 <td>
-                  {allowed('intraday') ? (
+                  {!allowed('intraday') ? (
+                    na
+                  ) : i.session.intraday_sessions?.length ? (
+                    // the sessions picked for the loop, each with the stretch of the day it trades
+                    i.session.intraday_sessions.map((x) => (
+                      <Two
+                        key={`${x.key}-${x.from}`}
+                        bkk={`${bkkRange([x.from, x.to], now)} ${x.name}`}
+                        et={etRange([x.from, x.to])}
+                      />
+                    ))
+                  ) : (
                     <Two
                       bkk={bkkRange(i.session.intraday, now)}
                       et={etRange(i.session.intraday)}
                     />
-                  ) : (
-                    na
                   )}
                 </td>
                 <td>

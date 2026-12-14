@@ -27,6 +27,8 @@ export interface ConfigSnapshot {
         cancel_stale: boolean;
         /** minutes a setup of this mode may wait for its fill before it is dropped; 0 = the rule's own validity only */
         max_wait_min: number;
+        /** intraday: the sessions the loop trades; left out = London open alone */
+        sessions?: string[];
     };
     engine: 'ta' | 'ai';
     data_source: string;
@@ -92,6 +94,8 @@ export interface RoundTrace {
         last_loss_close_utc?: string | null;
         size_cap?: string | null;
         ai_mode_this_round?: string;
+        /** intraday: the session that traded this minute (its range is the one the rule broke); null = outside every session */
+        intraday_session?: string | null;
     };
     /** the TA (or Claude engine) decision before any AI layer changed it */
     base_decision: unknown;

@@ -194,9 +194,31 @@ export interface PendingSummary {
   order: string;
 }
 
+/**
+ * An intraday session: the hours in which the first close outside its range may be entered.
+ * London open is the rule as it has always traded; the others trade the rest of the day the same
+ * way, each on the range of the six hours before it.
+ */
+export interface IntradaySessionOption {
+  key: string;
+  name: string;
+  /** what the range is called: "Asian range", "03:00–09:00 New York range" */
+  range: string;
+  /** entries, minutes after midnight ET */
+  from: number;
+  to: number;
+  /** the session alone in the replay of 2018–2024, four instruments, after costs */
+  fills_per_week: number;
+  mean_r: number;
+}
+
 export interface BotStatus {
   enabled: boolean;
   modes: GoldMode[];
+  /** the intraday sessions the loop trades (absent from servers that only know London open) */
+  intraday_sessions?: string[];
+  /** every session there is to pick from, in the order of a trading day */
+  intraday_session_options?: IntradaySessionOption[];
   /** Instruments the loop trades at the same time (not the one the page is viewing). */
   enabled_instruments: string[];
   tradable_modes: Record<string, GoldMode[]>;
@@ -261,6 +283,13 @@ export interface InstrumentWindows {
   session: {
     scalp: [number, number][];
     intraday: [number, number];
+    /** the stretch of the day each selected intraday session trades, overlaps already settled */
+    intraday_sessions?: {
+      key: string;
+      name: string;
+      from: number;
+      to: number;
+    }[];
     blackouts: { from: number; to: number; label: string }[];
     friday_cutoff: number | null;
   };
@@ -452,6 +481,8 @@ export interface AutomateRequest {
   enabled: boolean;
   modes?: GoldMode[];
   instruments?: string[];
+  /** the intraday sessions to trade; left out = as they are */
+  sessions?: string[];
 }
 
 export interface RunRequest {
@@ -781,7 +812,7 @@ export interface RiskProfileValues {
   scalp_max_per_day: number;
   max_lot?: Partial<Record<string, number>>;
   /** the modes and instruments that go with these limits; applying the profile ticks them (the loop is not started) */
-  strategy?: { modes: GoldMode[]; instruments: string[] };
+  strategy?: { modes: GoldMode[]; instruments: string[]; sessions?: string[] };
   /** account floor: below this balance nothing new is opened */
   min_balance?: Amount;
   /** the AI that goes with these limits; missing = the AI settings are left alone */
@@ -825,7 +856,11 @@ export interface ApplyProfileResult {
   profile: { id: string; name: string };
   applied: Record<string, ProfileSetting>;
   /** the loop selection the profile set, when it carries one */
-  strategy?: { modes: GoldMode[]; instruments: string[] } | null;
+  strategy?: {
+    modes: GoldMode[];
+    instruments: string[];
+    sessions?: string[];
+  } | null;
   /** what was applied differently from the profile, and why (an AI check without its key) */
   notes?: string[];
   settings: BotSettings;

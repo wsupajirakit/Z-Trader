@@ -217,7 +217,7 @@ export class GoldController {
     setAutomate(@Body() body: AutomateDto) {
         // ตราสารที่ loop จะวนเทรดพร้อมกัน — เลือกได้กี่ตัวก็ได้ ไม่ส่งมา = คงค่าเดิม
         const modes = body.modes?.length ? body.modes : undefined;
-        return this.goldAutomateService.setAutomate(body.enabled, modes, body.instruments);
+        return this.goldAutomateService.setAutomate(body.enabled, modes, body.instruments, body.sessions);
     }
 
     /**

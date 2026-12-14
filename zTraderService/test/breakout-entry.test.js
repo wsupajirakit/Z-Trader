@@ -221,3 +221,91 @@ test('a break already placed today (e.g. a confirmed manual analysis) also block
     assert.equal(d.order_type, 'NO_TRADE');
     assert.match(d.reason, /already signalled today — only the first break/);
 });
+
+// ---- intraday sessions: the first break belongs to the session's range ----
+const at = (iso, fn) => {
+    const RealDate = Date;
+    const fixed = new RealDate(iso).getTime();
+    // eslint-disable-next-line no-global-assign
+    Date = class extends RealDate {
+        constructor(...a) {
+            super(...(a.length ? a : [fixed]));
+        }
+        static now() {
+            return fixed;
+        }
+    };
+    try {
+        return fn();
+    } finally {
+        // eslint-disable-next-line no-global-assign
+        Date = RealDate;
+    }
+};
+
+test('each session has its own first break: London open by UTC day, New York open by its range', () => {
+    const { o } = bot();
+    o.breakoutSignalled = new Map();
+    o.runtimeSessions = ['london', 'new-york-open'];
+    // Wednesday 11 Nov 2026, 03:30 New York: London open
+    at('2026-11-11T08:30:00Z', () => {
+        assert.equal(o.firstBreakOnly(ta(), 'intraday', EUR, true).order_type, 'BUY_STOP');
+        const later = o.firstBreakOnly(ta(), 'intraday', EUR, true);
+        assert.match(later.reason, /already signalled today at 08:30 UTC — only the first break per side per day/);
+    });
+    // 09:30 New York the same day: New York open breaks another range, so its first BUY is a trade
+    at('2026-11-11T14:30:00Z', () => {
+        const first = o.firstBreakOnly(ta(), 'intraday', EUR, true);
+        assert.equal(first.order_type, 'BUY_STOP', first.reason);
+        const later = o.firstBreakOnly(ta(), 'intraday', EUR, true);
+        assert.equal(later.order_type, 'NO_TRADE');
+        assert.match(
+            later.reason,
+            /the BUY break of the 03:00–09:00 New York range was already signalled in this session \(New York open\) at 14:30 UTC — only the first break per side per session/,
+        );
+        assert.deepEqual(o.breakoutSignalled.get('EURUSD:intraday:BUY:new-york-open'), { day: 'new-york-open@2026-11-11T14:00Z', at: '14:30' });
+    });
+    // the next day's New York open is a new range
+    at('2026-11-12T14:30:00Z', () => {
+        assert.equal(o.firstBreakOnly(ta(), 'intraday', EUR, true).order_type, 'BUY_STOP');
+    });
+});
+
+test('one breakout trade per side per session: a second order in the same session is skipped, the next session is not', async () => {
+    const { o, sent } = bot({ tick: { bid: 1.1, ask: 1.1002 } });
+    o.runtimeSessions = ['london', 'new-york-open'];
+    const RealDate = Date;
+    const run = async (iso, fn) => {
+        const fixed = new RealDate(iso).getTime();
+        // eslint-disable-next-line no-global-assign
+        Date = class extends RealDate {
+            constructor(...a) {
+                super(...(a.length ? a : [fixed]));
+            }
+            static now() {
+                return fixed;
+            }
+        };
+        try {
+            o.ticks.set(EUR.key, { bid: 1.1, ask: 1.1002, at: fixed });
+            return await fn();
+        } finally {
+            // eslint-disable-next-line no-global-assign
+            Date = RealDate;
+        }
+    };
+    const order = () => ta({ valid_until_utc: new Date(Date.now() + 3_600_000).toISOString() });
+    await run('2026-11-11T08:30:00Z', async () => {
+        await o.placeOrder('intraday', order(), null, EUR, 1);
+        await assert.rejects(() => o.placeOrder('intraday', order(), null, EUR, 1), /already placed on the BUY side today — one breakout trade per side per day/);
+    });
+    await run('2026-11-11T14:30:00Z', async () => {
+        await o.placeOrder('intraday', order(), null, EUR, 1);
+        await assert.rejects(
+            () => o.placeOrder('intraday', order(), null, EUR, 1),
+            (e) => e instanceof OrderSkipped && /in this session \(New York open\) — one breakout trade per side per session/.test(e.message),
+        );
+    });
+    assert.equal(sent.length, 2, 'one order in each session');
+});
+

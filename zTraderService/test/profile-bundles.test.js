@@ -30,6 +30,7 @@ const { RiskProfilesService } = require(path.join(DIST, 'risk-profiles/risk-prof
 const { GoldAutomateService } = require(path.join(DIST, 'gold/gold-automate.service'));
 const { DomainError } = require(path.join(DIST, 'gold/domain/domain-error'));
 const { RULE_DEFAULTS, RULE_MODES } = require(path.join(DIST, 'gold/domain/rule-defaults'));
+const { INSTRUMENTS } = require(path.join(DIST, 'gold/domain/instruments'));
 
 const byId = (id) => BUILT_IN_PROFILES.find((p) => p.id === id);
 const PORTS = ['builtin:port50', 'builtin:port50-high', 'builtin:port100', 'builtin:port100-high'];
@@ -301,6 +302,82 @@ test('selectionIs compares what the loop trades, in any order and case', () => {
     assert.equal(o.selectionIs(['intraday', 'swing'], ['usdjpy', 'EURUSD']), true);
     assert.equal(o.selectionIs(['intraday'], ['EURUSD', 'USDJPY']), false);
     assert.equal(o.selectionIs(['intraday', 'swing'], ['EURUSD', 'USDJPY', 'XAUUSD']), false);
+});
+
+// ---- the intraday sessions travel with the selection ----
+test('the loop trades London open unless sessions are picked; a start names them, an unknown name stops it', () => {
+    const o = bot();
+    assert.deepEqual(o.intradaySessions(), ['london']);
+    o.runtimeEnabled = false;
+    o.setAutomate(true, ['intraday'], ['EURUSD'], ['new-york-open', 'london']);
+    assert.deepEqual(o.intradaySessions(), ['london', 'new-york-open'], 'kept in the order of the trading day');
+    assert.equal(o.selectionIs(['intraday'], ['EURUSD']), false, 'a selection without sessions means London open alone');
+    assert.equal(o.selectionIs(['intraday'], ['EURUSD'], ['new-york-open', 'london']), true);
+    // a start that names no sessions leaves them as they are
+    o.setAutomate(true, ['intraday'], ['EURUSD']);
+    assert.deepEqual(o.intradaySessions(), ['london', 'new-york-open']);
+    // an unknown name is refused before the loop is switched
+    o.runtimeEnabled = false;
+    assert.throws(() => o.setAutomate(true, ['intraday'], ['EURUSD'], ['london', 'tokyo']), DomainError);
+    assert.equal(o.isEnabled(), false);
+    assert.deepEqual(o.intradaySessions(), ['london', 'new-york-open']);
+    // the setting is read when nothing was picked at runtime
+    const env = bot({ env: { GOLD_INTRADAY_SESSIONS: 'asia-open,london' } });
+    assert.deepEqual(env.intradaySessions(), ['asia-open', 'london']);
+    assert.deepEqual(bot({ env: { GOLD_INTRADAY_SESSIONS: 'nonsense' } }).intradaySessions(), ['london'], 'an unreadable setting = the default');
+});
+
+test('the sessions offered: every one of them, with its hours and what it made alone', () => {
+    const options = bot().intradaySessionOptions(INSTRUMENTS.EURUSD);
+    assert.deepEqual(
+        options.map((x) => x.key),
+        ['asia-open', 'asia-midday', 'pre-london', 'london', 'london-midday', 'new-york-open', 'new-york-afternoon', 'new-york-close'],
+        'in the order of a trading day',
+    );
+    const ny = options.find((x) => x.key === 'new-york-open');
+    assert.deepEqual(ny, {
+        key: 'new-york-open',
+        name: 'New York open',
+        range: '03:00–09:00 New York range',
+        from: 550,
+        to: 720,
+        fills_per_week: 8.2,
+        mean_r: -0.002,
+    });
+    const london = options.find((x) => x.key === 'london');
+    assert.deepEqual([london.from, london.to, london.range], [150, 420, 'Asian range']);
+});
+
+test('a profile strategy may name sessions; without them it sets London open, so none stay behind', async () => {
+    const values = {
+        risk_per_trade: { unit: 'usd', value: 5 },
+        daily_max_loss: { unit: 'usd', value: 15 },
+        max_open_positions: 1,
+        max_open_positions_total: 1,
+        min_confidence: 6,
+        loss_cooldown_bars: 1,
+        scalp_max_per_day: 10,
+    };
+    const parsed = parseProfileValues({
+        ...values,
+        strategy: { modes: ['intraday'], instruments: ['EURUSD'], sessions: ['new-york-open', 'London'] },
+    });
+    assert.deepEqual(parsed.strategy.sessions, ['london', 'new-york-open']);
+    assert.throws(
+        () => parseProfileValues({ ...values, strategy: { modes: ['intraday'], instruments: ['EURUSD'], sessions: ['lunch'] } }),
+        /strategy\.sessions must be a list of names from: asia-open, /,
+    );
+    assert.equal(parseProfileValues({ ...values, strategy: { modes: ['intraday'], instruments: ['EURUSD'] } }).strategy.sessions, undefined);
+    // a built-in profile carries no sessions: applying it sets London open
+    const { svc, calls } = service({});
+    await svc.apply('builtin:port50');
+    const sel = calls.find((c) => c[0] === 'setSelection');
+    assert.deepEqual(sel[3], ['london']);
+    // ... and is refused on a running loop that trades other sessions, although modes and instruments match
+    const seen = [];
+    const running = service({ isEnabled: () => true, selectionIs: (...a) => (seen.push(a), false) });
+    await assert.rejects(() => running.svc.apply('builtin:port50'), /Stop the loop first: this profile also sets the modes, instruments and intraday sessions/);
+    assert.deepEqual(seen[0][2], ['london']);
 });
 
 // ---- the loop across a restart ----

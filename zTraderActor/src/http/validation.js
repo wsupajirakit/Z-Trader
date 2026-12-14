@@ -55,16 +55,20 @@ export function runBody(body) {
     return ok({ mode: body.mode, ...(body.force !== undefined && { force: body.force }) });
 }
 
-/** POST /api/gold/automate  { enabled, modes?, instruments? } */
+/**
+ * POST /api/gold/automate  { enabled, modes?, instruments?, sessions? }
+ * Session names (london, new-york-open, ...) have the shape of a mode name; the service owns the list.
+ */
 export function automateBody(body) {
     if (!isPlainObject(body)) return fail('JSON object body required');
-    const extra = onlyKeys(body, ['enabled', 'modes', 'instruments']);
+    const extra = onlyKeys(body, ['enabled', 'modes', 'instruments', 'sessions']);
     if (extra) return fail(extra);
     if (typeof body.enabled !== 'boolean') return fail('enabled must be a boolean');
     const out = { enabled: body.enabled };
     for (const [key, pattern] of [
         ['modes', MODE],
         ['instruments', INSTRUMENT],
+        ['sessions', MODE],
     ]) {
         if (body[key] === undefined) continue;
         const list = body[key];

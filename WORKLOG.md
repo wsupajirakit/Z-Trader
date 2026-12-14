@@ -1090,3 +1090,43 @@ last message of any kind and, on a heartbeat tick, drops the socket when none ca
 `test/ctrader-watchdog.test.js` (a silent socket is dropped; one that hears the broker is not).
 Not known: whether the broker sends heartbeats on a quiet weekend socket; if it does not, a quiet
 socket reconnects every 90 s (harmless, but visible in the log as "nothing came in").
+
+## 18. Update of 14 Dec 2026: longer hours, measured and offered as a choice
+
+**The request.** Research and extend the hours in which every instrument trades, without guessing;
+then: keep the hours as they are, make the new ones an option, let more than one be picked, and have
+the bot act sensibly where they overlap.
+
+**What the research found** (addenda P and Q of the plan; `zTraderService/docs/strategy-research.md`,
+"Other hours, each with a range of its own" and "Several sessions at once"):
+
+- Addendum K had stretched the one window. This round gave every part of the day a range of its
+  own, the way London trades the Asian range: eight blocks, each breaking the range of the six
+  hours before it, on each of the four instruments and on the four together (40 cells), plus the
+  seven untuned pairs. **None passed, and none passed the training years.** The hours stay.
+- The least bad block is the New York open (range 03:00-09:00 New York, entries 09:10-12:00): 8.2
+  fills a week at -0.002R, which is what London open makes (9.2 at -0.008R). The others cost
+  0.02-0.07R a trade. Gold's spread in the Asia hours was never measured.
+- Where two sessions overlap, four rules were replayed; none beat "London open keeps its hours".
+- Several sessions at once cost what they cost alone, less about 1% of the fills (shared guards).
+  London + New York open: 17.3 fills a week, -37R over 2018-2024 (London alone 9.2 a week, -26R).
+  All eight sessions: 39 fills a week, -533R.
+
+**What was built** (no rule value and no default changed):
+
+- **Intraday sessions.** `src/gold/domain/intraday-sessions.ts` defines eight sessions (Asia open,
+  Asia midday, Pre-London, London open, London midday, New York open, New York afternoon, New York
+  close), each a range and its entry hours. `GOLD_INTRADAY_SESSIONS` (default `london`); the Bot
+  page shows the list while intraday is ticked and the loop is stopped, with Bangkok and New York
+  hours and each session's replayed figures; the Start request carries `sessions`; a saved profile
+  may carry `strategy.sessions`; the status and the schedule dialog show what is selected.
+- The loop reads the session open at the round's minute, hands its range to the rule, counts the
+  first break per side per session, names the session in the reason, the AI's briefing and the
+  trade record, and gates entries by the selected hours.
+- The replay takes `--sessions` and `--overlap`; `tools/replay/day_map.py` and
+  `tools/replay/session_mix.py` are the two analyses. The Actor passes `sessions` through.
+- Tests: `test/intraday-sessions.test.js`, additions to `breakout-entry`, `breakout-ta`,
+  `profile-bundles`, the terminal e2e file, the Actor's proxy test and the Bot page's web tests.
+
+**Checks.** With London open alone the replay reproduces the file of 3 Dec order for order.
+

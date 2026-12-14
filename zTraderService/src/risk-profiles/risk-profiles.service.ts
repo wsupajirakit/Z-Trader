@@ -7,6 +7,7 @@ import {
     BUILT_IN_PROFILES,
     parseProfileValues,
     resolveProfile,
+    strategySessions,
     type ProfileStrategy,
     type RiskProfileValues,
     type SettingsBody,
@@ -133,10 +134,14 @@ export class RiskProfilesService {
         if (
             values.strategy &&
             this.automate.isEnabled() &&
-            !this.automate.selectionIs(values.strategy.modes, values.strategy.instruments)
+            !this.automate.selectionIs(
+                values.strategy.modes,
+                values.strategy.instruments,
+                strategySessions(values.strategy),
+            )
         ) {
             throw new ConflictException(
-                'Stop the loop first: this profile also sets the modes and instruments it trades',
+                'Stop the loop first: this profile also sets the modes, instruments and intraday sessions it trades',
             );
         }
         const { balance } = await this.account.summary(0);
@@ -160,7 +165,11 @@ export class RiskProfilesService {
         const settings = this.automate.setSettings(body, { riskProfile: { id: pid, name, applied: body } });
         // the selection only: the loop is not started here, the owner presses Start
         if (values.strategy && !this.automate.isEnabled()) {
-            this.automate.setSelection(values.strategy.modes, values.strategy.instruments);
+            this.automate.setSelection(
+                values.strategy.modes,
+                values.strategy.instruments,
+                strategySessions(values.strategy),
+            );
         }
         return { profile: { id: pid, name }, applied: body, strategy: values.strategy ?? null, notes, settings };
     }

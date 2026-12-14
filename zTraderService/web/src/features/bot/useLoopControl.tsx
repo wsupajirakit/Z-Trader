@@ -25,6 +25,7 @@ export function useLoopControl() {
   const running = !!status?.enabled;
   const [modes, setModes] = useState<GoldMode[] | null>(null);
   const [insts, setInsts] = useState<string[] | null>(null);
+  const [sessions, setSessions] = useState<string[] | null>(null);
   const shownModes =
     running || !modes
       ? status?.modes.length
@@ -38,11 +39,27 @@ export function useLoopControl() {
         : [active]
       : insts;
 
+  // the intraday sessions: a server that does not list any trades London open only
+  const sessionOptions = status?.intraday_session_options ?? [];
+  const shownSessions =
+    running || !sessions ? (status?.intraday_sessions ?? []) : sessions;
+  const intraday = shownModes.includes('intraday');
+  const sessionNames = sessionOptions
+    .filter((o) => shownSessions.includes(o.key))
+    .map((o) => o.name);
+
   const automate = useAction({
     fn: (enabled: boolean) =>
       dashboardApi.automate(
         enabled
-          ? { enabled, modes: [...shownModes], instruments: [...shownInsts] }
+          ? {
+              enabled,
+              modes: [...shownModes],
+              instruments: [...shownInsts],
+              ...(sessionOptions.length && shownSessions.length
+                ? { sessions: [...shownSessions] }
+                : {}),
+            }
           : { enabled },
       ),
     invalidate: [qk.dashboard.status, qk.dashboard.settings],
@@ -56,6 +73,7 @@ export function useLoopControl() {
     onSuccess: () => {
       setModes(null);
       setInsts(null);
+      setSessions(null);
     },
   });
 
@@ -64,6 +82,13 @@ export function useLoopControl() {
       await dialogs.alert(
         'Nothing selected',
         'Pick at least one instrument and one mode before starting the loop.',
+      );
+      return;
+    }
+    if (intraday && sessionOptions.length && !shownSessions.length) {
+      await dialogs.alert(
+        'No intraday session selected',
+        'Intraday trades only inside a session. Pick at least one, or untick intraday.',
       );
       return;
     }
@@ -89,6 +114,12 @@ export function useLoopControl() {
           <b>{shownInsts.join(', ')}</b>
           <Box sx={{ color: 'text.secondary' }}>Modes</Box>
           <b>{shownModes.join(', ')}</b>
+          {intraday && sessionNames.length ? (
+            <>
+              <Box sx={{ color: 'text.secondary' }}>Intraday sessions</Box>
+              <b>{sessionNames.join(', ')}</b>
+            </>
+          ) : null}
           <Box sx={{ color: 'text.secondary' }}>Risk profile</Box>
           <b>
             {settings?.risk_profile
@@ -116,8 +147,11 @@ export function useLoopControl() {
     pending: automate.isPending,
     shownModes,
     shownInsts,
+    sessionOptions,
+    shownSessions,
     setModes,
     setInsts,
+    setSessions,
     start,
     /** resolves once the server has stopped the loop; rejects when it could not */
     stop: () => automate.mutateAsync(false),

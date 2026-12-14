@@ -16,6 +16,9 @@ const HORIZON_MS = 4 * DAY_MIN * MINUTE;
 
 const hhmm = (m: number) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
 
+/** the hours intraday may enter in: those of the selected sessions, or London open alone */
+export const intradayHours = (s: SessionSpec): Array<[number, number]> => s.intradayWindows ?? [s.intradayWindow];
+
 /** what closes the session: a news blackout, the Friday cutoff, or being outside the mode's window */
 export type BlockKind = 'news' | 'friday' | 'outside';
 
@@ -40,9 +43,13 @@ export function sessionBlockInfo(
         };
     }
     if (mode === 'intraday') {
-        const [a, b] = s.intradayWindow;
-        if (!(min >= a && min < b))
-            return { kind: 'outside', reason: `outside the intraday window (${hhmm(a)}–${hhmm(b)} ET)` };
+        const windows = intradayHours(s);
+        if (!windows.some(([a, b]) => min >= a && min < b)) {
+            return {
+                kind: 'outside',
+                reason: `outside the intraday window (${windows.map(([a, b]) => `${hhmm(a)}–${hhmm(b)}`).join(' / ')} ET)`,
+            };
+        }
     }
     return null;
 }

@@ -61,6 +61,23 @@ describe('gold proxy', () => {
         assert.equal(r.status, 201);
     });
 
+    test('the intraday sessions picked with Start reach the service', async () => {
+        const body = {
+            enabled: true,
+            modes: ['intraday'],
+            instruments: ['EURUSD'],
+            sessions: ['london', 'new-york-open'],
+        };
+        const r = await h.request('/api/gold/automate', {
+            method: 'POST',
+            cookie: operator.cookie,
+            csrf: operator.csrf,
+            body,
+        });
+        assert.equal(r.status, 201);
+        assert.deepEqual(h.stub.calls('/gold/automate').at(-1).body, body);
+    });
+
     test('write bodies are validated before reaching the service', async () => {
         const post = (path, body) =>
             h.request(path, { method: 'POST', cookie: operator.cookie, csrf: operator.csrf, body });
@@ -73,6 +90,8 @@ describe('gold proxy', () => {
             ['/api/gold/automate', { enabled: 'true' }],
             ['/api/gold/automate', { enabled: true, modes: ['swing', '<script>'] }],
             ['/api/gold/automate', { enabled: true, instruments: Array(11).fill('XAUUSD') }],
+            ['/api/gold/automate', { enabled: true, sessions: ['London open'] }],
+            ['/api/gold/automate', { enabled: true, sessions: 'london' }],
             ['/api/gold/settings', {}],
             ['/api/gold/settings', { risk_usd_per_trade: { $gt: 1 } }],
             ['/api/gold/settings', { 'bad key': 1 }],

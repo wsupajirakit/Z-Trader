@@ -822,3 +822,193 @@ of the windows and doubled in 16%. Nothing between the two has been replayed.
   ($30 a trade, daily stop $90) and builtin:port100-high3-50 ($50, $150); three slots, intraday,
   four instruments, the floors of $10 and $20. No replay; nothing above $10 a trade has been
   replayed for either account, and the descriptions say so.
+
+## Addendum P — registered 14 Dec 2026 19:30 +07 (system clock), before any replay of it was run
+Reason: the owner asked for the hours in which every instrument trades to be researched and extended
+("no guessing, it must really be extendable, best practice and a good strategy"). Addendum K measured
+the Asian-range rule (intraday #2) in wider New York windows on the four instruments pooled: none
+passed, because a break of the Asian range at a later hour is a late trade of the London setup. Not
+measured so far: each instrument on its own; a session trading the break of the range of the hours
+before it, the way London trades the Asian range; and the spread at the hours that would be added.
+The notes (fx-intraday-evidence.md, points 1 and (d)) found no published test of a session-open
+range break in spot FX and proposed the placebo: the identical break logic anchored at other hours.
+- P0, the spread by hour (a description, computed 19:20 +07, before this registration): the bot's own
+  archived rounds, 30 Oct - 3 Dec 2026, 3,006 rounds with a quote under a minute old. Median spread
+  by UTC hour: EURUSD 0.1 pip in every hour measured, GBPUSD 0.1-0.2, USDJPY 0.1-0.2, XAUUSD
+  $0.07-0.10 (07:00-18:00 UTC only); the 22:00 UTC hour (the rollover) 5-6 pips on GBPUSD and
+  USDJPY. Thin outside 07:00-21:00 UTC (EURUSD 3 rounds, XAUUSD none, GBPUSD and USDJPY 5-14 an
+  hour). The replay charges 0.2 / 0.3 / 0.3 pip and $0.15, above every measured median outside the
+  rollover. This is the DEMO feed; a live account's spread is not measured.
+- P1, each instrument at later hours with the rule as it is (a description, not a test: per-instrument
+  cuts of a rule without an edge fit noise, plan "Existing bot setups"): the fills of the K3 replay of
+  3 Dec (.local/research/runs/k, window 02:30-16:50 New York) by instrument and by New York time of
+  the signal: 02:30-07:00 (the window), 07:00-08:00, 09:00-11:00, 11:00-16:50. Count, mean R,
+  day-clustered t, training and validation. It cannot change the bot.
+- P2, the day map (the test). The rule intraday #2 unchanged, except the range it breaks and the
+  hours it may enter in: eight blocks cover the New York day, each breaking the range of the six
+  hours before its anchor and entering from ten minutes after the anchor (the rule's own wait for a
+  complete range) for three hours:
+    A00 range 18:00-00:00, entries 00:10-03:00 · A03 21:00-03:00, 03:10-06:00 ·
+    A06 00:00-06:00, 06:10-09:00 · A09 03:00-09:00, 09:10-12:00 · A12 06:00-12:00, 12:10-15:00 ·
+    A15 09:00-15:00, 15:10-16:50 (before the rollover) · A18 12:00-18:00, 18:10-21:00 ·
+    A21 15:00-21:00, 21:10-24:00 (all New York time; the Tokyo open is 19:00 or 20:00, the London
+    open 03:00, the US releases 08:30, the London close 11:00-12:00).
+  Unchanged: the EMA200(1h) filter, the minimum range, the stop and the target from the range, the
+  news blackouts and the Friday cutoff of each instrument, the management after the fill, the costs.
+  One break per side per range (for the Asian range that is one per UTC day, as now).
+  A03 is the control: it is close to the live rule and should come out close to K0.
+- Replays: ta_replay.js --modes intraday --max-open 4 --tune intradayRangeClock=ny,
+  intradayRangeEndMin=<anchor>,intradayRangeHours=6 --intraday-window <from>-<to>, once on the
+  traded instruments (EURUSD, GBPUSD, USDJPY, XAUUSD) and once on the seven cloned pairs; each block
+  is a full replay, nothing is re-simulated from saved trades. Before them the default settings must
+  reproduce the K0 file of 3 Dec order for order (the change to the code is a setting, not a rule).
+- Cells: block x instrument (32) and block pooled over the four instruments (8) = 40. Splits by fill
+  time: training 2018-2022, validation 2023-2024. t is day-clustered (UTC fill dates), p from the
+  normal distribution, one-sided.
+- A cell passes by the plan's pass rule: (1) training mean R > 0 with p < 0.05; (2) validation mean
+  R > 0 with Benjamini-Hochberg q = 0.10 over the validation p-values of all 40 cells (a cell that
+  failed (1) enters with p = 1), and a validation mean R > 0 again with the spread doubled (the extra
+  spread charged to every fill); (3) for EURUSD and GBPUSD the same block on the five pairs cloned
+  from EURUSD, and for USDJPY on EURJPY and GBPJPY, has mean R > 0 in both periods. XAUUSD has no
+  untuned pair (silver cannot be cloned without guessing its spread and round numbers): a gold cell
+  that passes is reported as not confirmed outside the instrument. A gold cell in A18, A21 or A00
+  is at a spread that was never measured and cannot be applied before it is.
+- 2025-2026 is spent. Its fills are read only for a cell that passed, once, labelled as no longer
+  blind, and the cell must keep mean R > 0 there before anything is put in the bot.
+- What a pass changes: that instrument (or all four for a pooled block) also trades that block, with
+  that block's range. If nothing passes, the hours stay as they are and nothing is changed in the
+  bot; the report then says, per instrument, which block lost least and what a trade there cost, so
+  that longer hours can be offered as the owner's choice with its price on it, not as a finding.
+- Reported whatever happens: all 40 cells and the untuned groups (fills, fills a week, mean R, t,
+  training and validation), the control against K0, and what size of edge nine years can show: with
+  the SD of a trade near 1.2R, n fills reach p < 0.05 only for a mean above 1.65 x 1.2 / sqrt(n).
+
+## Addendum Q — registered 14 Dec 2026 19:56 +07 (system clock), before any replay of it was run
+Reason: with seven of the eight blocks of addendum P read (no cell passed training; A21 and the
+untuned A18 were still to run), the owner asked for the hours to be a choice all the same: the hours
+as they are stay available, the new ones are options, more than one may be picked, "and the system
+must be smart enough when they overlap: analyse that case for real, or design whichever is best".
+This is the owner's choice, not a finding. By addendum P the default does not change.
+- The design, fixed before the replays. An intraday session is a range and the hours in which its
+  first break may be entered (src/gold/domain/intraday-sessions.ts). London open is the rule as it
+  trades (Asian range, 02:30-07:00 New York). The others are the blocks of addendum P under a name:
+  Asia open (A18, 18:10-21:00), Asia midday (A21, 21:10-24:00), Pre-London (A00, 00:10-03:00),
+  London midday (A06, 06:10-09:00), New York open (A09, 09:10-12:00), New York afternoon (A12,
+  12:10-15:00), New York close (A15, 15:10-16:50). A03 is not offered: it is London open on another
+  range. The loop trades the sessions selected (GOLD_INTRADAY_SESSIONS, rule intraday_sessions of a
+  risk profile; default London open alone); the first break per side is counted per range.
+- Where two selected sessions cover the same minute. That happens in two places: Pre-London and
+  London open (02:30-03:00), London open and London midday (06:10-07:00). Four rules:
+    classic  London open keeps its hours; the other session trades what is left of its own
+    first    the session that opened first keeps the minute until its hours end
+    last     the session that opened last takes over
+    both     both ranges are looked at (the one that opened first before the other); a break taken
+             on a side uses up that side in both ranges, so one move is never entered twice
+  "classic" is the default for a reason that needs no data: London open then trades exactly what
+  it trades alone, so its nine-year record and any comparison with the live account stay valid
+  whatever else is ticked.
+- Q1, the test of that rule: the three sessions Pre-London + London open + London midday replayed
+  together under each rule (ta_replay.js --sessions pre-london,london,london-midday --overlap
+  <rule> --modes intraday --max-open 4), the four traded instruments, full replays. Before them
+  --sessions london must reproduce the K0 file order for order. Compared with "classic": the R of
+  each UTC fill day under the rule minus under classic, over the days either has a fill; t = mean
+  over its standard error, p one-sided from the normal distribution; training 2018-2022 and
+  validation 2023-2024. Another rule replaces "classic" only if its daily result is higher with
+  p < 0.05 in training and higher in validation, and then also not lower on the seven cloned pairs
+  in both periods (replayed only in that case). Otherwise "classic" stays.
+- Q2, several sessions at once (a description, no pass rule: it puts a price on the options). Full
+  replays with the rule Q1 leaves, traded instruments and the seven cloned pairs:
+    London open alone (must equal K0) · London open + New York open · London open + New York open +
+    Asia open · all eight sessions.
+  Reported per bundle and per session inside it: fills, fills a week, mean R, day-clustered t,
+  training and validation; and beside each session its result alone from addendum P, to show
+  whether sessions get in each other's way (the positions one mode may hold on an instrument, the
+  cooldown after a loss, the one waiting order). 2025-2026 is not read.
+- What changes in the bot whatever the numbers say: the setting and its place on the Bot page, with
+  every session labelled by what addendum P and Q2 measured. Nothing in the default, no profile.
+
+### Addendum P — results (14 Dec 2026 20:12 +07, system clock)
+Runs in .local/research/runs/p (tool: tools/replay/day_map.py; its output: day-map.txt). The default
+settings reproduced the K0 file of 3 Dec byte for byte before the blocks were replayed (4,406
+orders). While the blocks were running the replay tool was edited for addendum Q, and the three
+processes started after that could not load it (the untuned pairs of A18, both groups of A21): they
+wrote no orders. They were run again after a rebuild; on that build the default settings gave the
+K0 file again and the A18 traded block gave the same file as the first run, byte for byte.
+- **P2: none of the 40 cells passed, and none passed training.** No block of the day, on any
+  instrument or on the four together, has a training mean above zero at p < 0.05, so the validation
+  step had nothing to test (every cell enters Benjamini-Hochberg with p = 1). The spread and
+  untuned-pair conditions were not reached. 2025-2026 was not read.
+  The four instruments together, training / validation mean R (fills a week), and the seven untuned:
+    A00 00:10-03:00  -0.029 / -0.005 (6.1)   untuned -0.057 (t -2.1) / -0.097 (t -2.3)
+    A03 03:10-06:00  -0.049 / +0.042 (8.3)   untuned -0.057 (t -2.5) / -0.097 (t -2.7)   the control
+    A06 06:10-09:00  -0.085 (t -2.3) / -0.038 (4.6)   untuned -0.099 (t -3.4) / -0.102 (t -2.2)
+    A09 09:10-12:00  +0.003 / -0.013 (8.0)   untuned -0.039 / -0.100 (t -3.0)
+    A12 12:10-15:00  -0.065 / -0.092 (3.5)   untuned -0.046 / -0.057
+    A15 15:10-16:50  -0.055 / -0.098 (1.7)   untuned -0.038 / -0.188 (t -2.7)
+    A18 18:10-21:00  -0.054 / -0.073 (3.5)   untuned -0.087 (t -2.7) / -0.117 (t -2.4)
+    A21 21:10-24:00  -0.058 / -0.057 (5.8)   untuned -0.077 (t -2.7) / -0.095 (t -2.2)
+  The control behaves as expected: A03 is -0.049 / +0.042 at 8.3 fills a week, the rule as it
+  trades (K0) -0.031 / +0.051 at 9.3.
+  Single cells with a positive training mean, none near p < 0.05 except one: USDJPY A00 +0.104R
+  (p 0.066) with validation -0.081R; USDJPY A03 +0.074R (p 0.098); EURUSD A15 +0.077R on 100 fills.
+  The one cell with validation p < 0.05, USDJPY A06 (+0.207R, p 0.039), lost 0.153R in training.
+- What nine years can show: the SD of a trade is 1.17R; a cell of one instrument (median 338
+  training fills) reaches p < 0.05 only above +0.10R a trade, a block of four above +0.05R. An edge
+  smaller than that would not be seen; nothing of that size is there.
+- 2018-2024 in one figure per block, four instruments (a description): A00 6.2 fills a week at
+  -0.022R, A03 8.3 at -0.023R, A06 4.5 at -0.072R (t -2.3), A09 8.2 at -0.002R, A12 3.6 at -0.073R
+  (t -2.0), A15 1.7 at -0.067R, A18 3.7 at -0.060R, A21 5.9 at -0.058R (t -2.1); the rule as it
+  trades 9.2 at -0.008R. On the seven untuned pairs every block is negative (-0.05 to -0.10R).
+- Per instrument, the blocks outside London that lost least over 2018-2024 (a description; none is
+  distinguishable from zero): EURUSD A09 -0.004R (740 fills), A15 +0.039R (141 fills); GBPUSD A09
+  -0.007R, A00 -0.011R; USDJPY A00 +0.044R (t 0.8), A09 +0.021R, A21 +0.009R; XAUUSD A09 -0.016R,
+  A00 -0.022R. The block that costs least to add on every instrument is A09, the New York open:
+  about 8 more fills a week at about 0R each, which is what London open itself makes.
+- P1 (description): the Asian range traded later in the day, by instrument. 07:00-08:00 is the
+  worst hour on EURUSD (-0.093 / -0.422R) and GBPUSD (-0.242 / -0.733R, t -3.3 in validation).
+  USDJPY 11:00-16:50 stands out in training (+0.331R, t 2.9, 123 fills) and not in validation
+  (+0.083R, 43 fills); it is one cut of sixteen and was not registered as a test.
+- P0 stands as registered. The spread measured on the DEMO feed is no reason against any hour
+  except the rollover (17:00 New York, 5-6 pips); gold was never quoted in the archive outside
+  07:00-18:00 UTC, so its cost in the Asia sessions is unmeasured.
+- **Decision as registered: the hours stay; nothing changes in the default.** Longer hours are
+  offered as the owner's choice (addendum Q), each session with the figures above on it.
+
+### Addendum Q — results (14 Dec 2026 20:30 +07, system clock)
+Runs in .local/research/runs/q (tool: tools/replay/session_mix.py). `--sessions london` gave the K0
+file order for order (4,406 orders, apart from the session name on each line) before Q1 and again
+as the first bundle of Q2.
+- **Q1: no rule replaces "classic".** Pre-London + London open + London midday, traded four,
+  training / validation: classic 17.6 fills a week, -0.049R (sum -226.8R) / +0.017R (+31.1R).
+  Against classic by fill day: first +2.4R (p 0.461) / -8.9R; last +21.2R (p 0.154) / -8.0R; both
+  +36.5R (p 0.085) / -2.9R. None is higher at p < 0.05 in training and none is higher in
+  validation, so the cloned pairs were not replayed for it. "Classic" stays.
+- **A correction to the registration.** It says London open under "classic" trades exactly what it
+  trades alone. It keeps its hours and its range, and it does not trade the same list: next to
+  Pre-London and London midday it had 2,353 training fills against 2,414 alone (919 against 946 in
+  validation), at -0.036R / +0.030R against -0.031R / +0.051R. The positions one mode may hold on
+  an instrument, the cooldown after a loss, the duplicate guard and the one waiting order are shared
+  by the sessions. The two neighbours of London are the worst case; see Q2 for sessions apart.
+- **Q2: sessions that do not touch hardly get in each other's way, and the sum is what the parts
+  say.** Traded four, training / validation (fills a week), and the seven untuned pairs:
+    London open alone            -0.031R (9.3) / +0.051R (9.1)    untuned -0.036R / -0.085R (t -2.6)
+    London + New York open       -0.016R (17.2) / +0.020R (17.6)  untuned -0.036R (t -2.2) / -0.092R (t -3.7)
+    Asia + London + New York     -0.023R (20.5) / +0.001R (21.5)  untuned -0.045R (t -3.0) / -0.098R (t -4.2)
+  Inside London + New York open, London has 2,392 / 938 fills (alone 2,414 / 946) at the same mean,
+  New York open 2,090 / 899 (alone 2,090 / 902) at +0.000R / -0.012R (alone +0.003R / -0.013R);
+  together -73.5R / +36.7R against -68.0R / +36.6R for the two alone added up. With Asia open as
+  well: -122.9R / +2.8R against -117.6R / +6.0R; Asia open loses about 1% of its fills.
+  Over 2018-2024 in one figure: London alone 9.2 fills a week, -26R in seven years; London + New
+  York open 17.3 a week, -37R; Asia + London + New York 20.8 a week, -120R; Pre-London + London +
+  London midday 17.5 a week, -196R. No bundle is distinguishable from zero on the traded four except
+  the last in training (t -2.3); on the untuned pairs every bundle loses.
+  All eight sessions (finished 20:42, added 20:42 +07): 38.6 / 40.2 fills a week, -0.042R (t -2.6,
+  sum -423.3R) / -0.026R (t -1.0, -109.4R); untuned -0.051R (t -3.8) / -0.096R (t -4.5). The
+  sessions alone, added up: 11,057 / 4,605 fills, -435.0R / -105.1R; together 9% fewer fills at
+  the same sum. Pre-London gives up most (1,085 training fills against 1,584 alone: the half hour
+  it yields to London open, 02:30-03:00, is where most of its breaks come), London open 5%
+  (2,283 against 2,414). 2018-2024: 39 fills a week, -533R.
+- **What changed in the bot, as registered:** the sessions are a setting of the loop
+  (GOLD_INTRADAY_SESSIONS, the Bot page, `strategy.sessions` of a profile), London open alone by
+  default, each session labelled with its own figures; overlap rule "classic". No default and no
+  profile was changed. 2025-2026 was not read.

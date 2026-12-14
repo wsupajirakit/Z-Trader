@@ -51,6 +51,12 @@ read. It records the method, the results and how to re-run every number.
 - **No other time of day is better for intraday (addendum K, 3 Dec).** Longer windows, the whole
   New York day, New York alone and a shorter window were replayed on the nine years. Every wider
   window adds trades at -0.02 to -0.13R each; none passed. The window stays 02:30-07:00 New York.
+- **No other session of the day has an edge either, each on its own range (addendum P, 14 Dec).**
+  Eight blocks cover the day, each breaking the range of the six hours before it, on each
+  instrument and on the four together: 40 cells, none passed the training years. The least bad is
+  the New York open (8 fills a week at about 0R, like London itself). Longer hours are offered as
+  the owner's choice ("Intraday sessions", addendum Q), each with its measured figures; the default
+  stays London open alone.
 - **Per-instrument tuning is not supported.** No instrument has t >= 2 in both the training and the
   validation years for any current setup. Fitting parameters per instrument on rules without an edge
   only fits noise.
@@ -72,6 +78,10 @@ read. It records the method, the results and how to re-run every number.
 - The selection is a runtime setting. After a restart the loop is off; switch it back on with the
   same three modes (`POST /gold/automate`, or the Bot page).
 - No new rule was added: none passed, and the FOMC rule failed its test-period run.
+- **14 Dec 2026: intraday sessions are a choice.** Intraday trades London open alone unless other
+  sessions are ticked on the Bot page (`GOLD_INTRADAY_SESSIONS`). Seven more sessions can be added,
+  any number at once; each trades the first break of its own range. None of them passed (addendum
+  P); they are there because the owner asked for the choice, and each carries its figures.
 - **30 Nov 2026: stop-loss hits were labelled MANUAL** in the trade log. Decoded broker events carry
   the order type as a number, and the check used 6 (STOP_LIMIT) for STOP_LOSS_TAKE_PROFIT, which is
   4 (`closeReason`, `src/trades/trades.service.ts`). Fixed, and 11 old rows relabelled SL. The 12
@@ -617,6 +627,115 @@ seven untuned pairs. What decides is the trades a window adds outside 02:30-07:0
   Asian range), and keeping to it avoids paying costs on more trades that have none.
 - What does trade at other hours: swing and position have no window (a swing round runs every hour
   the market is open). Scalp has its own window (02:00-05:00) and is in no profile.
+
+### Other hours, each with a range of its own (addendum P, 14 Dec)
+
+The owner asked for the hours in which every instrument trades to be researched and extended.
+Addendum K had stretched the window of the one rule, and a break of the Asian range at 10:00 New
+York is a late trade of the London setup. What had not been measured is a session that trades the
+way London does: the first break of the range of the hours before it. Eight blocks cover the New
+York day. Each breaks the range of the six hours before its anchor and may enter for three hours
+from ten minutes after it. The EMA200(1h) filter, the minimum range, the stop and the target, the
+news blackouts, the Friday cutoff, the management and the costs are the rule's own. Every block is a
+full replay with stacking, on the four traded instruments and on the seven untuned pairs: 40 cells
+(8 blocks x 4 instruments, and each block on the four together), registered before the first run.
+
+| Block: range, entries (New York) | Entries in Bangkok (winter) | Fills a week | Training: mean R, t | Validation: mean R, t | Untuned pairs, training / validation |
+|---|---|---|---|---|---|
+| A18: 12:00-18:00, 18:10-21:00 | 06:10-09:00 | 3.5 | -0.054, -1.4 | -0.073, -1.2 | -0.087 (t -2.7) / -0.117 (t -2.4) |
+| A21: 15:00-21:00, 21:10-24:00 | 09:10-12:00 | 5.8 | -0.058, -1.8 | -0.057, -1.1 | -0.077 (t -2.7) / -0.095 (t -2.2) |
+| A00: 18:00-00:00, 00:10-03:00 | 12:10-15:00 | 6.1 | -0.029, -0.9 | -0.005, -0.1 | -0.057 (t -2.1) / -0.097 (t -2.3) |
+| A03: 21:00-03:00, 03:10-06:00 (the control) | 15:10-18:00 | 8.3 | -0.049, -1.9 | +0.042, +0.9 | -0.057 (t -2.5) / -0.097 (t -2.7) |
+| A06: 00:00-06:00, 06:10-09:00 | 18:10-21:00 | 4.6 | -0.085, -2.3 | -0.038, -0.7 | -0.099 (t -3.4) / -0.102 (t -2.2) |
+| A09: 03:00-09:00, 09:10-12:00 | 21:10-24:00 | 8.0 | +0.003, +0.1 | -0.013, -0.3 | -0.039 (t -1.7) / -0.100 (t -3.0) |
+| A12: 06:00-12:00, 12:10-15:00 | 00:10-03:00 | 3.5 | -0.065, -1.5 | -0.092, -1.5 | -0.046 (t -1.4) / -0.057 (t -1.1) |
+| A15: 09:00-15:00, 15:10-16:50 | 03:10-04:50 | 1.7 | -0.055, -0.9 | -0.098, -1.0 | -0.038 (t -0.8) / -0.188 (t -2.7) |
+| The rule as it trades (Asian range, 02:30-07:00) | 14:30-19:00 | 9.3 | -0.031, -1.2 | +0.051, +1.1 | |
+
+- **No block passed, on any instrument or on the four together, and none passed the training
+  years.** A cell needed a training mean above 0R at p < 0.05, then a validation mean above 0R after
+  the correction for 40 tests and at twice the spread, then the same sign on the untuned pairs. No
+  cell got past the first step. The test years were not read. The hours stay as they are.
+- **The single cells that look good do not hold.** USDJPY in A00 made +0.104R in training (p 0.066)
+  and -0.081R in validation. USDJPY in A06 made +0.207R in validation (p 0.039) after -0.153R in
+  training. EURUSD in A15 is +0.039R over the seven years on 141 fills.
+- **The control behaves.** A03 is nearly the live rule on a range three hours shorter, and it gives
+  nearly the live rule's figures. Before the blocks were run, the default settings reproduced the
+  replay of 3 Dec order for order (4,406 orders).
+- **What nine years can show.** The SD of a trade is 1.17R. One instrument in one block has about
+  340 training fills: only a mean above +0.10R a trade reaches p < 0.05. A block of four needs
+  +0.05R. A smaller edge would not be seen; nothing of that size is there.
+- **The block that costs least to add is the New York open (A09).** Over 2018-2024 it filled 8.2
+  times a week at -0.002R a trade on the four instruments, which is what the London open itself
+  makes (9.2 a week at -0.008R). It is the least bad block on GBPUSD (-0.007R) and XAUUSD
+  (-0.016R) and close to it on EURUSD (-0.004R) and USDJPY (+0.021R). The other blocks cost 0.02 to
+  0.07R a trade; on the untuned pairs every block is negative (-0.05 to -0.10R).
+- **The Asian range traded later in the day, by instrument** (a description; the replay of addendum
+  K to 16:50): 07:00-08:00 New York is the worst hour on EURUSD (-0.093R / -0.422R) and GBPUSD
+  (-0.242R / -0.733R, t -3.3 in validation). USDJPY 11:00-16:50 stands out in training (+0.331R,
+  t 2.9, 123 fills) and not in validation (+0.083R, 43 fills); it is one cut of sixteen.
+- **The spread is not what stands in the way.** In the bot's own archive (30 Oct - 3 Dec 2026, DEMO
+  feed) the median spread is 0.1-0.2 pip on the three pairs in every hour measured, below what the
+  replay charges, except the hour of the rollover (17:00 New York, 5-6 pips on GBPUSD and USDJPY).
+  Gold was never quoted in the archive outside 07:00-18:00 UTC: its cost in the Asia hours is
+  unmeasured.
+
+### Several sessions at once (addendum Q, 14 Dec)
+
+The owner asked for longer hours as a choice all the same: the hours as they are stay, the other
+sessions can be ticked, more than one at a time, and the bot has to act sensibly where two of them
+cover the same minute. This is the owner's choice, not a finding; by addendum P the default does not
+change. A session is a range and the hours in which its first break may be entered
+(`src/gold/domain/intraday-sessions.ts`). London open is the rule as it trades; the other seven are
+the blocks of addendum P under a name (A03 is left out: it is London open on another range).
+
+| Session | Range it breaks (New York) | Entries (New York) | Alone, 2018-2024: fills a week, mean R |
+|---|---|---|---|
+| Asia open | 12:00-18:00 | 18:10-21:00 | 3.7, -0.060 |
+| Asia midday | 15:00-21:00 | 21:10-24:00 | 5.9, -0.058 |
+| Pre-London | 18:00-00:00 | 00:10-03:00 | 6.2, -0.022 |
+| London open (the default) | the Asian range, 23:00-07:00 UTC | 02:30-07:00 | 9.2, -0.008 |
+| London midday | 00:00-06:00 | 06:10-09:00 | 4.5, -0.072 |
+| New York open | 03:00-09:00 | 09:10-12:00 | 8.2, -0.002 |
+| New York afternoon | 06:00-12:00 | 12:10-15:00 | 3.6, -0.073 |
+| New York close | 09:00-15:00 | 15:10-16:50 | 1.7, -0.067 |
+
+- **Where two sessions cover the same minute, London open keeps its hours.** Two pairs overlap:
+  Pre-London with London open (02:30-03:00) and London open with London midday (06:10-07:00). Four
+  rules were replayed with all three ticked: London keeps its hours ("classic"), the session that
+  opened first keeps the minute, the one that opened last takes over, or both ranges are read and a
+  break uses up that side in both. Against classic, by fill day, training / validation: first
+  +2.4R (p 0.46) / -8.9R, last +21.2R (p 0.15) / -8.0R, both +36.5R (p 0.09) / -2.9R. None is
+  better in training at p < 0.05 and none is better in validation. Classic stays: it is the one
+  that leaves the London hours and range as they have always been.
+- **A break is traded once per side per range,** so a move is not entered twice. London open counts
+  per UTC day, as before; every other session counts per range of its own.
+- **Sessions share the account's guards.** The positions cap per instrument, the cooldown after a
+  loss, the duplicate guard and the one waiting order per mode and instrument are one set for all
+  sessions. Next to both its neighbours London open filled 2,353 times in training instead of
+  2,414, at -0.036R instead of -0.031R: nearly, not exactly, what it trades alone.
+- **Sessions that do not touch cost what they cost alone.** Training / validation, four instruments:
+
+| Sessions ticked | Fills a week | Mean R (t) | Sum | The same sessions alone, added up | Untuned pairs |
+|---|---|---|---|---|---|
+| London open | 9.3 / 9.1 | -0.031 (-1.2) / +0.051 (+1.1) | -74.8R / +48.6R | | -0.036 / -0.085 (t -2.6) |
+| London + New York open | 17.2 / 17.6 | -0.016 (-0.8) / +0.020 (+0.6) | -73.5R / +36.7R | -68.0R / +36.6R | -0.036 (t -2.2) / -0.092 (t -3.7) |
+| Asia + London + New York open | 20.5 / 21.5 | -0.023 (-1.2) / +0.001 (0.0) | -122.9R / +2.8R | -117.6R / +6.0R | -0.045 (t -3.0) / -0.098 (t -4.2) |
+| Pre-London + London + London midday | 17.6 / 17.4 | -0.049 (-2.3) / +0.017 (+0.5) | -226.8R / +31.1R | | |
+| All eight | 38.6 / 40.2 | -0.042 (-2.6) / -0.026 (-1.0) | -423.3R / -109.4R | -435.0R / -105.1R | -0.051 (t -3.8) / -0.096 (t -4.5) |
+
+- **What a choice costs, 2018-2024.** London open alone: 9.2 fills a week, -26R in seven years.
+  With New York open: 17.3 a week, -37R, so about twice the trades at the same result per trade
+  (about 0R). With Asia open as well: 20.8 a week, -120R. London with its two neighbours: 17.5 a
+  week, -196R. All eight: 39 a week, -533R, with 9% fewer fills than the eight alone added up
+  (Pre-London yields 02:30-03:00 to London open, where most of its breaks come). On the untuned pairs every bundle loses 0.04-0.10R a trade. None of this is an
+  edge: more sessions give more trades, each at about the figure on its label, and a wider spread
+  of outcomes over a year in both directions.
+- **In the bot:** `GOLD_INTRADAY_SESSIONS` (default `london`), the "Intraday sessions" list on the
+  Bot page while the loop is stopped, `sessions` in the Start request, `strategy.sessions` in a
+  saved profile. A profile strategy without sessions sets London open. The round, the AI's
+  briefing, the trade record and the schedule dialog name the session; the first break is counted
+  per session. No profile and no default was changed.
 
 ### A day without a trade (addendum L, 8 Dec)
 

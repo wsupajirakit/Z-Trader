@@ -62,3 +62,10 @@ export function aiLine(
 export function summaryOf(dec: GoldDecision): string {
   return dec.analysis_summary ?? dec.analysis_summary_th ?? '';
 }
+
+/** "−0.07R", "0.00R": the mean result of a fill, to two places */
+export function meanR(r: number): string {
+  const v = Math.round(r * 100) / 100;
+  if (v === 0) return '0.00R';
+  return `${v > 0 ? '+' : '−'}${Math.abs(v).toFixed(2)}R`;
+}

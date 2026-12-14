@@ -87,6 +87,30 @@ describe('trade-window chip', () => {
     expect(within(bkk).getAllByText('Daily 05:10')).toHaveLength(3); // position 22:10 UTC
   });
 
+  it('the schedule names every intraday session picked for the loop, with the hours each one trades', async () => {
+    at(TRADE_WINDOWS_AT);
+    const data = tradeWindows();
+    const eur = data.instruments.find((i) => i.key === 'EURUSD');
+    if (!eur) throw new Error('fixture: no EURUSD');
+    eur.session.intraday_sessions = [
+      { key: 'london', name: 'London open', from: 150, to: 420 },
+      { key: 'new-york-open', name: 'New York open', from: 550, to: 720 },
+    ];
+    stubFetch({ 'GET /api/dashboard/trade-windows': data });
+    renderCard(<TradeWindowChip />, 'viewer');
+    await userEvent.click(await screen.findByTestId('trade-window-chip'));
+    const d = within(
+      await screen.findByRole('dialog', { name: /Trade windows/ }),
+    );
+    expect(
+      d.getByRole('columnheader', { name: 'Intraday sessions' }),
+    ).toBeInTheDocument();
+    // New York in winter is 12 hours behind Bangkok: 09:10–12:00 ET = 21:10–00:00
+    expect(d.getByText('21:10–00:00 New York open')).toBeInTheDocument();
+    expect(d.getByText('14:30–19:00 London open')).toBeInTheDocument();
+    expect(d.getByText('09:10–12:00 ET')).toBeInTheDocument();
+  });
+
   it('renders nothing until the server answers', () => {
     stubFetch({});
     renderCard(<TradeWindowChip />, 'viewer');

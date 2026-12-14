@@ -276,6 +276,7 @@ Every key is listed and commented in [.env.example](.env.example). The ones that
 | `GOLD_AUTOMATE_ENABLED` | `false` | start the loop at boot |
 | `GOLD_RESUME_LOOP` | `false` | `true`: a loop that was running when the service stopped runs again when it comes back, and one that was stopped stays stopped (the state is in `loop-state.json` beside the settings file). For a server; a restart there happens with nobody at the dashboard. Read from the environment only |
 | `GOLD_INSTRUMENTS`, `GOLD_MODES`, `TRADE_INSTRUMENT` | | what to trade |
+| `GOLD_INTRADAY_SESSIONS` | `london` | the sessions intraday trades in, comma-separated: `london` (the Asian-range break, 02:30-07:00 New York) and any of `asia-open`, `asia-midday`, `pre-london`, `london-midday`, `new-york-open`, `new-york-afternoon`, `new-york-close`, each breaking the range of the six hours before it. Also on the Bot page. Longer hours are more trades, not an edge: see [docs/strategy-research.md](docs/strategy-research.md), addenda P and Q |
 | `GOLD_RISK_USD_PER_TRADE`, `GOLD_DAILY_MAX_LOSS_USD`, `GOLD_MAX_OPEN_POSITIONS*`, `GOLD_MAX_LOT*` | | risk limits (also editable from the dashboard) |
 | `GOLD_SCALP_FLAT_ET` | `16:50` | New York time at which a scalp position is closed on the day it was opened; `off` = no time exit |
 | `GOLD_EXIT_SCALP` / `_INTRADAY` / `_SWING` / `_POSITION` | unset | exit shape of a mode, `<target>:<stop>` in multiples of the rule's stop distance (`0.5:2`). More winning trades, not more profit: see [docs/strategy-research.md](docs/strategy-research.md) |

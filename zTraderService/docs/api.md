@@ -175,7 +175,7 @@ These are the same handlers that used to live under `/ui/api/*`. Only the prefix
 | POST | `/api/dashboard/settings` | operator | partial settings (risk limits, `ai_mode` off/assist/lead/ai_only, `ai_model`, `ai_thinking`, `ai_strictness` normal/strict/very_strict/maximum, `ai_gate`, and the order rules below) |
 | POST | `/api/dashboard/daily-stop/reset` | operator | |
 | POST | `/api/dashboard/ai/reset-calls` | operator | |
-| POST | `/api/dashboard/automate` | operator | `{ enabled, modes?, instruments? }` |
+| POST | `/api/dashboard/automate` | operator | `{ enabled, modes?, instruments?, sessions? }` (`sessions`: the intraday sessions, names from `intraday_session_options` of the status; left out = as selected) |
 | POST | `/api/dashboard/run` | operator | `{ mode, force? }` |
 | POST | `/api/dashboard/analyze` | operator | `{ mode, force? }` |
 | POST | `/api/dashboard/confirm` | operator | `{ mode, id }` |
@@ -276,7 +276,7 @@ surrounding whitespace and must then be at least 32 characters. The key is compa
   most 64 characters. The header is informational: the API key is what authenticates. Bodies over 4 KB
   are recorded by size only.
 - `/gold/*` bodies use the same DTOs as `/api/dashboard/*`: `{ mode?, force?, symbol? }` for `run` and
-  `claude/analyze`, `{ enabled, modes?, instruments? }` for `automate`, `{ symbol }` for `instrument`,
+  `claude/analyze`, `{ enabled, modes?, instruments?, sessions? }` for `automate`, `{ symbol }` for `instrument`,
   `{ mode?, id }` for `claude/confirm`, `{ mode?, id, reason? }` for `claude/reject`. Unknown fields,
   modes or instruments are a `400` (they used to be dropped silently in `automate`). Settings are
   all-or-nothing: one invalid field is a `400` and nothing is applied.

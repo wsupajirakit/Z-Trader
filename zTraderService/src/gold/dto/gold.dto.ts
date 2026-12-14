@@ -21,9 +21,11 @@ import {
 } from 'class-validator';
 import type { GoldMode } from '../data/gold-data.service';
 import { INSTRUMENT_KEYS, MODE_KEYS } from '../domain/instruments';
+import { INTRADAY_SESSION_KEYS } from '../domain/intraday-sessions';
 
 export const VALID_MODES: readonly GoldMode[] = MODE_KEYS;
 export const VALID_INSTRUMENTS: readonly string[] = INSTRUMENT_KEYS;
+export const VALID_SESSIONS: readonly string[] = INTRADAY_SESSION_KEYS;
 
 type TransformArg = { value: unknown };
 const upper = ({ value }: TransformArg) => (typeof value === 'string' ? value.toUpperCase() : value);
@@ -62,6 +64,14 @@ export class AutomateDto {
     @ArrayMaxSize(VALID_INSTRUMENTS.length)
     @IsIn(VALID_INSTRUMENTS, { each: true })
     instruments?: string[];
+
+    /** the intraday sessions to trade (domain/intraday-sessions.ts); not sent = keep the current selection */
+    @IsOptional()
+    @Transform(lowerList)
+    @IsArray()
+    @ArrayMaxSize(VALID_SESSIONS.length)
+    @IsIn(VALID_SESSIONS, { each: true })
+    sessions?: string[];
 }
 
 export class RunDto {

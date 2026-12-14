@@ -4,6 +4,7 @@ import { GoldMode } from '../data/gold-data.service';
 import { EnrichedBar } from '../domain/indicators';
 import { INTERVAL_MS } from '../domain/gold-modes';
 import { InstrumentProfile, XAUUSD_PROFILE, fmtPrice, roundPrice, seriesKey } from '../domain/instruments';
+import { ASIAN_RANGE, rangeWindow, type RangeSpec } from '../domain/intraday-sessions';
 import { errorMessage } from '../../common/utils/errors';
 
 /**
@@ -41,6 +42,9 @@ interface Ctx {
     notes: string[]; // running Thai commentary for the summary
     compScore: number; // -3..+3 (positive = supports longs on the instrument)
     compNotes: string[];
+    /** intraday: the range whose break is traded and what a reason calls it */
+    range: RangeSpec;
+    rangeName: string;
 }
 
 /* ════════════════════════════════════════════════════════════════════════
@@ -157,6 +161,15 @@ export const TA_TUNING = {
     scalpBreakSlAtr: 4,
     // ---- intraday #2: Asian-range break on 15m ----
     /**
+     * The range intraday #2 breaks: where it ends (minutes of the UTC day, or of the New York day
+     * when the clock is 'ny') and how many hours it covers. The Asian range is the eight hours to
+     * 07:00 UTC. Research settings (tools/research/plan.md, addendum P: the same rule on the range
+     * before other hours of the day); the live rule runs on the defaults.
+     */
+    intradayRangeClock: 'utc' as 'utc' | 'ny',
+    intradayRangeEndMin: 7 * 60,
+    intradayRangeHours: 8,
+    /**
      * Require the 1h EMA20/EMA50 to point the way of the break. Off since Nov 2026: with it 321
      * trades made +0.11R each, without it 409 trades made +0.10R each — it removed a quarter of
      * the trades and no losses. A break against the 1h EMAs is now traded at half size.
@@ -200,6 +213,8 @@ export const TA_TUNING = {
 };
 const T = TA_TUNING;
 
+export { ASIAN_RANGE, rangeWindow, type RangeSpec };
+
 /**
  * The companion score in steps of 0.5, between -3 and +3. Halves round away from zero on both
  * sides. `Math.round(score * 2) / 2` alone rounds halves upward, so +0.75 became +1 while -0.75
@@ -219,7 +234,14 @@ export class GoldTaService {
     analyze(
         mode: GoldMode,
         series: Record<string, EnrichedBar[]>,
-        opts: { rrMin: number; sizeCap: GoldSize | null; profile?: InstrumentProfile },
+        opts: {
+            rrMin: number;
+            sizeCap: GoldSize | null;
+            profile?: InstrumentProfile;
+            /** intraday: the session's range and its name in a reason; left out = the Asian range (London open) */
+            range?: RangeSpec;
+            rangeName?: string;
+        },
     ): GoldDecision {
         const p = opts.profile ?? XAUUSD_PROFILE;
         const ctx: Ctx = {
@@ -231,6 +253,12 @@ export class GoldTaService {
             notes: [],
             compScore: 0,
             compNotes: [],
+            range: opts.range ?? {
+                clock: T.intradayRangeClock,
+                endMin: T.intradayRangeEndMin,
+                hours: T.intradayRangeHours,
+            },
+            rangeName: opts.rangeName ?? 'Asian range',
         };
         this.scoreCompanions(ctx);
 
@@ -473,10 +501,14 @@ export class GoldTaService {
         if (m15.length < 60 || h1.length < 60) return this.noTrade('Not enough 15m/1h data');
 
         const now = Date.now();
-        const range = this.asianRange(m15, now);
+        const range = this.asianRange(m15, now, ctx.range);
+        const named = ctx.rangeName;
+        const classic = named === 'Asian range';
         if (!range)
             return this.noTrade(
-                'Asian range for today is not complete yet (before 14:00 BKK) — wait for London (intraday #1)',
+                classic
+                    ? 'Asian range for today is not complete yet (before 14:00 BKK) — wait for London (intraday #1)'
+                    : `The ${named} is not complete yet — no break to trade`,
             );
         const { hi: rH, lo: rL } = range;
         const width = rH - rL;
@@ -484,16 +516,16 @@ export class GoldTaService {
         const atrH = L1.atr14;
         const price = this.livePrice(ctx, [seriesKey(ctx.p, '15m'), seriesKey(ctx.p, '1h')]);
         ctx.notes.push(
-            `Asian range ${this.f(ctx, rL)}–${this.f(ctx, rH)} (width ${this.f(ctx, width)}) · 1H EMA20 ${this.f(ctx, L1.ema20)} vs EMA50 ${this.f(ctx, L1.ema50)}`,
+            `${classic ? named : `The ${named}`} ${this.f(ctx, rL)}–${this.f(ctx, rH)} (width ${this.f(ctx, width)}) · 1H EMA20 ${this.f(ctx, L1.ema20)} vs EMA50 ${this.f(ctx, L1.ema50)}`,
         );
 
         if (width < T.intradayMinRangeAtr * atrH)
             return this.noTrade(
-                `Asian range abnormally narrow (${this.f(ctx, width)} < ${T.intradayMinRangeAtr}×ATR1h) — breakout unreliable`,
+                `${classic ? named : `The ${named}`} abnormally narrow (${this.f(ctx, width)} < ${T.intradayMinRangeAtr}×ATR1h) — breakout unreliable`,
             );
         if (width > T.intradayMaxRangeAtr * atrH)
             return this.noTrade(
-                `Asian range already wide (${this.f(ctx, width)} > ${T.intradayMaxRangeAtr}×ATR1h) — little room left for a break to run`,
+                `${classic ? named : `The ${named}`} already wide (${this.f(ctx, width)} > ${T.intradayMaxRangeAtr}×ATR1h) — little room left for a break to run`,
             );
         const bull = L1.ema20 > L1.ema50;
 
@@ -514,7 +546,7 @@ export class GoldTaService {
 
         if (!brokeUpBar && !brokeDnBar) {
             return this.noTrade(
-                'No 15m bar has closed outside the Asian range yet — wait for a break confirmed by a closed bar first (avoid false breakout)',
+                `No 15m bar has closed outside the ${named} yet — wait for a break confirmed by a closed bar first (avoid false breakout)`,
             );
         }
         const brokeUp = brokeUpBar && !brokeDnBar ? true : brokeDnBar && !brokeUpBar ? false : price > (rH + rL) / 2;
@@ -998,12 +1030,14 @@ export class GoldTaService {
     }
 
     /** Asian session today: 23:00 UTC (prev day) – 07:00 UTC; needs the full window closed */
-    private asianRange(bars: EnrichedBar[], now: number): { hi: number; lo: number } | null {
-        const d = new Date(now);
-        const utcMin = d.getUTCHours() * 60 + d.getUTCMinutes();
-        if (utcMin < 7 * 60 + 10) return null; // range not complete yet (before 14:10 ไทย)
-        const end = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 7, 0, 0);
-        const start = end - 8 * 3_600_000;
+    private asianRange(
+        bars: EnrichedBar[],
+        now: number,
+        spec: RangeSpec = ASIAN_RANGE,
+    ): { hi: number; lo: number } | null {
+        const span = rangeWindow(now, spec);
+        if (!span) return null; // range not complete yet (the Asian range: before 14:10 ไทย)
+        const { start, end } = span;
         const win = bars.filter((b) => b.ts >= start && b.ts < end);
         if (win.length < 10) return null;
         return { hi: Math.max(...win.map((b) => b.high)), lo: Math.min(...win.map((b) => b.low)) };

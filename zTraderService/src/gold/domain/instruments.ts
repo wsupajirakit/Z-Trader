@@ -43,7 +43,13 @@ export interface ScalpTargets {
 /** หน้าต่างเวลาเป็นนาที ET (0–1439) — ใช้ New York time เพื่อรอด DST */
 export interface SessionSpec {
     scalpWindows: Array<[number, number]>;
+    /** entries of the London-open session, the intraday rule as it has always traded */
     intradayWindow: [number, number];
+    /**
+     * Entries of the intraday sessions the loop has selected (domain/intraday-sessions.ts), merged
+     * and in clock order. Left out = London open alone, i.e. `intradayWindow`.
+     */
+    intradayWindows?: Array<[number, number]>;
     blackouts: Array<{ from: number; to: number; label_th: string }>;
     /** นาที ET วันศุกร์ที่งดไม้ใหม่ (null = ไม่งด) */
     fridayCutoff: number | null;
@@ -183,6 +189,9 @@ export function isInstrumentKey(v: string | undefined | null): v is InstrumentKe
 // The nine-year replay says the same for intraday (docs/strategy-research.md, addendum K, 3 Dec
 // 2026): to 08:00, to 11:00, the whole New York day and New York alone were tried, and every wider
 // window only added trades at -0.02 to -0.13R each; a window to 05:00 was not supported either.
+// Other hours with a range of their own (the six hours before each session, addendum P, 14 Dec
+// 2026) did not pass either: no block of the day on any instrument. They are an option of the loop
+// (intraday-sessions.ts, GOLD_INTRADAY_SESSIONS); intradayWindow below stays the London open.
 const XAU_SESSION: SessionSpec = {
     scalpWindows: [[2 * 60, 5 * 60]], // London open 02-05 ET
     intradayWindow: [150, 7 * 60], // 02:30–07:00 ET

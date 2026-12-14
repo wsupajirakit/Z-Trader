@@ -98,6 +98,8 @@ export function classifyOutcome(outcome: string): RoundClass {
         return { kind: 'over_budget', label: 'the stop is too wide for the risk budget, even at the smallest lot' };
     if (is(/one breakout trade per side per day/))
         return { kind: 'order_skipped', label: 'the break of this side was already traded today' };
+    if (is(/one breakout trade per side per session/))
+        return { kind: 'order_skipped', label: 'the break of this side was already traded in this session' };
     if (is(/the same setup is already working/))
         return { kind: 'order_skipped', label: 'the same order is already working' };
     if (is(/not chasing/)) return { kind: 'order_skipped', label: 'price had already run past the entry (not chased)' };

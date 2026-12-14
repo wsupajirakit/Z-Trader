@@ -11,7 +11,7 @@ const assert = require('node:assert/strict');
 const path = require('path');
 
 const DIST = path.join(__dirname, '..', 'dist');
-const { GoldTaService, TA_TUNING } = require(path.join(DIST, 'gold/analysis/gold-ta.service'));
+const { GoldTaService, TA_TUNING, rangeWindow, ASIAN_RANGE } = require(path.join(DIST, 'gold/analysis/gold-ta.service'));
 const { enrich } = require(path.join(DIST, 'gold/domain/indicators'));
 const { INSTRUMENTS } = require(path.join(DIST, 'gold/domain/instruments'));
 
@@ -176,3 +176,32 @@ test('the measured rule values are the defaults', () => {
     assert.equal(TA_TUNING.swingCapAtLeg, false, 'swing aims through the leg extreme');
 });
 
+
+test('the range the break is measured against: the Asian session by default, any New York clock window by setting', () => {
+    const utc = (...a) => Date.UTC(...a);
+    // default: the eight hours to 07:00 UTC, usable ten minutes after it has closed
+    assert.deepEqual(ASIAN_RANGE, { clock: 'utc', endMin: 420, hours: 8 });
+    assert.deepEqual(
+        { clock: TA_TUNING.intradayRangeClock, endMin: TA_TUNING.intradayRangeEndMin, hours: TA_TUNING.intradayRangeHours },
+        ASIAN_RANGE,
+        'intraday #2 trades the Asian range unless told otherwise',
+    );
+    assert.deepEqual(rangeWindow(NOW, ASIAN_RANGE), { start: ASIA_START, end: ASIA_END });
+    assert.equal(rangeWindow(utc(2026, 10, 11, 7, 9), ASIAN_RANGE), null, 'not before 07:10 UTC');
+    assert.deepEqual(rangeWindow(utc(2026, 10, 11, 7, 10), ASIAN_RANGE), { start: ASIA_START, end: ASIA_END });
+
+    // New York clock, six hours to 09:00: winter (UTC-5) and summer (UTC-4) give different UTC hours
+    const ny9 = { clock: 'ny', endMin: 540, hours: 6 };
+    assert.deepEqual(rangeWindow(utc(2026, 10, 11, 14, 15), ny9), { start: utc(2026, 10, 11, 8, 0), end: utc(2026, 10, 11, 14, 0) });
+    assert.deepEqual(rangeWindow(utc(2026, 6, 15, 13, 15), ny9), { start: utc(2026, 6, 15, 7, 0), end: utc(2026, 6, 15, 13, 0) });
+    assert.equal(rangeWindow(utc(2026, 10, 11, 14, 9), ny9), null, 'not before 09:10 New York');
+    assert.equal(rangeWindow(utc(2026, 10, 11, 9, 0), ny9), null, 'earlier in the New York day there is no range yet');
+
+    // a range that ends at New York midnight starts the evening before
+    const ny0 = { clock: 'ny', endMin: 0, hours: 6 };
+    assert.deepEqual(rangeWindow(utc(2026, 10, 11, 5, 30), ny0), { start: utc(2026, 10, 10, 23, 0), end: utc(2026, 10, 11, 5, 0) });
+    // and one that ends at 21:00 serves the rest of that New York evening only
+    const ny21 = { clock: 'ny', endMin: 1260, hours: 6 };
+    assert.deepEqual(rangeWindow(utc(2026, 10, 12, 4, 50), ny21), { start: utc(2026, 10, 11, 20, 0), end: utc(2026, 10, 12, 2, 0) });
+    assert.equal(rangeWindow(utc(2026, 10, 12, 5, 5), ny21), null, 'after New York midnight a new day starts');
+});

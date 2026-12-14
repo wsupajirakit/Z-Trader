@@ -35,6 +35,20 @@ import {
     type GateItem,
 } from './domain/session-gate';
 import { modeNow, strips, type ModeNow, type Strip } from './domain/trade-schedule';
+import {
+    DEFAULT_INTRADAY_SESSIONS,
+    INTRADAY_SESSION_KEYS,
+    INTRADAY_SESSIONS,
+    LONDON,
+    breakPeriod,
+    parseIntradaySessions,
+    sessionAt,
+    sessionSlices,
+    sessionWindow,
+    withIntradaySessions,
+    type IntradaySession,
+    type IntradaySessionKey,
+} from './domain/intraday-sessions';
 import { OnEvent } from '@nestjs/event-emitter';
 import { GoldAiService, GoldDecision, GoldSize } from './ai/gold-ai.service';
 import { GoldGeminiService, GoldAiAssist, GoldAiProposal } from './ai/gold-gemini.service';
@@ -196,9 +210,13 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
     private lastSpotResubAt = new Map<string, number>(); // key = instrument -> last resubscribe attempt (throttle per instrument)
     // นับ scalp ต่อวัน แยกตามตราสาร (key = instrument)
     private scalpCount = new Map<string, { day: string; count: number }>();
-    /** breakout trades (playbook "#2") already placed today: `${instrument}:${mode}:${side}` -> UTC day */
+    /**
+     * Breakout trades (playbook "#2") already placed: `${instrument}:${mode}:${side}` -> the period
+     * the break belongs to. The Asian range: the UTC day. Another intraday session: its range, and
+     * the key ends with `:${session}` (breakKey / breakPeriod).
+     */
     private breakoutDone = new Map<string, string>();
-    /** first range-break signal of the day per `${instrument}:${mode}:${side}`, from loop rounds: day + time */
+    /** first range-break signal of that period per key, from loop rounds: period + time */
     private breakoutSignalled = new Map<string, { day: string; at: string }>();
     // สมัครรับราคาสดของหลายตราสารพร้อมกันได้ (loop วนหลายตราสาร) — key = instrument key
     private spotSubscribed = new Map<string, boolean>();
@@ -216,6 +234,10 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
     // runtime overrides (from POST /gold/automate) — null = follow env
     private runtimeEnabled: boolean | null = null;
     private runtimeModes: GoldMode[] | null = null;
+    /** the intraday sessions picked at runtime; null = the saved setting (GOLD_INTRADAY_SESSIONS), else London open */
+    private runtimeSessions: IntradaySessionKey[] | null = null;
+    /** an instrument's session rules with the hours of the selected intraday sessions, per selection */
+    private scheduledCache = new Map<string, InstrumentProfile>();
     private runtimeInstruments: string | null = null; // comma-separated keys, null = only the active instrument
     /** orders this process sent, by uuid: what the send used up, until the broker has had time to refuse it */
     private sentOrders = new Map<string, SentOrder & { key: string; mode: GoldMode }>();
@@ -1015,15 +1037,23 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             if (fs.existsSync(f)) {
                 const raw = JSON.parse(fs.readFileSync(f, 'utf8')) as Record<string, unknown> | null;
                 const today = new Date().toISOString().slice(0, 10);
+                const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+                // the UTC day of the Asian range, or "<session>@<end of its range>": such a range
+                // ended at most a few hours ago and may lie in yesterday's UTC date
+                const current = (v: unknown): v is string =>
+                    v === today ||
+                    (typeof v === 'string' &&
+                        /^[a-z-]+@\d{4}-\d{2}-\d{2}/.test(v) &&
+                        [today, yesterday].includes(v.slice(v.indexOf('@') + 1, v.indexOf('@') + 11)));
                 const entries = (v: unknown): Array<[string, unknown]> =>
                     v && typeof v === 'object' && !Array.isArray(v) ? Object.entries(v) : [];
                 for (const [k, v] of entries(raw?.breakout_signalled)) {
                     const e = v as { day?: unknown; at?: unknown } | null;
-                    if (e?.day === today && typeof e.at === 'string' && /^\d{2}:\d{2}$/.test(e.at))
-                        this.breakoutSignalled.set(k, { day: today, at: e.at });
+                    if (current(e?.day) && typeof e?.at === 'string' && /^\d{2}:\d{2}$/.test(e.at))
+                        this.breakoutSignalled.set(k, { day: e.day, at: e.at });
                 }
                 for (const [k, v] of entries(raw?.breakout_done)) {
-                    if (v === today) this.breakoutDone.set(k, today);
+                    if (current(v)) this.breakoutDone.set(k, v);
                 }
                 for (const [k, v] of entries(raw?.scalp_count)) {
                     const e = v as { day?: unknown; count?: unknown } | null;
@@ -1477,6 +1507,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                 exit: this.exitShapeFor(mode) ? this.cfg(`GOLD_EXIT_${mode.toUpperCase()}`, '').trim() : null,
                 cancel_stale: this.cancelStaleModes().includes(mode),
                 max_wait_min: this.maxWaitMin(mode),
+                ...(mode === 'intraday' && this.scheduled(p) !== p ? { sessions: this.intradaySessions() } : {}),
             },
             engine: this.engine(),
             data_source: this.configService.get<string>('GOLD_DATA_SOURCE', 'local').toLowerCase(),
@@ -1676,27 +1707,52 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
      * runtime start/stop from the dashboard — overrides env until restart
      * @param instruments ตราสารที่ loop จะวนเทรด — ไม่ส่งมา/ว่าง = คงค่าเดิม (default = ตัว active เดียว)
      */
-    setAutomate(enabled: boolean, modes?: GoldMode[], instruments?: string[]) {
+    setAutomate(enabled: boolean, modes?: GoldMode[], instruments?: string[], sessions?: string[]) {
         demoContext.assertNotDemo('Starting or stopping the loop');
+        // an unknown session name stops here, before the loop is switched
+        const picked = this.checkedSessions(sessions);
         this.runtimeEnabled = enabled;
-        this.select(modes, instruments);
+        this.select(modes, instruments, picked);
         this.persistLoopState(enabled);
         this.logger.log(
             `automate ${enabled ? 'STARTED' : 'STOPPED'} ` +
                 `(modes: ${this.enabledModes().join(', ')} · instruments: ${this.enabledInstruments()
                     .map((p) => p.key)
-                    .join(', ')})`,
+                    .join(', ')}${this.sessionsNote()})`,
         );
         return this.getStatus();
     }
 
-    /** true when the loop's selection is exactly these modes and instruments */
-    selectionIs(modes: readonly string[], instruments: readonly string[]): boolean {
+    /** true when the loop's selection is exactly these modes, instruments and intraday sessions (London open when none are named) */
+    selectionIs(
+        modes: readonly string[],
+        instruments: readonly string[],
+        sessions: readonly string[] = DEFAULT_INTRADAY_SESSIONS,
+    ): boolean {
         const key = (list: readonly string[]) => [...new Set(list.map((x) => x.trim().toUpperCase()))].sort().join(',');
         return (
             key(this.enabledModes()) === key(modes) &&
-            key(this.enabledInstruments().map((p) => p.key)) === key(instruments)
+            key(this.enabledInstruments().map((p) => p.key)) === key(instruments) &&
+            key(this.intradaySessions()) === key(sessions)
         );
+    }
+
+    /** the session names of a request in day order; undefined when none were sent */
+    private checkedSessions(sessions?: readonly string[]): IntradaySessionKey[] | undefined {
+        if (!sessions?.length) return undefined;
+        const picked = parseIntradaySessions(sessions);
+        if (!picked) {
+            throw new DomainError(`sessions must be names from: ${INTRADAY_SESSION_KEYS.join(', ')}`);
+        }
+        return picked;
+    }
+
+    /** " · intraday sessions: London open, New York open" when intraday is among the modes */
+    private sessionsNote(): string {
+        if (!this.enabledModes().includes('intraday')) return '';
+        return ` · intraday sessions: ${this.intradaySessions()
+            .map((k) => INTRADAY_SESSIONS[k].name)
+            .join(', ')}`;
     }
 
     /**
@@ -1755,14 +1811,14 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
      * profile that carries a strategy sets it through here. Refused while the loop runs: what a
      * running loop trades changes only by stopping it first.
      */
-    setSelection(modes: GoldMode[], instruments: string[]) {
+    setSelection(modes: GoldMode[], instruments: string[], sessions?: string[]) {
         demoContext.assertNotDemo('Changing what the loop trades');
         if (this.isEnabled()) throw new DomainError('Stop the loop before changing what it trades');
-        this.select(modes, instruments);
+        this.select(modes, instruments, this.checkedSessions(sessions));
         this.logger.log(
             `loop selection set (modes: ${this.enabledModes().join(', ')} · instruments: ${this.enabledInstruments()
                 .map((p) => p.key)
-                .join(', ')}) — the loop stays off`,
+                .join(', ')}${this.sessionsNote()}) — the loop stays off`,
         );
         return this.getStatus();
     }
@@ -1774,19 +1830,21 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
      * GOLD_RESUME_LOOP is on (see resumeLoop).
      * An empty list means "not given": the selection stays as it is.
      */
-    private select(modes?: GoldMode[], instruments?: string[]) {
+    private select(modes?: GoldMode[], instruments?: string[], sessions?: IntradaySessionKey[]) {
         const before = this.watchedPairs();
         const m = (modes ?? []).filter((x) => x in MODE_CFG);
         if (m.length) this.runtimeModes = m;
         const keys = (instruments ?? []).map((k) => String(k).trim().toUpperCase()).filter((k) => isInstrumentKey(k));
         if (keys.length) this.runtimeInstruments = keys.join(',');
+        if (sessions?.length) this.runtimeSessions = sessions;
         // what the loop stops looking at: its waiting orders are taken away at the next look at the broker
         const after = new Set(this.watchedPairs());
         for (const pair of before) if (!after.has(pair)) (this.deselected ??= new Set()).add(pair);
         // a service built outside the app (unit tests) never writes the settings file
-        if (!this.settingsLoaded || (!m.length && !keys.length)) return;
+        if (!this.settingsLoaded || (!m.length && !keys.length && !sessions?.length)) return;
         if (m.length) this.overrides.set('GOLD_MODES', m.join(','));
         if (keys.length) this.overrides.set('GOLD_INSTRUMENTS', keys.join(','));
+        if (sessions?.length) this.overrides.set('GOLD_INTRADAY_SESSIONS', sessions.join(','));
         this.persistOverrides();
     }
 
@@ -2304,6 +2362,79 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
     }
 
     /**
+     * The intraday sessions the loop trades, in day order: picked on the Bot page or by a risk
+     * profile, else GOLD_INTRADAY_SESSIONS, else London open alone (domain/intraday-sessions.ts).
+     */
+    intradaySessions(): IntradaySessionKey[] {
+        if (this.runtimeSessions?.length) return this.runtimeSessions;
+        return (
+            parseIntradaySessions(this.cfgOr('GOLD_INTRADAY_SESSIONS', DEFAULT_INTRADAY_SESSIONS.join(','))) ?? [
+                ...DEFAULT_INTRADAY_SESSIONS,
+            ]
+        );
+    }
+
+    /**
+     * Every intraday session there is to pick from, in the order of a trading day: its hours on the
+     * instrument (New York minutes), the range it breaks and what it made alone in the replay.
+     */
+    intradaySessionOptions(p: InstrumentProfile = this.profile) {
+        return INTRADAY_SESSION_KEYS.map((k) => {
+            const x = INTRADAY_SESSIONS[k];
+            const [from, to] = sessionWindow(k, p.session);
+            return {
+                key: k,
+                name: x.name,
+                range: x.rangeName,
+                from,
+                to,
+                fills_per_week: x.measured.fillsPerWeek,
+                mean_r: x.measured.meanR,
+            };
+        });
+    }
+
+    /** the instrument with the intraday hours of the selected sessions: what the session gate and the schedule read */
+    private scheduled(p: InstrumentProfile): InstrumentProfile {
+        const picked = this.intradaySessions();
+        if (picked.length === 1 && picked[0] === LONDON) return p;
+        const key = `${p.key}|${picked.join(',')}`;
+        const cache = (this.scheduledCache ??= new Map());
+        let out = cache.get(key);
+        if (!out) {
+            out = { ...p, session: withIntradaySessions(p.session, picked) };
+            cache.set(key, out);
+        }
+        return out;
+    }
+
+    /** the session that trades intraday on this instrument at `now`; null outside every selected session */
+    private intradaySessionAt(p: InstrumentProfile, now: Date = new Date()): IntradaySession | null {
+        return sessionAt(this.intradaySessions(), p.session, etParts(now).min);
+    }
+
+    /**
+     * Where the first break of a side is remembered. The Asian range (scalp, and intraday in the
+     * London-open session): the UTC day, as it has always been. Another intraday session: its
+     * range, which may lie across two UTC days, under a key of its own.
+     */
+    private breakSlot(
+        p: InstrumentProfile,
+        mode: GoldMode,
+        side: string,
+        now: Date = new Date(),
+    ): { key: string; period: string; session: IntradaySession | null } {
+        const key = `${p.key}:${mode}:${side}`;
+        const day = { key, period: now.toISOString().slice(0, 10), session: null };
+        // London open alone (the default): the UTC day whatever the clock says, exactly as before
+        const selected = this.intradaySessions();
+        if (mode !== 'intraday' || (selected.length === 1 && selected[0] === LONDON)) return day;
+        const session = this.intradaySessionAt(p, now);
+        if (!session || session.key === LONDON) return day;
+        return { key: `${key}:${session.key}`, period: breakPeriod(session, now.getTime()), session };
+    }
+
+    /**
      * โหมดที่ "ตราสารนี้" เทรดได้จริง = โหมดที่เปิดไว้ ∩ โหมดที่ตราสารรองรับ
      *
      * ทองถูกจำกัดไว้ที่ scalp/intraday เพราะไม้ต่ำสุด 0.01 lot ของทองเสี่ยง ~$1/จุด
@@ -2368,6 +2499,9 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
         return {
             enabled: this.isEnabled(),
             modes: this.enabledModes(),
+            // the intraday sessions the loop trades, and every session there is to pick from
+            intraday_sessions: this.intradaySessions(),
+            intraday_session_options: this.intradaySessionOptions(prof),
             // ตราสารที่ loop วนเทรดพร้อมกัน (คนละเรื่องกับ `instrument` = ตัวที่หน้าเว็บกำลังดูอยู่)
             enabled_instruments: this.enabledInstruments().map((p) => p.key),
             // โหมดที่แต่ละตราสารเทรดได้/ถูกปิด — dashboard เอาไปขึ้นคำเตือน
@@ -2422,6 +2556,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             Math.floor(now.getTime() / 60_000),
             this.isEnabled(),
             this.enabledModes().join(','),
+            this.intradaySessions().join('+'),
             [...inLoop].join(','),
             INSTRUMENT_KEYS.map((k) => this.allowedModesFor(INSTRUMENTS[k]).join('+')).join(','),
             runHours.join(','),
@@ -2438,7 +2573,8 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             step_min: STRIP_STEP_MIN,
             slots: STRIP_SLOTS,
             instruments: INSTRUMENT_KEYS.map((k) => {
-                const p = INSTRUMENTS[k];
+                // with the intraday hours of the selected sessions, as the loop's gate reads them
+                const p = this.scheduled(INSTRUMENTS[k]);
                 const allowed = this.allowedModesFor(p);
                 return {
                     key: p.key,
@@ -2455,6 +2591,13 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                     session: {
                         scalp: p.session.scalpWindows,
                         intraday: p.session.intradayWindow,
+                        // who trades which stretch of the New York day, overlaps already settled
+                        intraday_sessions: sessionSlices(this.intradaySessions(), p.session).map((x) => ({
+                            key: x.key,
+                            name: INTRADAY_SESSIONS[x.key].name,
+                            from: x.from,
+                            to: x.to,
+                        })),
                         blackouts: p.session.blackouts.map((b) => ({ from: b.from, to: b.to, label: b.label_th })),
                         friday_cutoff: p.session.fridayCutoff,
                     },
@@ -2603,14 +2746,15 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
     ): GateClosed | null {
         const key = this.sk(mode, p);
         const prev = this.gates.get(key);
-        const reason = sessionBlock(mode, p.session, et.min, et.dow);
+        const session = this.scheduled(p).session;
+        const reason = sessionBlock(mode, session, et.min, et.dow);
         if (!reason) {
             if (prev) openedNow.push({ inst: p.key, mode });
             this.gates.set(key, null);
             return null;
         }
         if (prev && prev.reason === reason) return prev;
-        const gate = sessionGate(mode, p.session, p.hours, now) ?? { reason, resumesAt: null };
+        const gate = sessionGate(mode, session, p.hours, now) ?? { reason, resumesAt: null };
         this.gates.set(key, gate);
         closedNow.push({ inst: p.key, mode, gate });
         return gate;
@@ -2885,10 +3029,21 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             // indicators (playbook per mode) · =ai: Claude via ANTHROPIC_API_KEY
             const engine = this.engine();
             let decision: GoldDecision;
+            // intraday: the session that trades this minute names the range the rule breaks; London
+            // open (and a forced round outside every session) is the rule on the Asian range
+            const session = mode === 'intraday' ? this.intradaySessionAt(p) : null;
+            const ranged =
+                session && session.key !== LONDON ? { range: session.range, rangeName: session.rangeName } : {};
+            if (mode === 'intraday') trace.guards.intraday_session = session?.key ?? null;
             if (engine === 'ai' && demo) {
                 // demo: no Claude call; the TA decision stands in for the AI engine
                 if (!data.series) throw new Error('TA engine requires locally-built series (GOLD_DATA_SOURCE=local)');
-                const ta = this.goldTaService.analyze(mode, data.series, { rrMin: cfg.rrMin, sizeCap, profile: p });
+                const ta = this.goldTaService.analyze(mode, data.series, {
+                    rrMin: cfg.rrMin,
+                    sizeCap,
+                    profile: p,
+                    ...ranged,
+                });
                 decision = { ...ta, reason: `${ta.reason} | demo: simulated AI engine (no AI provider was called)` };
                 trace.base_decision = structuredClone(decision);
             } else if (engine === 'ai') {
@@ -2905,7 +3060,12 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                 decision = this.firstBreakOnly(decision, mode, p, !dryRun);
             } else {
                 if (!data.series) throw new Error('TA engine requires locally-built series (GOLD_DATA_SOURCE=local)');
-                decision = this.goldTaService.analyze(mode, data.series, { rrMin: cfg.rrMin, sizeCap, profile: p });
+                decision = this.goldTaService.analyze(mode, data.series, {
+                    rrMin: cfg.rrMin,
+                    sizeCap,
+                    profile: p,
+                    ...ranged,
+                });
                 trace.base_decision = structuredClone(decision);
                 // an order waiting from an earlier round has no reason left once the rule stops proposing it
                 if (!dryRun && !demo) {
@@ -2980,7 +3140,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                                       sizeCap,
                                       dailyPnlUsd: this.pnlCache?.value ?? null,
                                   },
-                                  { profile: p, news },
+                                  { profile: this.scheduled(p), news, session },
                               )
                             : null;
                         decision = this.applyProposal(
@@ -3018,7 +3178,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                                   sizeCap,
                                   dailyPnlUsd: this.pnlCache?.value ?? null,
                               },
-                              { profile: p, news },
+                              { profile: this.scheduled(p), news, session },
                           )
                         : null;
                     const led = this.applyProposal(proposal, cfg.rrMin, sizeCap, p, data.series ?? null, mode);
@@ -3061,7 +3221,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                                   sizeCap,
                                   dailyPnlUsd: this.pnlCache?.value ?? null,
                               },
-                              { profile: p, news },
+                              { profile: this.scheduled(p), news, session },
                           )
                         : null;
                     // assist ล้ม (คีย์ผิด/timeout/ตอบไม่ตรง schema) = ไม้ยังยิงต่อด้วย TA ล้วน
@@ -3167,13 +3327,15 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
     private firstBreakOnly(d: GoldDecision, mode: GoldMode, p: InstrumentProfile, record: boolean): GoldDecision {
         if (d.order_type === 'NO_TRADE' || !isRangeBreak(d.playbook_ref)) return d;
         const side = d.order_type.startsWith('BUY') ? 'BUY' : 'SELL';
-        const key = `${p.key}:${mode}:${side}`;
         const now = new Date();
-        const day = now.toISOString().slice(0, 10);
+        const { key, period: day, session } = this.breakSlot(p, mode, side, now);
         const first = this.breakoutSignalled.get(key);
         const placed = this.breakoutDone.get(key) === day;
         if ((first && first.day === day) || placed) {
-            const reason = `${d.playbook_ref}: the ${side} break was already signalled today${first?.day === day ? ` at ${first.at} UTC` : ''} — only the first break per side per day is traded`;
+            const at = first?.day === day ? ` at ${first.at} UTC` : '';
+            const reason = session
+                ? `${d.playbook_ref}: the ${side} break of the ${session.rangeName} was already signalled in this session (${session.name})${at} — only the first break per side per session is traded`
+                : `${d.playbook_ref}: the ${side} break was already signalled today${at} — only the first break per side per day is traded`;
             return {
                 ...d,
                 order_type: 'NO_TRADE',
@@ -3460,7 +3622,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
      */
     private sessionGuard(mode: GoldMode, p: InstrumentProfile = this.profile): string | null {
         const { min, dow } = this.etInfo();
-        return sessionBlock(mode, p.session, min, dow);
+        return sessionBlock(mode, this.scheduled(p).session, min, dow);
     }
 
     /** ไม้ที่เปิดอยู่ของตราสารนี้ (นับตาม symbolId) — lots คำนวณจาก unitsPerLot ของตราสาร */
@@ -3784,11 +3946,14 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
         // entering with the break took exactly one trade per side per day; left alone, the next
         // rounds would re-enter every 5–15 min while price keeps running — pyramiding that was
         // never measured. The order already working for this side stays as it is.
-        const breakoutKey = isRangeBreak(d.playbook_ref) ? `${p.key}:${mode}:${side}` : null;
-        const today = new Date().toISOString().slice(0, 10);
+        const slot = isRangeBreak(d.playbook_ref) ? this.breakSlot(p, mode, side) : null;
+        const breakoutKey = slot?.key ?? null;
+        const today = slot?.period ?? '';
         if (breakoutKey && this.breakoutDone.get(breakoutKey) === today) {
             throw new OrderSkipped(
-                `${d.playbook_ref} already placed on the ${side} side today — one breakout trade per side per day`,
+                slot?.session
+                    ? `${d.playbook_ref} already placed on the ${side} side in this session (${slot.session.name}) — one breakout trade per side per session`
+                    : `${d.playbook_ref} already placed on the ${side} side today — one breakout trade per side per day`,
             );
         }
 

@@ -267,7 +267,7 @@ export class DashboardController {
     setAutomate(@CurrentSession() s: SessionPrincipal, @Req() req: Request, @Body() body: AutomateDto) {
         const modes = body.modes?.length ? body.modes : undefined;
         return this.act(s, req, 'automate.set', null, { ...body }, () =>
-            this.automate.setAutomate(body.enabled, modes, body.instruments),
+            this.automate.setAutomate(body.enabled, modes, body.instruments, body.sessions),
         );
     }
 

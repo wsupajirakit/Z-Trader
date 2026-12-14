@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { GoldAiAssist, GoldDecision } from '../../api/types';
-import { aiLine, decisionText, outcomeTone, summaryOf } from './decision';
+import {
+  aiLine,
+  decisionText,
+  meanR,
+  outcomeTone,
+  summaryOf,
+} from './decision';
 
 const dec: GoldDecision = {
   order_type: 'BUY_LIMIT',
@@ -19,6 +25,12 @@ const dec: GoldDecision = {
 };
 
 describe('decision helpers', () => {
+  it('a mean result in R is signed and never shows a negative zero', () => {
+    expect(meanR(-0.072)).toBe('−0.07R');
+    expect(meanR(0.104)).toBe('+0.10R');
+    expect(meanR(-0.002)).toBe('0.00R');
+  });
+
   it('outcome tone follows the server phrasing', () => {
     expect(outcomeTone('order sent: 123')).toBe('ok');
     expect(outcomeTone('error: x')).toBe('err');

@@ -15,9 +15,14 @@
  *   --modes scalp,intraday,swing,position   --symbols EURUSD,GBPUSD,USDJPY,XAUUSD
  *   --from 2026-01-01 --to 2026-06-30       (UTC dates; default = everything the M5 file covers)
  *   --all-modes                             also replay modes the instrument has switched off
- *   --tune key=value,key=value              override TA_TUNING fields (see gold-ta.service.ts)
+ *   --tune key=value,key=value              override TA_TUNING fields (see gold-ta.service.ts); the range intraday
+ *                                           breaks: intradayRangeClock=ny,intradayRangeEndMin=540,intradayRangeHours=6
  *   --scalp-windows 120-300,480-660         session overrides, minutes of the New York day
  *   --intraday-window 150-420
+ *   --sessions london,new-york-open         as GOLD_INTRADAY_SESSIONS: the intraday sessions traded (domain/intraday-sessions.ts);
+ *                                           each breaks its own range in its own hours. Left out = the rule on TA_TUNING
+ *   --overlap classic|first|last|both       who trades a minute two sessions cover (default classic, as the loop;
+ *                                           both = each is looked at, one break per side between them)
  *   --min-confidence 6   --cooldown-bars 1
  *   --scalp-flat 16:50                      New York time of the scalp time exit, as GOLD_SCALP_FLAT_ET (off = none)
  *   --max-open 4                            positions one mode may hold at once on an instrument. Default 1: a round is
@@ -72,6 +77,7 @@ const { enrich } = require(path.join(ROOT, 'dist/gold/domain/indicators'));
 const { INSTRUMENTS, seriesKey, usdPerUnitMovePerLot } = require(path.join(ROOT, 'dist/gold/domain/instruments'));
 const { orderLots } = require(path.join(ROOT, 'dist/gold/domain/lot-size'));
 const { sessionBlock } = require(path.join(ROOT, 'dist/gold/domain/session-gate'));
+const sessions_mod = require(path.join(ROOT, 'dist/gold/domain/intraday-sessions'));
 const { etParts } = require(path.join(ROOT, 'dist/gold/domain/market-hours'));
 const { INTERVAL_MS } = require(path.join(ROOT, 'dist/gold/domain/gold-modes'));
 const { isRangeBreak } = require(path.join(ROOT, 'dist/gold/ai/range-break-rules'));
@@ -130,7 +136,8 @@ if (opt('tune')) {
     for (const kv of opt('tune').split(',')) {
         const [k, v] = kv.split('=');
         if (!(k in ta_mod.TA_TUNING)) throw new Error(`unknown tuning key ${k}`);
-        ta_mod.TA_TUNING[k] = v === 'true' ? true : v === 'false' ? false : Number(v);
+        // a number, true/false, or a word (intradayRangeClock=ny)
+        ta_mod.TA_TUNING[k] = v === 'true' ? true : v === 'false' ? false : Number.isNaN(Number(v)) ? v : Number(v);
     }
 }
 for (const kv of (opt('clone', '') || '').split(',').filter(Boolean)) {
@@ -143,10 +150,24 @@ for (const kv of (opt('clone', '') || '').split(',').filter(Boolean)) {
     INSTRUMENTS[name] = { ...base, key: name, symbolName: name, tradableModes: undefined, session: { ...base.session }, modes };
 }
 const windows = (s) => s.split(',').map((w) => w.split('-').map(Number));
+const SESSIONS = opt('sessions') ? sessions_mod.parseIntradaySessions(opt('sessions')) : null;
+if (opt('sessions') && !SESSIONS) {
+    throw new Error(`--sessions ${opt('sessions')}: expected names from ${sessions_mod.INTRADAY_SESSION_KEYS.join(', ')}`);
+}
+const OVERLAP = opt('overlap', sessions_mod.OVERLAP_RULE);
+if (!sessions_mod.OVERLAP_RULES.includes(OVERLAP)) throw new Error(`--overlap ${OVERLAP}: expected ${sessions_mod.OVERLAP_RULES.join(', ')}`);
 for (const s of SYMBOLS) {
     const p = INSTRUMENTS[s];
     if (opt('scalp-windows')) p.session.scalpWindows = windows(opt('scalp-windows'));
     if (opt('intraday-window')) p.session.intradayWindow = windows(opt('intraday-window'))[0];
+    // the gate opens in the hours of every selected session, as the loop's does
+    if (SESSIONS) p.session = sessions_mod.withIntradaySessions(p.session, SESSIONS);
+}
+/** the sessions an intraday round at `t` looks at, the one that trades the minute first; [null] = the rule on TA_TUNING */
+function sessionsNow(mode, p, t) {
+    if (mode !== 'intraday' || !SESSIONS) return [null];
+    const open = sessions_mod.sessionsAt(SESSIONS, p.session, etParts(new Date(t)).min, OVERLAP);
+    return open.length ? open : [null];
 }
 
 const TF_FILE = { '5m': 'M5', '15m': 'M15', '30m': 'M30', '1h': 'H1', '4h': 'H4', '1d': 'D1', '1w': 'W1' };
@@ -311,8 +332,8 @@ function close(o, px, outcome, ts, symbol) {
 // round, and whether the session gate is open, depend on the instrument, the mode and the time only.
 const DECISIONS = ACCOUNTS ? new Map() : null;
 const GATES = ACCOUNTS ? new Map() : null;
-function decide(symbol, mode, p, spec, sets, data, t) {
-    const key = DECISIONS ? `${symbol}|${mode}|${t}` : null;
+function decide(symbol, mode, p, spec, sets, data, t, session = null) {
+    const key = DECISIONS ? `${symbol}|${mode}|${t}|${session?.key ?? ''}` : null;
     if (key && DECISIONS.has(key)) return DECISIONS.get(key);
     const series = {};
     for (const s of sets) series[seriesKey(p, s.tf)] = enrich(seriesAt(data, s.tf, s.nBars, t));
@@ -320,7 +341,12 @@ function decide(symbol, mode, p, spec, sets, data, t) {
     Date.now = () => t;
     let d;
     try {
-        d = ta.analyze(mode, series, { rrMin: RR[mode] ?? spec.rrMin, sizeCap: null, profile: p });
+        d = ta.analyze(mode, series, {
+            rrMin: RR[mode] ?? spec.rrMin,
+            sizeCap: null,
+            profile: p,
+            ...(session ? { range: session.range, rangeName: session.rangeName } : {}),
+        });
     } finally {
         Date.now = realNow;
     }
@@ -352,6 +378,26 @@ function gated(symbol, mode, p, t) {
     const closed = !!sessionBlock(mode, p.session, et.min, et.dow);
     if (key) GATES.set(key, closed);
     return closed;
+}
+
+/**
+ * What "the first break per side" is counted in. The Asian range: the UTC day, as in the loop.
+ * Intraday on another range (--tune intradayRange..., addendum P): that range, which need not lie
+ * inside one UTC day.
+ */
+function breakPeriod(mode, t, session = null) {
+    if (session) return sessions_mod.breakPeriod(session, t);
+    const tt = ta_mod.TA_TUNING;
+    const asian = tt.intradayRangeClock === 'utc' && tt.intradayRangeEndMin === 420 && tt.intradayRangeHours === 8;
+    if (mode === 'intraday' && !asian) {
+        const w = ta_mod.rangeWindow(t, {
+            clock: tt.intradayRangeClock,
+            endMin: tt.intradayRangeEndMin,
+            hours: tt.intradayRangeHours,
+        });
+        if (w) return `range ${w.end}`;
+    }
+    return new Date(t).toISOString().slice(0, 10);
 }
 
 // ---------- one instrument × one mode ----------
@@ -461,7 +507,16 @@ function* run(symbol, mode, data, ctx = {}) {
             continue;
         }
 
-        const d = decide(symbol, mode, p, spec, sets, data, t);
+        // every session open at this minute, in the order they trade it: the first with a break that is still unused
+        let d;
+        let session = null;
+        for (const s of sessionsNow(mode, p, t)) {
+            session = s;
+            d = decide(symbol, mode, p, spec, sets, data, t, s);
+            if (d.order_type === 'NO_TRADE') continue;
+            const side = d.order_type.startsWith('BUY') ? 1 : -1;
+            if (!isRangeBreak(d.playbook_ref) || !breakDay.has(`${side}:${breakPeriod(mode, t, s)}`)) break;
+        }
         if (d.order_type === 'NO_TRADE') {
             count(stats.reasons, d.reason.replace(/-?\d+(\.\d+)?/g, 'N').slice(0, 110));
             dropStale(t);
@@ -492,12 +547,16 @@ function* run(symbol, mode, data, ctx = {}) {
             continue;
         }
         if (isRangeBreak(d.playbook_ref)) {
-            const key = `${dir}:${new Date(t).toISOString().slice(0, 10)}`;
+            const key = `${dir}:${breakPeriod(mode, t, session)}`;
             if (breakDay.has(key)) {
                 stats.laterBreak++;
                 continue;
             }
             breakDay.set(key, t);
+            // two sessions on one minute share the move: the side is used in both of their ranges
+            if (session && OVERLAP === 'both') {
+                for (const o of sessionsNow(mode, p, t)) breakDay.set(`${dir}:${breakPeriod(mode, t, o)}`, t);
+            }
         }
         // the risk budget: after the rule, so the day's break is used up as in the loop
         const sized = acct?.budget ? acct.size(d, p) : null;
@@ -554,6 +613,7 @@ function* run(symbol, mode, data, ctx = {}) {
                 waitCap ? setup.since + waitCap : Infinity,
             ),
             reason: d.reason,
+            ...(session ? { session: session.key } : {}),
         };
         if (state === 'open') {
             order.fillTs = t;

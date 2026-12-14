@@ -9,6 +9,7 @@ import FormGroup from '@mui/material/FormGroup';
 import Tooltip from '@mui/material/Tooltip';
 import type { GoldMode } from '../../api/types';
 import { capsLabel } from '../../theme/theme';
+import { IntradaySessions } from './IntradaySessions';
 import type { LoopControl } from './useLoopControl';
 
 const MODES: readonly GoldMode[] = ['scalp', 'intraday', 'swing', 'position'];
@@ -108,6 +109,14 @@ export function LoopSettings({ loop }: { loop: LoopControl }) {
           ))}
         </FormGroup>
       </Box>
+      {shownModes.includes('intraday') && loop.sessionOptions.length ? (
+        <IntradaySessions
+          options={loop.sessionOptions}
+          selected={loop.shownSessions}
+          locked={lock}
+          onChange={loop.setSessions}
+        />
+      ) : null}
       {skipped.length ? (
         <Alert severity="warning" variant="outlined">
           Some selected modes are disabled for an instrument and will be
