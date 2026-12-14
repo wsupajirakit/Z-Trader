@@ -17,6 +17,13 @@ import { guardLabel, settingLabel, show } from './tradeWhyText';
 
 type Line = [label: string, value: ReactNode];
 
+const CLOSED_BY: Record<string, string> = {
+  TP: 'Its take-profit',
+  SL: 'Its stop-loss',
+  TIME: 'The bot, at its time exit',
+  MANUAL: 'A market close (dashboard, bot or broker app)',
+};
+
 /** a titled block of "label | value" lines; lines without a value are left out, an empty block too */
 function Block({
   title,
@@ -89,8 +96,32 @@ function Body({ trade, why }: { trade: LedgerTrade; why: TradeWhy }) {
     );
   const d = why.decided;
   const bar = why.settings.risk?.min_confidence;
+  const at = (iso?: string) =>
+    iso ? new Date(iso).toLocaleString('en-GB', { hour12: false }) : null;
+  const closed = trade.status === 'CLOSED';
   return (
     <>
+      <Block
+        title="How it went"
+        lines={[
+          ['Opened', at(trade.openedAt)],
+          ['Filled at', px(trade.entry)],
+          [closed ? 'Stop at the close' : 'Stop now', px(trade.stopLoss)],
+          ['Target', px(trade.takeProfit)],
+          ['Closed', closed ? at(trade.closedAt) : 'Still open'],
+          ['Closed at', closed ? px(trade.closePrice) : null],
+          [
+            'Closed by',
+            closed ? (CLOSED_BY[trade.closeReason ?? ''] ?? 'Not known') : null,
+          ],
+          [
+            'Result',
+            closed
+              ? `${usd(trade.netUsd)} net (gross ${usd(trade.grossUsd)}, commission ${usd(trade.commissionUsd)}, swap ${usd(trade.swapUsd)})`
+              : null,
+          ],
+        ]}
+      />
       <Block
         title="Why it was opened"
         lines={[
@@ -118,6 +149,12 @@ function Body({ trade, why }: { trade: LedgerTrade; why: TradeWhy }) {
         title="What was sent"
         lines={[
           ['Mode', why.mode?.toLowerCase() ?? trade.mode],
+          [
+            'Intraday session',
+            why.session
+              ? `${why.session.name}: entries ${why.session.entries}, breaks the ${why.session.range}`
+              : null,
+          ],
           ['Order', why.order_type],
           ['Entry', px(d.entry)],
           ['Stop', px(d.sl)],

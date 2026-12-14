@@ -1130,3 +1130,17 @@ the bot act sensibly where they overlap.
 
 **Checks.** With London open alone the replay reproduces the file of 3 Dec order for order.
 
+**Every trade says what it was, in the log and on the page (14 Dec 2026).** The owner asked for the
+log to say, per trade, what opened, what closed, the stop and target, and the session. The ledger
+(`src/trades/trades.service.ts`) now writes a journal line at the opening fill and one at the full
+close (`src/trades/trade-journal.ts`), to the service log ("Trade journal: ...") and the activity
+feed: side, lot, price, SL and TP with pips, the rule, the intraday session with its hours and
+range; at the close what closed it, pips and R, net with gross, commission and swap, time held, and
+a stop that was moved. Only live events are announced; history read back after a restart is not.
+The position is linked to the bot's order by the id the order was sent with, so the link no longer
+depends on which handler of the fill event runs first. The Trades page shows SL and TP columns and
+the session beside the mode; the "Why this trade" dialog starts with "How it went" and names the
+session. The build version moved from the bottom status bar, which clipped it, to the top bar.
+Tests: `test/trade-journal.test.js`, `test/trade-why.test.js`, `test/e2e/trades-ledger.e2e.test.mts`,
+`web/src/features/positions/TradeWhyDialog.test.tsx`, `web/src/app/versionEverywhere.test.tsx`.
+

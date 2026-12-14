@@ -75,12 +75,14 @@ const EUR_OPEN = {
     position: { positionId: '692085525', price: 1.11969, positionStatus: 'POSITION_STATUS_OPEN' },
 };
 
-const PROFILES: Record<number, { key: string; digits: number; unitsPerLot: number }> = {
-    41: { key: 'XAUUSD', digits: 2, unitsPerLot: 100 },
-    1: { key: 'EURUSD', digits: 5, unitsPerLot: 100_000 },
+const PROFILES: Record<number, { key: string; digits: number; unitsPerLot: number; pip: number }> = {
+    41: { key: 'XAUUSD', digits: 2, unitsPerLot: 100, pip: 0.1 },
+    1: { key: 'EURUSD', digits: 5, unitsPerLot: 100_000, pip: 0.0001 },
 };
 
 describe('trade ledger', () => {
+    /** what the ledger pushed to the activity feed */
+    let journal: Array<{ level: string; message: string; mode: string | null }> = [];
     let mongo: MongoMemoryServer | null = null;
     let conn: any;
     let ledger: any;
@@ -118,9 +120,14 @@ describe('trade ledger', () => {
                 return Promise.resolve({ deal: this.deals });
             },
         };
-        ledger = new TradesService(trades, conn.model('Order', OrderSchema), ctrader, {
-            profileBySymbolId: (id: number) => PROFILES[id] ?? null,
-        });
+        journal = [];
+        ledger = new TradesService(
+            trades,
+            conn.model('Order', OrderSchema),
+            ctrader,
+            { profileBySymbolId: (id: number) => PROFILES[id] ?? null },
+            { push: (level: string, message: string, mode: string | null) => journal.push({ level, message, mode }) },
+        );
     });
 
     it('books a position from its fill to its take-profit with the broker money', async () => {
@@ -216,6 +223,60 @@ describe('trade ledger', () => {
         await ledger.onExecution(XAU_OPEN);
         await ledger.onExecution(marketClose);
         assert.equal(await reasonOf(), 'MANUAL');
+        await orders.deleteMany({});
+    });
+
+    it('writes one journal line when a trade opens and one when it closes, with the rule and the session', async () => {
+        const orders = conn.model('Order', OrderSchema);
+        await orders.deleteMany({});
+        // the order record as the bot wrote it; the fill event names it by the id it was sent with
+        await orders.create({
+            uuid: 'gold-intraday-ny',
+            symbol: 'XAUUSD',
+            volume: 0.02,
+            orderType: 'STOP',
+            side: 'SELL',
+            strategy: 'GOLD_AI',
+            mode: 'INTRADAY',
+            playbookRef: 'intraday #2',
+            stopLoss: 3993.68,
+            takeProfit: 3984.68,
+            context: { guards: { intraday_session: 'new-york-open' } },
+        });
+        const open = {
+            ...XAU_OPEN,
+            order: { ...XAU_OPEN.order, clientOrderId: 'gold-intraday-ny' },
+            position: { ...XAU_OPEN.position, stopLoss: 3993.68, takeProfit: 3984.68 },
+        };
+        await ledger.onExecution(open);
+        await ledger.onExecution(open); // the event repeated: still one line
+        assert.equal(journal.length, 1);
+        assert.equal(journal[0].level, 'ok');
+        assert.equal(journal[0].mode, 'INTRADAY');
+        assert.equal(
+            journal[0].message,
+            'OPENED XAUUSD SELL 0.02 lot at 3989.68 · SL 3993.68 (40.0 pips) · TP 3984.68 (50.0 pips, 1.25R) · intraday #2 · ' +
+                'session New York open (09:10–12:00 New York, breaks the 03:00–09:00 New York range) · position 691427255',
+        );
+        const row = await trades.findOne({ positionId: 691427255 }).lean();
+        assert.equal(row.orderUuid, 'gold-intraday-ny', 'linked by the id the order was sent with');
+        assert.equal(row.stopLoss, 3993.68);
+
+        await ledger.onExecution(XAU_CLOSE_TP);
+        await ledger.onExecution(XAU_CLOSE_TP);
+        assert.equal(journal.length, 2);
+        assert.match(
+            journal[1].message,
+            /^CLOSED XAUUSD SELL 0\.02 lot at 3984\.64 at its take-profit · entry 3989\.68 · \+50\.4 pips \(\+1\.26R of the stop it was sent with\) · net \+9\.60 USD \(gross \+10\.08, commission -0\.48, swap \+0\.00\) · held 43 min · stop at the close 3993\.68 · target 3984\.68 · intraday #2 · session New York open/,
+        );
+
+        // history read back after a restart writes no lines: those trades were announced when they happened
+        await trades.deleteMany({});
+        journal.length = 0;
+        ctrader.deals = [XAU_OPEN.deal, XAU_CLOSE_TP.deal];
+        await ledger.reconcile();
+        assert.equal((await trades.findOne({ positionId: 691427255 }).lean()).status, 'CLOSED');
+        assert.equal(journal.length, 0);
         await orders.deleteMany({});
     });
 

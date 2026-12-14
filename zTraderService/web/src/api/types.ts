@@ -582,6 +582,8 @@ export interface TradeWhyBrief {
   confidence: number | null;
   reason: string | null;
   ai_verdict: string | null;
+  /** the intraday session it was opened in, by name ("New York open"); absent on older servers */
+  session?: string | null;
 }
 
 /** GET /dashboard/trades/:positionId/why — everything the bot stored when it sent the order */
@@ -624,6 +626,13 @@ export interface TradeWhy {
     risk_note: string | null;
     key_levels: string | null;
     news_risk: string | null;
+  } | null;
+  /** the intraday session of the round; null = none stored, absent on older servers */
+  session?: {
+    key: string;
+    name: string;
+    range: string;
+    entries: string;
   } | null;
   sizing: {
     risk_usd: number | null;

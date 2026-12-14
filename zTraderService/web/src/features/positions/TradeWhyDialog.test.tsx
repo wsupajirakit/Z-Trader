@@ -51,6 +51,12 @@ const WHY: TradeWhy = {
     playbook: 'intraday #2',
     reason: 'First break of the Asian range',
   },
+  session: {
+    key: 'new-york-open',
+    name: 'New York open',
+    range: '03:00–09:00 New York range',
+    entries: '09:10–12:00 New York',
+  },
   ai: {
     verdict: 'CONFIRM',
     veto_reason: 'none',
@@ -115,6 +121,15 @@ describe('why a trade was opened', () => {
 
     const sent = block('What was sent');
     expect(sent.getByText('1.08748')).toBeInTheDocument();
+    expect(
+      sent.getByText(
+        'New York open: entries 09:10–12:00 New York, breaks the 03:00–09:00 New York range',
+      ),
+    ).toBeInTheDocument();
+    // a running trade: where it stands, and that it is still open
+    const went = block('How it went');
+    expect(went.getByText('Still open')).toBeInTheDocument();
+    expect(went.getByText('1.08577')).toBeInTheDocument();
     expect(sent.getByText('1.74 : 1')).toBeInTheDocument();
 
     const ai = block("The AI's answer");
@@ -152,6 +167,40 @@ describe('why a trade was opened', () => {
     expect(screen.queryByText('intraday #2')).not.toBeInTheDocument();
   });
 
+  it('a closed trade says what closed it, where, and with what result', async () => {
+    stubFetch({ 'GET /api/dashboard/trades/42/why': WHY });
+    renderCard(
+      <TradeWhyDialog
+        trade={{
+          ...TRADE,
+          status: 'CLOSED',
+          stopLoss: 1.08577,
+          takeProfit: 1.08279,
+          closedAt: '2026-12-08T10:59:31.000Z',
+          closePrice: 1.08279,
+          closeReason: 'TP',
+          closedLots: 0.07,
+          grossUsd: 20.86,
+          commissionUsd: -0.42,
+          swapUsd: 0,
+          netUsd: 20.44,
+        }}
+        onClose={() => undefined}
+      />,
+    );
+    const dialog = await screen.findByRole('dialog');
+    const went = within(
+      await within(dialog).findByRole('region', { name: 'How it went' }),
+    );
+    expect(went.getByText('Its take-profit')).toBeInTheDocument();
+    expect(went.getByText('Stop at the close')).toBeInTheDocument();
+    // the target and the price it closed at
+    expect(went.getAllByText('1.08279')).toHaveLength(2);
+    expect(
+      went.getByText(/net \(gross .*commission .*swap/),
+    ).toBeInTheDocument();
+  });
+
   it('the one-line reason of the trade list', () => {
     expect(
       whyLine({
@@ -161,6 +210,15 @@ describe('why a trade was opened', () => {
         reason: 'First break',
       }),
     ).toBe('7/8 · intraday #2 · AI CONFIRM · First break');
+    expect(
+      whyLine({
+        confidence: 7,
+        playbook: 'intraday #2',
+        ai_verdict: 'CONFIRM',
+        reason: 'First break',
+        session: 'New York open',
+      }),
+    ).toBe('7/8 · intraday #2 · New York open · AI CONFIRM · First break');
     expect(
       whyLine({
         confidence: null,

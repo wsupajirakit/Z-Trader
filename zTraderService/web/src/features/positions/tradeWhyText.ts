@@ -9,6 +9,7 @@ const GUARD_LABEL: Record<string, string> = {
   last_loss_close_utc: 'Last losing close (UTC)',
   size_cap: 'Size cap for missing data',
   ai_mode_this_round: 'AI mode in that round',
+  intraday_session: 'Intraday session of the round',
 };
 
 /** names of the risk settings stored with the order (ConfigSnapshot.risk on the server) */
@@ -40,12 +41,13 @@ export function show(v: unknown): string | null {
   return JSON.stringify(v);
 }
 
-/** the reason in one line for the trade list: "7/8 · intraday #2 · AI CONFIRM · reason" */
+/** the reason in one line for the trade list: "7/8 · intraday #2 · New York open · AI CONFIRM · reason" */
 export function whyLine(w: TradeWhyBrief | null | undefined): string | null {
   if (!w) return null;
   const parts = [
     w.confidence == null ? null : `${w.confidence}/8`,
     w.playbook,
+    w.session ?? null,
     w.ai_verdict ? `AI ${w.ai_verdict}` : null,
     w.reason,
   ].filter((p): p is string => !!p);

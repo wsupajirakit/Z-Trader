@@ -61,6 +61,15 @@ Every screen and component is new code. The bot-specific parts don't exist in Op
     stored when it sent the order: the rule and its score, the rule's proposal before the AI, the
     AI's answer, the sizing, what each guard read, the settings of that round, and a link to the
     round's archive file.
+  - The trade log has the stop and the target of every trade (where they stood at the last look or
+    at the close) and names the intraday session beside the mode ("INTRADAY · New York open"). The
+    dialog opens with "How it went": opened, filled at, stop, target, closed when, at what price,
+    by what (take-profit, stop-loss, time exit, market close) and the result with its parts.
+- **Trade journal** (`src/trades/trade-journal.ts`)
+  - One line in the service log and the activity feed when a trade opens and one when it closes:
+    side, lot, fill price, stop and target with their distance in pips, the rule, the intraday
+    session with its hours and range; at the close what closed it, the move in pips and in R, net
+    with gross, commission and swap, how long it was held, and whether the stop had been moved.
 - **Why no trade** (`features/positions/WhyNoTrade.tsx`)
   - Per day and mode: the rounds it ran, the rounds it could trade in, and what stopped the rest.
   - The row of days stays on screen whatever is loading. Today's answer refreshes every 30 s (5 s

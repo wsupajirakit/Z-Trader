@@ -8,6 +8,8 @@
  * order from before a field existed still reads.
  */
 
+import { describeSession } from '../gold/domain/intraday-sessions';
+
 type Rec = Record<string, unknown>;
 
 const obj = (v: unknown): Rec | null => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Rec) : null);
@@ -61,6 +63,8 @@ export interface TradeWhy {
         key_levels: string | null;
         news_risk: string | null;
     } | null;
+    /** the intraday session of the round: its name, entry hours and the range it breaks; null = none stored */
+    session: { key: string; name: string; range: string; entries: string } | null;
     /** how the lot was worked out */
     sizing: {
         risk_usd: number | null;
@@ -109,6 +113,7 @@ export const NOT_RECORDED: TradeWhy = {
     },
     rule: null,
     ai: null,
+    session: null,
     sizing: null,
     guards: null,
     market: null,
@@ -130,6 +135,8 @@ export interface TradeWhyBrief {
     confidence: number | null;
     reason: string | null;
     ai_verdict: string | null;
+    /** the intraday session the trade was opened in, by name; null = none stored */
+    session: string | null;
 }
 
 export function tradeWhyBrief(order: unknown): TradeWhyBrief | null {
@@ -141,6 +148,7 @@ export function tradeWhyBrief(order: unknown): TradeWhyBrief | null {
         confidence: numOrNull(o.confidence),
         reason: str(o.reason),
         ai_verdict: str(ai?.verdict),
+        session: describeSession(obj(obj(o.context)?.guards)?.intraday_session)?.name ?? null,
     };
 }
 
@@ -197,6 +205,7 @@ export function tradeWhy(order: unknown): TradeWhy {
                   news_risk: str(ai.news_risk),
               }
             : null,
+        session: describeSession(obj(ctx?.guards)?.intraday_session),
         sizing: sizing
             ? {
                   risk_usd: numOrNull(sizing.risk_usd),

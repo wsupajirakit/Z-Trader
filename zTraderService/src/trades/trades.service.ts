@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
@@ -9,6 +9,8 @@ import { Order, OrderDocument } from '../orders/schemas/order.schema';
 import type { CtDeal, CtDealList, CtExecutionEvent, CtOrder, CtPosition, CtReconcile } from './ctrader-payloads';
 import { isBuy, isClosed, num } from './ctrader-payloads';
 import { CloseReason, Trade, TradeDocument } from './schemas/trade.schema';
+import { GoldActivityService } from '../gold/records/gold-activity.service';
+import { closeLine, openLine, type JournalOrder, type JournalTrade } from './trade-journal';
 import { tradeWhy, tradeWhyBrief, type TradeWhy } from './trade-why';
 
 /** ProtoOAExecutionType ORDER_FILLED (3) and ORDER_PARTIAL_FILL (11), by name or number */
@@ -47,6 +49,7 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
         @InjectModel(Order.name) private readonly orders: Model<OrderDocument>,
         private readonly ctrader: CtraderService,
         private readonly instruments: GoldInstrumentService,
+        @Optional() private readonly activity?: GoldActivityService,
     ) {}
 
     onModuleInit() {
@@ -67,9 +70,10 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
         const deal = e?.deal;
         if (!deal || !FILL_EVENTS.has(e.executionType)) return;
         try {
+            // a live event: the trade journal gets its line (history read back later does not)
             if (deal.closePositionDetail)
-                await this.recordClose(deal, e.order ?? null, isClosed(e.position?.positionStatus));
-            else await this.recordOpen(deal, e.position);
+                await this.recordClose(deal, e.order ?? null, isClosed(e.position?.positionStatus), true);
+            else await this.recordOpen(deal, e.position, true, e.order?.clientOrderId);
         } catch (err) {
             this.logger.error(`Trade ledger: could not record deal ${num(deal.dealId)}: ${errorMessage(err)}`);
         }
@@ -82,12 +86,47 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
             digits: p?.digits ?? 5,
             // cTrader volume is in hundredths of a unit
             lots: (volume: number) => volume / ((p?.unitsPerLot ?? 100_000) * 100),
+            pip: p?.pip ?? 0.0001,
         };
     }
 
-    private async linkOrder(positionId: number) {
-        const o = await this.orders.findOne({ positionId }).lean().exec();
+    /**
+     * The bot's order behind a position. The order record gets its positionId from the same fill
+     * event, possibly a moment later: the id the order was sent with (the record's uuid) finds it
+     * either way.
+     */
+    private async linkOrder(positionId: number, clientOrderId?: string) {
+        const o =
+            (await this.orders.findOne({ positionId }).lean().exec()) ??
+            (clientOrderId ? await this.orders.findOne({ uuid: clientOrderId }).lean().exec() : null);
         return o ? { orderUuid: o.uuid, mode: o.mode, strategy: o.strategy } : {};
+    }
+
+    /** one journal line for a trade that just opened or closed: service log and activity feed */
+    private async journal(kind: 'open' | 'close', t: JournalTrade & { orderUuid?: string }, pip: number) {
+        try {
+            const sel = { playbookRef: 1, stopLoss: 1, takeProfit: 1, 'context.guards.intraday_session': 1 };
+            const rec =
+                (t.orderUuid ? await this.orders.findOne({ uuid: t.orderUuid }, sel).lean().exec() : null) ??
+                (await this.orders.findOne({ positionId: t.positionId }, sel).lean().exec());
+            const ctx = rec?.context as { guards?: { intraday_session?: unknown } } | undefined;
+            const session = ctx?.guards?.intraday_session;
+            const order: JournalOrder | null = rec
+                ? {
+                      playbook: rec.playbookRef ?? null,
+                      sl: typeof rec.stopLoss === 'number' ? rec.stopLoss : null,
+                      tp: typeof rec.takeProfit === 'number' ? rec.takeProfit : null,
+                      session: typeof session === 'string' ? session : null,
+                  }
+                : null;
+            const line = kind === 'open' ? openLine(t, order, pip) : closeLine(t, order, pip);
+            this.logger.log(`Trade journal: ${line}`);
+            this.activity?.push(kind === 'open' ? 'ok' : (t.netUsd ?? 0) >= 0 ? 'ok' : 'warn', line, t.mode ?? null);
+        } catch (err) {
+            this.logger.warn(
+                `Trade journal: could not write the ${kind} line of ${t.positionId}: ${errorMessage(err)}`,
+            );
+        }
     }
 
     /**
@@ -103,11 +142,15 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
     }
 
     /** an opening fill: the position now exists and runs */
-    async recordOpen(deal: CtDeal, position?: CtPosition) {
+    async recordOpen(deal: CtDeal, position?: CtPosition, announce = false, clientOrderId?: string) {
         const positionId = num(deal.positionId);
         const symbolId = num(deal.symbolId);
         const prof = this.profile(symbolId);
-        await this.trades.updateOne(
+        const levels = {
+            ...(position?.stopLoss ? { stopLoss: num(position.stopLoss) } : {}),
+            ...(position?.takeProfit ? { takeProfit: num(position.takeProfit) } : {}),
+        };
+        const res = await this.trades.updateOne(
             { positionId },
             {
                 $setOnInsert: {
@@ -120,18 +163,24 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
                     entry: num(position?.price ?? deal.executionPrice),
                     openedAt: new Date(num(deal.executionTimestamp) || Date.now()),
                     status: 'OPEN',
-                    ...(await this.linkOrder(positionId)),
+                    ...(await this.linkOrder(positionId, clientOrderId)),
                 },
+                ...(Object.keys(levels).length ? { $set: levels } : {}),
             },
             { upsert: true },
         );
+        // the first fill of the position only: a second partial fill is the same trade
+        if (announce && res.upsertedCount) {
+            const row = await this.trades.findOne({ positionId }).lean().exec();
+            if (row) await this.journal('open', row, prof.pip);
+        }
     }
 
     /**
      * a closing fill: books the broker's money figures once per closing deal; the row closes when
      * the position is fully closed
      */
-    async recordClose(deal: CtDeal, order: CtOrder | null, fullyClosed: boolean) {
+    async recordClose(deal: CtDeal, order: CtOrder | null, fullyClosed: boolean, announce = false) {
         const d = deal.closePositionDetail!;
         const scale = 10 ** num(d.moneyDigits ?? deal.moneyDigits ?? 2);
         const gross = num(d.grossProfit) / scale;
@@ -185,6 +234,8 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
             .exec();
         if (booked && (fullyClosed || booked.closedLots >= booked.lots - 1e-9)) {
             await this.trades.updateOne({ positionId }, { $set: { status: 'CLOSED' } });
+            // booked is this deal counted for the first time: the line is written once
+            if (announce) await this.journal('close', booked, prof.pip);
         }
     }
 
@@ -298,7 +349,14 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
             ? await this.orders
                   .find(
                       { uuid: { $in: uuids } },
-                      { uuid: 1, playbookRef: 1, confidence: 1, reason: 1, 'context.ai_answer.verdict': 1 },
+                      {
+                          uuid: 1,
+                          playbookRef: 1,
+                          confidence: 1,
+                          reason: 1,
+                          'context.ai_answer.verdict': 1,
+                          'context.guards.intraday_session': 1,
+                      },
                   )
                   .lean()
                   .exec()

@@ -227,3 +227,18 @@ export function breakPeriod(session: IntradaySession, now: number): string {
     const w = rangeWindow(now, session.range);
     return w ? `${session.key}@${new Date(w.end).toISOString().slice(0, 16)}Z` : `${session.key}@${utcDay}`;
 }
+
+/**
+ * A stored session key in words, for the trade record and the log: its name, the range it breaks
+ * and its entry hours (New York). Unknown or missing key: null.
+ */
+export function describeSession(key: unknown): { key: string; name: string; range: string; entries: string } | null {
+    if (typeof key !== 'string' || !isIntradaySessionKey(key)) return null;
+    const s = INTRADAY_SESSIONS[key];
+    return {
+        key: s.key,
+        name: s.name,
+        range: s.rangeName,
+        entries: `${hhmm(s.window[0])}–${hhmm(s.window[1])} New York`,
+    };
+}

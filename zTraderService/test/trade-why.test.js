@@ -94,8 +94,24 @@ test('every part of the decision is read back from the order record', () => {
 test('the short form of the trade list', () => {
     assert.deepEqual(tradeWhyBrief(ORDER), {
         playbook: 'intraday #2', confidence: 7, reason: 'First break of the Asian range, below EMA200(1h)', ai_verdict: 'CONFIRM',
+        session: null,
     });
     assert.equal(tradeWhyBrief(null), null);
+});
+
+test('the intraday session of the round is read back by name, with its hours and its range', () => {
+    const inSession = (key) => ({ ...ORDER, context: { ...ORDER.context, guards: { ...ORDER.context.guards, intraday_session: key } } });
+    assert.equal(tradeWhyBrief(inSession('new-york-open')).session, 'New York open');
+    assert.deepEqual(tradeWhy(inSession('new-york-open')).session, {
+        key: 'new-york-open', name: 'New York open', range: '03:00–09:00 New York range', entries: '09:10–12:00 New York',
+    });
+    assert.deepEqual(tradeWhy(inSession('london')).session, {
+        key: 'london', name: 'London open', range: 'Asian range', entries: '02:30–07:00 New York',
+    });
+    // a record from before sessions existed, and a key this build does not know
+    assert.equal(tradeWhy(ORDER).session, null);
+    assert.equal(tradeWhy(inSession('lunch')).session, null);
+    assert.equal(tradeWhyBrief(inSession(null)).session, null);
 });
 
 test('a position without an order record says so, and an old record without a trace still reads', () => {

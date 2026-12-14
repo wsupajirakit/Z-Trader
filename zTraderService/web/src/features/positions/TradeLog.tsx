@@ -135,6 +135,26 @@ export function TradeLog() {
         cell: (t) => <span className="num">{fmtP(t.entry, t.digits)}</span>,
       },
       {
+        id: 'sl',
+        header: 'SL',
+        align: 'right',
+        muted: true,
+        cell: (t) => (
+          <Tooltip title="Stop-loss: where it stood at the last look, or at the close. The level the order was sent with is under Why.">
+            <span className="num">{fmtP(t.stopLoss ?? null, t.digits)}</span>
+          </Tooltip>
+        ),
+      },
+      {
+        id: 'tp',
+        header: 'TP',
+        align: 'right',
+        muted: true,
+        cell: (t) => (
+          <span className="num">{fmtP(t.takeProfit ?? null, t.digits)}</span>
+        ),
+      },
+      {
         id: 'close',
         header: 'Close',
         align: 'right',
@@ -195,7 +215,11 @@ export function TradeLog() {
         id: 'mode',
         header: 'Mode',
         muted: true,
-        cell: (t) => t.mode ?? t.strategy ?? '—',
+        // with the intraday session it was opened in: "INTRADAY · New York open"
+        cell: (t) =>
+          [t.mode ?? t.strategy, t.why?.session]
+            .filter((x): x is string => !!x)
+            .join(' · ') || '—',
       },
       {
         id: 'why',

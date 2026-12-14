@@ -29,6 +29,8 @@ export interface CtPosition {
 
 export interface CtOrder {
     orderId?: Num;
+    /** the id the order was sent with: the uuid of the bot's order record */
+    clientOrderId?: string;
     orderType?: unknown;
     closingOrder?: boolean;
     limitPrice?: Num;
