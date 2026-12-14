@@ -45,8 +45,8 @@ Every screen and component is new code. The bot-specific parts don't exist in Op
   - History comes over REST, live bars over Server-Sent Events.
   - Open positions (entry/SL/TP) and parked decisions are drawn as price lines.
 - **Build version on every screen** (`components/VersionTag.tsx`, `lib/appVersion.ts`)
-  - Sign-in and password pages, error pages, status bar, user menu and the account page.
-  - A tab older than the server is flagged in the status bar with a click to reload.
+  - Sign-in and password pages, error pages, the top bar (right end of the breadcrumb row), user menu and the account page.
+  - A tab older than the server is flagged in the top bar with a click to reload (`shell/BuildStatus.tsx`).
 - **Execution control** (`features/bot/`)
   - Start/stop the automated loop with a choice of instruments and modes; a LIVE account needs the word typed to confirm.
   - Intraday sessions (`IntradaySessions.tsx`, shown while intraday is ticked): any number of the eight sessions the server lists, London open ticked by default. Each row gives the entry hours in Bangkok and New York, the range the session breaks and what it made alone in the replay (fills a week, mean R). Sent with Start, locked while the loop runs; intraday with no session ticked does not start. The trade-windows dialog lists the sessions picked with the hours each one trades.

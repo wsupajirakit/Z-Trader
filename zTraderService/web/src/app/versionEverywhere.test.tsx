@@ -38,19 +38,23 @@ describe('version on every screen', () => {
     );
   });
 
-  it('signed in: the status bar shows the build the server reports', async () => {
+  it('signed in: the top bar shows the build the server reports, the status bar no longer does', async () => {
     stampBuild();
     stubFetch({
       ...baseRoutes(),
       'GET /api/dashboard/status': status({ app: SERVER }),
     });
     renderApp('/', 'viewer');
-    const bar = await screen.findByRole('contentinfo');
+    const bar = await screen.findByRole('banner');
     await waitFor(() => {
       expect(within(bar).getByTestId('app-version')).toHaveTextContent(
         'v1.1.0 · abc1234',
       );
     });
+    // the bottom bar clipped it once four markets were listed: it is not kept there
+    expect(
+      within(screen.getByRole('contentinfo')).queryByTestId('app-version'),
+    ).toBeNull();
   });
 
   it('signed in: the user menu and the account page show it', async () => {
@@ -81,7 +85,7 @@ describe('version on every screen', () => {
       'GET /api/dashboard/status': status({ app: SERVER }),
     });
     renderApp('/', 'viewer');
-    const bar = await screen.findByRole('contentinfo');
+    const bar = await screen.findByRole('banner');
     await waitFor(() => {
       expect(within(bar).getByTestId('app-version')).toHaveTextContent(
         'v1.1.0 · abc1234 · reload',

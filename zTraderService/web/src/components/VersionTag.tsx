@@ -9,7 +9,7 @@ import {
 
 /**
  * The version of the running build, one line. Used on every screen: the sign-in and password pages,
- * the error pages, the status bar, the user menu and the account page.
+ * the error pages, the top bar, the user menu and the account page.
  */
 export function VersionTag({
   brand = false,
@@ -20,7 +20,7 @@ export function VersionTag({
   brand?: boolean;
   /** defaults to the build this page was loaded from */
   build?: AppBuild | null;
-  /** take the font size of the surrounding text (status bar) */
+  /** take the font size of the surrounding text (top bar) */
   inherit?: boolean;
 }) {
   const b = build === undefined ? pageBuild() : build;

@@ -8,6 +8,7 @@ import { StatusDot } from '../components/StatusDot';
 import { settingsQuery, statusQuery } from '../data/queries';
 import { ColorModeToggle } from '../theme/ColorModeToggle';
 import { capsLabel } from '../theme/theme';
+import { BuildStatus } from './BuildStatus';
 import { InstrumentSelect } from './InstrumentSelect';
 import { NAV } from './navConfig';
 import { UserMenu } from './UserMenu';
@@ -17,7 +18,7 @@ import { TradeWindowChip } from '../features/schedule/TradeWindowChip';
 
 const QUICK = ['terminal', 'chart', 'bot', 'strategy', 'trades'] as const;
 
-/** brand row with quick links, bot instrument, account mode, feed, risk profile, AI mode, the risk guide, theme and user; breadcrumb below */
+/** brand row with quick links, bot instrument, account mode, feed, risk profile, AI mode, the risk guide, theme and user; breadcrumb and the running build below */
 export function TopBar() {
   const { data: status } = useQuery(statusQuery);
   const { data: settings } = useQuery(settingsQuery);
@@ -168,29 +169,47 @@ export function TopBar() {
           display: 'flex',
           alignItems: 'center',
           px: 3,
-          gap: 1,
-          ...capsLabel,
+          gap: 2,
           fontSize: 9.5,
           color: 'text.secondary',
           borderTop: 1,
           borderColor: 'divider',
         }}
-        aria-label="Breadcrumb"
       >
-        {crumbs.map((c, i) => (
-          <Box
-            key={c}
-            component="span"
-            sx={{ color: i === crumbs.length - 1 ? 'text.primary' : undefined }}
-          >
-            {i ? (
-              <Box component="span" sx={{ mx: 1, color: 'text.disabled' }}>
-                ›
-              </Box>
-            ) : null}
-            {c}
-          </Box>
-        ))}
+        <Box
+          sx={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 1,
+            minWidth: 0,
+            overflow: 'hidden',
+            whiteSpace: 'nowrap',
+            ...capsLabel,
+          }}
+          aria-label="Breadcrumb"
+        >
+          {crumbs.map((c, i) => (
+            <Box
+              key={c}
+              component="span"
+              sx={{
+                color: i === crumbs.length - 1 ? 'text.primary' : undefined,
+              }}
+            >
+              {i ? (
+                <Box component="span" sx={{ mx: 1, color: 'text.disabled' }}>
+                  ›
+                </Box>
+              ) : null}
+              {c}
+            </Box>
+          ))}
+        </Box>
+        <Box sx={{ flex: 1 }} />
+        {/* the running build: on this row it is never pushed out of view (the status bar clipped it) */}
+        <Box sx={{ flexShrink: 0, fontSize: 10.5 }}>
+          <BuildStatus server={status?.app} />
+        </Box>
       </Box>
     </Box>
   );
