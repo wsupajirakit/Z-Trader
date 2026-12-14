@@ -127,6 +127,9 @@ export function StatusBar() {
         {quota ? (
           <span>
             AI {quota.used}/{quota.max || '∞'}
+            {quota.max_month
+              ? ` · month ${quota.used_month ?? 0}/${quota.max_month}`
+              : ''}
           </span>
         ) : null}
         <Box sx={{ display: 'flex', gap: 1, alignItems: 'center' }}>

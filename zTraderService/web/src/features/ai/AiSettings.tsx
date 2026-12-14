@@ -323,16 +323,22 @@ export function AiSettings() {
       ) : null}
 
       <Section
-        title="Daily AI quota"
-        hint="Shared by every instrument. When it runs out the bot continues with TA only (AI-only mode stops trading) until the next UTC day."
+        title="AI quota"
+        hint="Shared by every instrument. Counted per UTC day and per UTC month (0 = unlimited). When either runs out the bot continues with TA only (AI-only mode stops trading) until the next UTC day or month. Reset clears today's count only; the monthly count is kept."
       >
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
           <Box sx={{ flex: 1 }}>
             <LinearProgress
               variant="determinate"
-              value={
-                quota.max ? Math.min(100, (quota.used / quota.max) * 100) : 0
-              }
+              value={Math.min(
+                100,
+                Math.max(
+                  quota.max ? (quota.used / quota.max) * 100 : 0,
+                  quota.max_month
+                    ? ((quota.used_month ?? 0) / quota.max_month) * 100
+                    : 0,
+                ),
+              )}
               color={quota.remaining === 0 ? 'error' : 'primary'}
               aria-label="AI quota used"
             />
@@ -341,7 +347,20 @@ export function AiSettings() {
             className="num"
             sx={{ fontSize: 12, minWidth: 80, textAlign: 'right' }}
           >
-            {quota.used} / {quota.max || '∞'}
+            {quota.used} / {quota.max || '∞'} today
+            {quota.max_month ? (
+              <Box
+                component="div"
+                sx={{
+                  color:
+                    quota.limit_hit === 'month'
+                      ? 'error.main'
+                      : 'text.secondary',
+                }}
+              >
+                {quota.used_month ?? 0} / {quota.max_month} month
+              </Box>
+            ) : null}
           </Box>
           {canOperate ? (
             <>
@@ -356,6 +375,22 @@ export function AiSettings() {
                   const v = Number(e.target.value);
                   if (Number.isFinite(v) && v !== s.ai_max_calls_per_day)
                     save.mutate({ ai_max_calls_per_day: v });
+                }}
+              />
+              <TextField
+                type="number"
+                label="Max / month"
+                defaultValue={s.ai_max_calls_per_month ?? 0}
+                key={`m${s.ai_max_calls_per_month ?? 0}`}
+                sx={{ width: 120 }}
+                slotProps={{ htmlInput: { min: 0, max: 1000000 } }}
+                onBlur={(e) => {
+                  const v = Number(e.target.value);
+                  if (
+                    Number.isFinite(v) &&
+                    v !== (s.ai_max_calls_per_month ?? 0)
+                  )
+                    save.mutate({ ai_max_calls_per_month: v });
                 }}
               />
               <Button

@@ -477,6 +477,8 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
 
     onModuleInit() {
         this.restoreOverrides();
+        // AI call counts survive a restart (the monthly cap would mean nothing otherwise)
+        this.goldGeminiService.attachStore?.(path.join(path.dirname(this.settingsFile), 'ai-usage.json'));
         this.settingsLoaded = true;
         this.restoreDayState();
         this.restoreTally();
@@ -1161,8 +1163,9 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             // how orders are handled: exit shape and wait cap per mode, swap check, time exit, order clean-up
             rules: this.rulesState(),
             ai_gate: this.aiGate(), // near_miss | always | setup_only
-            ai_max_calls_per_day: parseInt(this.cfg('GOLD_AI_MAX_CALLS_PER_DAY', '10'), 10),
-            ai_calls: this.goldGeminiService.usage(parseInt(this.cfg('GOLD_AI_MAX_CALLS_PER_DAY', '10'), 10)),
+            ai_max_calls_per_day: this.aiCaps().day,
+            ai_max_calls_per_month: this.aiCaps().month,
+            ai_calls: this.goldGeminiService.usage(this.aiCaps().day, new Date(), this.aiCaps().month),
             ai: this.goldGeminiService.config,
             instrument: this.instrumentInfo(),
             overridden: [...this.overrides.keys()],
@@ -1191,6 +1194,8 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             min_confidence: { key: 'GOLD_MIN_CONFIDENCE', min: 0, max: TA_MAX_CONFIDENCE },
             // จำนวนครั้งที่ยอมให้เรียก AI ต่อวัน · 0 = ไม่จำกัด · ชนเพดานแล้วสลับ TA ล้วนอัตโนมัติ
             ai_max_calls_per_day: { key: 'GOLD_AI_MAX_CALLS_PER_DAY', min: 0, max: 10_000 },
+            // AI calls per UTC month · 0 = unlimited · when full the bot goes on with TA only until the next month
+            ai_max_calls_per_month: { key: 'GOLD_AI_MAX_CALLS_PER_MONTH', min: 0, max: 1_000_000 },
             max_lot: { key: 'GOLD_MAX_LOT', min: 0.01, max: 100 },
             max_lot_xauusd: { key: 'GOLD_MAX_LOT_XAUUSD', min: 0.01, max: 100 },
             max_lot_eurusd: { key: 'GOLD_MAX_LOT_EURUSD', min: 0.01, max: 100 },
@@ -1537,7 +1542,8 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                 strictness_min_confidence: STRICTNESS_MIN_AI_CONFIDENCE[this.aiStrictness()],
                 gate: this.aiGate(),
                 temperature: gemini.temperature,
-                max_calls_per_day: parseInt(this.cfg('GOLD_AI_MAX_CALLS_PER_DAY', '10'), 10),
+                max_calls_per_day: this.aiCaps().day,
+                max_calls_per_month: this.aiCaps().month,
             },
             overrides: withoutSecrets(this.overrides),
         };
@@ -1653,11 +1659,17 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
     /** ปุ่มรีเซ็ตโควตา AI บน dashboard — เริ่มนับใหม่ทันที ไม่ต้องรอข้ามวัน */
     resetAiCalls() {
         demoContext.assertNotDemo('Resetting the AI quota');
-        const max = parseInt(this.cfg('GOLD_AI_MAX_CALLS_PER_DAY', '10'), 10);
+        const caps = this.aiCaps();
         const before = this.goldGeminiService.resetUsage();
         this.aiQuotaWarnedDay.clear();
-        this.activity.push('ok', `🔄 AI quota reset (previously used ${before}/${max} calls) — AI is available again`);
-        return { reset_from: before, ...this.goldGeminiService.usage(max) };
+        const u = this.goldGeminiService.usage(caps.day, new Date(), caps.month);
+        this.activity.push(
+            u.limit_hit === 'month' ? 'warn' : 'ok',
+            u.limit_hit === 'month'
+                ? `🔄 Today's AI quota reset (previously used ${before}/${caps.day || '∞'}) — but this month's cap is full (${u.used_month}/${caps.month}): raise the monthly cap to use AI again`
+                : `🔄 AI quota reset (previously used ${before}/${caps.day || '∞'} calls) — AI is available again`,
+        );
+        return { reset_from: before, ...u };
     }
 
     /** จุด reset ของ "วันนี้" เท่านั้น — ข้ามวัน UTC แล้วถือว่าหมดอายุ */
@@ -3084,18 +3096,24 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                 // เพดานการเรียก AI ต่อวัน — ชนแล้วสลับเป็น TA ล้วนอัตโนมัติ "เฉพาะรอบนี้"
                 // ระบบไม่หยุด ไม่ error · สวิตช์บน dashboard ยังเป็น lead/assist เหมือนเดิม
                 // และกลับมาใช้ AI เองทันทีที่ข้ามวัน UTC หรือกดรีเซ็ตโควตา
-                const aiMaxCalls = parseInt(this.cfg('GOLD_AI_MAX_CALLS_PER_DAY', '10'), 10);
+                const caps = this.aiCaps();
+                const aiMaxCalls = caps.day;
                 if (aiMode !== 'off') {
-                    const u = this.goldGeminiService.usage(aiMaxCalls);
-                    if (aiMaxCalls > 0 && u.remaining === 0) {
-                        if (!this.aiQuotaWarnedDay.has(u.date_utc)) {
-                            this.aiQuotaWarnedDay.add(u.date_utc);
-                            this.logger.warn(
-                                `Today's AI quota is full (${u.used}/${aiMaxCalls}) — switching to TA only until the next day or a manual reset`,
-                            );
+                    const u = this.goldGeminiService.usage(caps.day, new Date(), caps.month);
+                    if (u.remaining === 0) {
+                        const key = u.limit_hit === 'month' ? `month:${u.month_utc}` : u.date_utc;
+                        if (!this.aiQuotaWarnedDay.has(key)) {
+                            this.aiQuotaWarnedDay.add(key);
+                            const what =
+                                u.limit_hit === 'month'
+                                    ? `This month's AI quota is full (${u.used_month}/${caps.month}) — switching to TA only until the next UTC month or a higher monthly cap`
+                                    : `Today's AI quota is full (${u.used}/${caps.day}) — switching to TA only until the next day or a manual reset`;
+                            this.logger.warn(what);
                             this.activity.push(
                                 'warn',
-                                `⚠ AI quota full ${u.used}/${aiMaxCalls} calls today — the bot switched to TA only automatically (still trading normally)`,
+                                u.limit_hit === 'month'
+                                    ? `⚠ AI quota full ${u.used_month}/${caps.month} calls this month — the bot switched to TA only automatically (still trading normally)`
+                                    : `⚠ AI quota full ${u.used}/${caps.day} calls today — the bot switched to TA only automatically (still trading normally)`,
                                 `${p.key}/${mode}`,
                             );
                         }
@@ -3359,9 +3377,18 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
         return d;
     }
 
+    /** AI call caps: per UTC day and per UTC month (0 = unlimited). Both are set from the dashboard or .env */
+    private aiCaps(): { day: number; month: number } {
+        const n = (k: string, d: string) => {
+            const v = parseInt(this.cfg(k, d), 10);
+            return Number.isFinite(v) && v > 0 ? v : 0;
+        };
+        return { day: n('GOLD_AI_MAX_CALLS_PER_DAY', '10'), month: n('GOLD_AI_MAX_CALLS_PER_MONTH', '0') };
+    }
+
     /** the AI quota is shared and costs money; demo rounds never touch it */
     private consumeAiQuota(max: number): boolean {
-        return demoContext.active ? true : this.goldGeminiService.tryConsume(max);
+        return demoContext.active ? true : this.goldGeminiService.tryConsume(max, new Date(), this.aiCaps().month);
     }
 
     /** Gemini assist, or in a demo request a simulated answer (no provider is called) */

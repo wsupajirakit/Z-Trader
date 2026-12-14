@@ -1,3 +1,5 @@
+import * as fs from 'fs';
+import * as path from 'path';
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { GenerateContentParameters, GoogleGenAI, ThinkingLevel } from '@google/genai';
@@ -17,6 +19,7 @@ import { LONDON, type IntradaySession } from '../domain/intraday-sessions';
 import { marketStatus } from '../domain/market-hours';
 import { intradayHours } from '../domain/session-gate';
 import { demoContext } from '../../common/demo/demo-context';
+import { errorMessage } from '../../common/utils/errors';
 import {
     RANGE_BREAK_ANALYST_RULES,
     RANGE_BREAK_REVIEWER_RULES,
@@ -379,52 +382,127 @@ export class GoldGeminiService {
 
     /** ค่าที่ใช้จริงตอนนี้ — dashboard เอาไปโชว์ได้ว่า AI ตั้งไว้ยังไง */
     /**
-     * โควตาการเรียก AI ต่อวัน — กันค่าใช้จ่ายบานและกันยิงรัวตอนตลาดผันผวน
+     * AI call quota: a cap per UTC day and a cap per UTC month (0 = unlimited for either). Both protect
+     * the API bill and stop a burst of calls in a fast market.
      *
-     * นับที่นี่ (ไม่ใช่ที่ผู้เรียก) เพื่อให้ครอบคลุมทุกทางเข้า: assist() · propose()
-     * และอะไรก็ตามที่เพิ่มมาทีหลัง · นับตามวัน UTC ให้ตรงกับ daily stop ของระบบ
-     * เก็บใน memory — รีสตาร์ทแล้วเริ่มนับใหม่ (ยอมรับได้ เพราะเป็นเพดานกันพลาด ไม่ใช่การคิดเงิน)
+     * Counted here, not by the callers, so every entry point (assist(), propose(), anything added
+     * later) is covered. Days and months follow UTC, like the system's daily stop. The counts are
+     * written to a file once attachStore() has been called at start-up (the automate service does it
+     * after the saved settings are restored), so a restart no longer gives back a fresh day or month.
+     * A service built outside the app (unit tests) keeps the counts in memory only.
      */
-    private calls: { day: string; used: number } = { day: '', used: 0 };
+    private calls: { day: string; used: number; month: string; usedMonth: number } = {
+        day: '',
+        used: 0,
+        month: '',
+        usedMonth: 0,
+    };
+    private storeFile: string | null = null;
 
     private dayKey(now: Date): string {
         return now.toISOString().slice(0, 10);
     }
 
-    /** สถานะโควตาวันนี้ (ไม่กินโควตา) */
-    usage(limit: number, now = new Date()) {
+    private monthKey(now: Date): string {
+        return now.toISOString().slice(0, 7);
+    }
+
+    /** moves the counters to the current UTC day and month (a new day or month starts at 0) */
+    private roll(now: Date) {
         const day = this.dayKey(now);
+        const month = this.monthKey(now);
+        if (this.calls.day !== day) this.calls = { ...this.calls, day, used: 0 };
+        if (this.calls.month !== month) this.calls = { ...this.calls, month, usedMonth: 0 };
+    }
+
+    /** reads the saved counts (entries of another day or month are dropped) and saves every change from now on */
+    attachStore(file: string, now = new Date()) {
+        this.storeFile = file;
+        try {
+            if (fs.existsSync(file)) {
+                const raw = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown>;
+                const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0);
+                this.calls = {
+                    day: typeof raw.day === 'string' ? raw.day : '',
+                    used: num(raw.used),
+                    month: typeof raw.month === 'string' ? raw.month : '',
+                    usedMonth: num(raw.used_month),
+                };
+            }
+        } catch (e) {
+            this.logger.warn(`Could not read the AI call counts (${errorMessage(e)}) — starting from 0`);
+        }
+        this.roll(now);
+    }
+
+    private saveStore() {
+        if (!this.storeFile) return;
+        try {
+            fs.mkdirSync(path.dirname(this.storeFile), { recursive: true });
+            const { day, used, month, usedMonth } = this.calls;
+            fs.writeFileSync(this.storeFile, JSON.stringify({ day, used, month, used_month: usedMonth }));
+        } catch (e) {
+            this.logger.warn(`Could not save the AI call counts (${errorMessage(e)})`);
+        }
+    }
+
+    /**
+     * Quota state, without using any of it. `remaining` is what is left under both caps (null when
+     * both are unlimited); `limit_hit` says which cap is full.
+     */
+    usage(limit: number, now = new Date(), monthLimit = 0) {
+        const day = this.dayKey(now);
+        const month = this.monthKey(now);
         const used = this.calls.day === day ? this.calls.used : 0;
+        const usedMonth = this.calls.month === month ? this.calls.usedMonth : 0;
+        const leftDay = limit > 0 ? Math.max(0, limit - used) : null;
+        const leftMonth = monthLimit > 0 ? Math.max(0, monthLimit - usedMonth) : null;
+        const remaining = leftDay === null ? leftMonth : leftMonth === null ? leftDay : Math.min(leftDay, leftMonth);
+        const limitHit: 'month' | 'day' | null = leftMonth === 0 ? 'month' : leftDay === 0 ? 'day' : null;
         return {
             date_utc: day,
             used,
             max: limit,
-            remaining: limit > 0 ? Math.max(0, limit - used) : null, // null = unlimited
+            month_utc: month,
+            used_month: usedMonth,
+            max_month: monthLimit,
+            remaining_month: leftMonth,
+            remaining, // null = unlimited
+            limit_hit: limitHit,
         };
     }
 
     /**
-     * จองสิทธิ์ยิง AI 1 ครั้ง — คืน false เมื่อเต็มโควตาแล้ว (ผู้เรียกต้องข้าม AI ไปใช้ TA)
-     * limit <= 0 = ไม่จำกัด
+     * Reserves one AI call. Returns false when the day's or the month's cap is full (the caller then
+     * goes on with TA only). A limit <= 0 means unlimited.
      */
-    tryConsume(limit: number, now = new Date()): boolean {
-        const day = this.dayKey(now);
-        if (this.calls.day !== day) this.calls = { day, used: 0 };
+    tryConsume(limit: number, now = new Date(), monthLimit = 0): boolean {
+        this.roll(now);
         if (limit > 0 && this.calls.used >= limit) return false;
+        if (monthLimit > 0 && this.calls.usedMonth >= monthLimit) return false;
         this.calls.used++;
+        this.calls.usedMonth++;
+        this.saveStore();
         return true;
     }
 
-    /** คืนโควตาที่จองไว้ เมื่อยังไม่ได้ยิงจริง (เช่นสร้าง prompt ไม่สำเร็จ) */
+    /** gives back a reserved call that was not made (for example the prompt could not be built) */
     refund() {
         if (this.calls.used > 0) this.calls.used--;
+        if (this.calls.usedMonth > 0) this.calls.usedMonth--;
+        this.saveStore();
     }
 
-    /** ปุ่ม reset บน dashboard — เริ่มนับใหม่ทันที */
+    /**
+     * Dashboard reset button: today's count starts again at 0. The month's count is kept on purpose:
+     * it is the spending cap, and a reset button must not lift it. Raise the monthly cap instead.
+     */
     resetUsage(now = new Date()): number {
-        const before = this.calls.day === this.dayKey(now) ? this.calls.used : 0;
-        this.calls = { day: this.dayKey(now), used: 0 };
-        this.logger.log(`Reset today's AI quota (${before} calls used)`);
+        this.roll(now);
+        const before = this.calls.used;
+        this.calls = { ...this.calls, used: 0 };
+        this.saveStore();
+        this.logger.log(`Reset today's AI quota (${before} calls used; this month's count is kept)`);
         return before;
     }
 

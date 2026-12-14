@@ -273,6 +273,62 @@ function fakeAuto(overrides = {}, tick = { bid: 4001, ask: 4001.2, at: Date.now(
         t('refund คืนโควตาได้', q3.usage(10, D).used === 0);
     }
 
+    console.log('\n=== 5b. AI quota per month — a spending cap that a restart or the reset button cannot lift ===');
+    {
+        const os = require('os');
+        const M1 = new Date(Date.UTC(2026, 11, 30, 10, 0));
+        const M1b = new Date(Date.UTC(2026, 11, 31, 9, 0));
+        const M2 = new Date(Date.UTC(2027, 0, 1, 0, 5));
+        const q = makeService(JSON.stringify(goodProposal));
+        for (let i = 0; i < 3; i++) q.tryConsume(10, M1, 5);
+        t('3 calls on day 1 → month 3/5', q.usage(10, M1, 5).used_month === 3 && q.usage(10, M1, 5).remaining === 2);
+        t('the next day: daily count back to 0, month keeps 3', q.usage(10, M1b, 5).used === 0 && q.usage(10, M1b, 5).used_month === 3);
+        t('remaining = the smaller of the two caps', q.usage(10, M1b, 5).remaining === 2);
+        q.tryConsume(10, M1b, 5); q.tryConsume(10, M1b, 5);
+        t('month full → tryConsume false although the day has room', q.tryConsume(10, M1b, 5) === false);
+        const u = q.usage(10, M1b, 5);
+        t('month full → remaining 0, limit_hit month', u.remaining === 0 && u.limit_hit === 'month' && u.used === 2);
+        q.resetUsage(M1b);
+        t('reset button clears the day only — the month stays full', q.tryConsume(10, M1b, 5) === false && q.usage(10, M1b, 5).used_month === 5);
+        t('a higher monthly cap lets AI run again', q.tryConsume(10, M1b, 6) === true);
+        t('a new UTC month starts at 0', q.usage(10, M2, 5).used_month === 0 && q.tryConsume(10, M2, 5) === true);
+        const q0 = makeService(JSON.stringify(goodProposal));
+        let ok0 = true;
+        for (let i = 0; i < 40; i++) ok0 = ok0 && q0.tryConsume(0, M1, 0);
+        t('both caps 0 = unlimited, remaining null', ok0 && q0.usage(0, M1, 0).remaining === null && q0.usage(0, M1, 0).limit_hit === null);
+        t('monthly cap only (daily 0) still stops', (() => { const qm = makeService(JSON.stringify(goodProposal)); qm.tryConsume(0, M1, 1); return qm.tryConsume(0, M1, 1) === false && qm.usage(0, M1, 1).limit_hit === 'month'; })());
+        const qr = makeService(JSON.stringify(goodProposal));
+        qr.tryConsume(10, M1, 5); qr.refund();
+        t('refund gives back the month too', qr.usage(10, M1, 5).used_month === 0);
+
+        // saved counts: a restart in the same month keeps them
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zt-ai-usage-'));
+        const file = path.join(dir, 'ai-usage.json');
+        const a = makeService(JSON.stringify(goodProposal));
+        a.attachStore(file, M1);
+        for (let i = 0; i < 4; i++) a.tryConsume(10, M1, 5);
+        t('counts written to the file', fs.existsSync(file) && JSON.parse(fs.readFileSync(file, 'utf8')).used_month === 4);
+        const b = makeService(JSON.stringify(goodProposal));
+        b.attachStore(file, M1);
+        t('after a restart the same day: day 4, month 4', b.usage(10, M1, 5).used === 4 && b.usage(10, M1, 5).used_month === 4);
+        b.tryConsume(10, M1, 5);
+        t('after a restart the monthly cap still holds', b.tryConsume(10, M1, 5) === false);
+        const c = makeService(JSON.stringify(goodProposal));
+        c.attachStore(file, M1b);
+        t('restart on the next day: day 0, month kept', c.usage(10, M1b, 5).used === 0 && c.usage(10, M1b, 5).used_month === 5);
+        const d = makeService(JSON.stringify(goodProposal));
+        d.attachStore(file, M2);
+        t('restart in a new month: both 0', d.usage(10, M2, 5).used === 0 && d.usage(10, M2, 5).used_month === 0);
+        fs.writeFileSync(file, '{not json');
+        const e = makeService(JSON.stringify(goodProposal));
+        e.attachStore(file, M1);
+        t('a broken file starts from 0 instead of failing', e.usage(10, M1, 5).used === 0);
+        const nf = makeService(JSON.stringify(goodProposal));
+        nf.tryConsume(10, M1, 5);
+        t('a service without attachStore writes nothing (unit tests stay clean)', !fs.existsSync(path.join(dir, 'other.json')));
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+
     console.log('\n=== 6. ประตู near-miss — ถาม AI เฉพาะรอบที่คุ้ม ===');
     {
         const { classifyNoTrade, NEAR_MISS_RULES } = require(path.join(OUT, 'analysis/gold-ta.service'));

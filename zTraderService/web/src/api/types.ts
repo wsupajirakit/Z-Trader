@@ -375,8 +375,16 @@ export interface AiCallUsage {
   date_utc: string;
   used: number;
   max: number;
-  /** null = unlimited. */
+  /** what is left under both caps; null = unlimited. */
   remaining: number | null;
+  /** monthly cap (absent on a service older than 14 Dec 2026) */
+  month_utc?: string;
+  used_month?: number;
+  /** 0 = unlimited */
+  max_month?: number;
+  remaining_month?: number | null;
+  /** which cap is full */
+  limit_hit?: 'day' | 'month' | null;
 }
 
 export interface BotSettings {
@@ -410,6 +418,7 @@ export interface BotSettings {
   rules?: RulesState;
   ai_gate: AiGate;
   ai_max_calls_per_day: number;
+  ai_max_calls_per_month?: number;
   ai_calls: AiCallUsage;
   ai: GeminiConfig;
   instrument: InstrumentInfo;
@@ -426,6 +435,7 @@ export interface RiskSettingsUpdate {
   scalp_max_per_day?: number;
   min_confidence?: number;
   ai_max_calls_per_day?: number;
+  ai_max_calls_per_month?: number;
   max_lot?: number;
   max_lot_eurusd?: number;
   max_lot_gbpusd?: number;

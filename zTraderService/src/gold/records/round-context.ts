@@ -62,6 +62,8 @@ export interface ConfigSnapshot {
         gate: string;
         temperature: number;
         max_calls_per_day: number;
+        /** 0 = unlimited · absent in records written before 14 Dec 2026 */
+        max_calls_per_month?: number;
     };
     /** every setting changed from the dashboard (env names → value); never contains credentials */
     overrides: Record<string, string>;
