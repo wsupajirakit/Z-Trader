@@ -56,6 +56,12 @@ export class OrdersService implements OnApplicationBootstrap {
         return this.orderModel.find({ positionId: { $in: positionIds } }).exec();
     }
 
+    /** one more trade review on the order's record (domain/trade-review.ts) */
+    async addReview(uuid: string, review: Record<string, unknown>) {
+        demoContext.assertNotDemo('Changing an order');
+        return this.orderModel.findOneAndUpdate({ uuid }, { $push: { reviews: review } }).exec();
+    }
+
     /** attach extra metadata (e.g. archive file path) to an order after the fact */
     async attachMeta(uuid: string, meta: Partial<Order>) {
         demoContext.assertNotDemo('Changing an order');

@@ -31,6 +31,11 @@ const REASON: Record<string, { label: string; color: string; hint: string }> = {
     color: 'text.secondary',
     hint: 'Closed by the bot at its time exit (scalp: end of the New York day)',
   },
+  REVIEW: {
+    label: 'Review',
+    color: 'text.secondary',
+    hint: 'Closed by a trade review: a trigger fired and the AI chose to close',
+  },
 };
 
 const when = (iso?: string) =>

@@ -1144,3 +1144,56 @@ session. The build version moved from the bottom status bar, which clipped it, t
 Tests: `test/trade-journal.test.js`, `test/trade-why.test.js`, `test/e2e/trades-ledger.e2e.test.mts`,
 `web/src/features/positions/TradeWhyDialog.test.tsx`, `web/src/app/versionEverywhere.test.tsx`.
 
+
+## 19. Update of 15 Dec 2026: keeping open profit, and the trade review
+
+**The request.** Trades reach +1R and more and then close at the lock with almost nothing. Let the
+bot decide about stop and target with the AI's help, at given moments and not all the time (cost),
+for open positions and for orders that wait for a fill; the purpose is to keep profit, not to let a
+trade run unwatched until the profit is gone. Look back at every trade since 8 Dec: did the bot do
+well, and what should improve? And gold "loses however it is traded". The day's work is written up
+in `zTraderService/docs/backtests/2026-12-15-keeping-open-profit.md`.
+
+**What the research found** (addendum R of the plan; `zTraderService/docs/strategy-research.md`,
+"Keeping open profit, and orders that wait"):
+
+- Five fixed rules for protecting open profit were replayed on 2018-2024 (a stop that follows half
+  of the best open profit from +1R and from +0.5R, a tight trail near the target, closing a trade
+  that has not shown +1R in six hours, closing intraday trades at 16:50 New York). **None passed.**
+  Three made 25-37R less in the training years; the one that closed 65-68% of the trades in profit
+  made less money in both periods.
+- The profit that is given back is real: half of the fills show +1R and a third of those close at
+  the lock; 12% of the fills show +0.6R to +1R and then lose a full R.
+- A waiting swing order whose target the market reached first never filled afterwards, and fills in
+  a later session were not worse: no new cancel rule.
+- Gold at the London open made -0.065R and -0.068R a trade in the two periods (-50R in seven
+  years), the only one of the four instruments negative in both. The bar set beforehand for
+  removing it (t <= -2 in training) was not reached; it stays the owner's choice.
+- The five live trades closed since 8 Dec all closed in profit (+3.55R on public bars). The lock
+  and the trail saved two full losses and cost one target. Five trades carry no inference.
+
+**What was built** (no rule value and no default instrument changed):
+
+- **Trade review.** `src/gold/domain/trade-review.ts` names the moments and checks the answers;
+  `GoldGeminiService.review()` asks; the position manager of `gold-automate.service.ts` now moves
+  every stop first (`lockAndTrail`) and then asks at most one question a pass (`runReviews`).
+  Moments of a position: +1R shown, half of the best open profit given back, 80% of the way to the
+  target, 0.3R from an unmoved first stop, six hours without +1R, 16:30 New York, Friday afternoon,
+  the rule proposing the other side. Moments of a waiting limit order: about to fill, a new
+  session, the market at its target first. The answer may only take risk off (a closer stop, a
+  close, a cancel). `GOLD_TRADE_REVIEW` = `off` | `advise` | `act` (default `act`, at the owner's
+  request), `GOLD_TRADE_REVIEW_MAX_PER_DAY` (8), five reviews a trade; a review counts against the
+  monthly AI cap, not the daily one. Dashboard: AI settings, "Trade review".
+- Every review is stored on its order record (`reviews`); a close it asked for is labelled REVIEW
+  in the trade log.
+- **Unmeasured.** A language model has read the years the replay covers, so its answers cannot be
+  replayed. The first measurement is registered in the plan: after 100 reviews that changed a
+  trade, what happened against the untouched path.
+- The replay takes `--manage` and `--cancel-target-first` and records the best and worst open
+  result of every trade; `tools/replay/review_rules.py` and `tools/replay/gold_by_session.py` are
+  the two analyses.
+- Tests: `test/trade-review.test.js`, an addition to `test/e2e/trades-ledger.e2e.test.mts`,
+  `web/src/features/ai/AiSettings.test.tsx`.
+
+**Checks.** The replay regression (scalp 2024: 335 fills, +3.7R) and `--manage current` against the
+saved replay of 3 Dec (4,406 orders, no line differs).

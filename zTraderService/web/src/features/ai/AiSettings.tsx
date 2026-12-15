@@ -20,13 +20,14 @@ import type {
   AiStrictness,
   SettingsUpdate,
   ThinkingLevel,
+  TradeReviewMode,
 } from '../../api/types';
 import { LoadingState } from '../../components/States';
 import { aiModelsQuery, settingsQuery } from '../../data/queries';
 import { useAction } from '../../data/useAction';
 import { capsLabel } from '../../theme/theme';
 import { useCan } from '../auth/session';
-import { DECISION_MODES, STRICTNESS } from './aiOptions';
+import { DECISION_MODES, STRICTNESS, TRADE_REVIEW } from './aiOptions';
 
 const THINKING: readonly ThinkingLevel[] = ['minimal', 'low', 'medium', 'high'];
 const THINKING_LABEL: Record<ThinkingLevel, string> = {
@@ -319,6 +320,56 @@ export function AiSettings() {
               </ToggleButton>
             ))}
           </ToggleButtonGroup>
+        </Section>
+      ) : null}
+
+      {s.trade_review ? (
+        <Section
+          title="Trade review"
+          hint={TRADE_REVIEW.find((x) => x.id === s.trade_review?.mode)?.detail}
+        >
+          <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+            <ToggleButtonGroup
+              exclusive
+              size="small"
+              value={s.trade_review.mode}
+              disabled={ro}
+              aria-label="Trade review"
+              sx={{ flex: 1 }}
+              onChange={(_e, v: TradeReviewMode | null) => {
+                if (v && v !== s.trade_review?.mode)
+                  save.mutate({ trade_review: v });
+              }}
+            >
+              {TRADE_REVIEW.map((x) => (
+                <ToggleButton key={x.id} value={x.id} sx={{ flex: 1 }}>
+                  {x.label}
+                </ToggleButton>
+              ))}
+            </ToggleButtonGroup>
+            <Box
+              className="num"
+              sx={{ fontSize: 12, minWidth: 80, textAlign: 'right' }}
+            >
+              {s.trade_review.used_today} / {s.trade_review.max_per_day || '∞'}{' '}
+              today
+            </Box>
+            {canOperate ? (
+              <TextField
+                type="number"
+                label="Reviews / day"
+                defaultValue={s.trade_review.max_per_day}
+                key={`r${s.trade_review.max_per_day}`}
+                sx={{ width: 120 }}
+                slotProps={{ htmlInput: { min: 0, max: 1000 } }}
+                onBlur={(e) => {
+                  const v = Number(e.target.value);
+                  if (Number.isFinite(v) && v !== s.trade_review?.max_per_day)
+                    save.mutate({ trade_review_max_per_day: v });
+                }}
+              />
+            ) : null}
+          </Box>
         </Section>
       ) : null}
 

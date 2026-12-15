@@ -40,6 +40,7 @@ const CLOSED_BY: Record<string, string> = {
     TP: 'at its take-profit',
     SL: 'at its stop-loss',
     TIME: 'at its time exit',
+    REVIEW: 'by a trade review',
     MANUAL: 'by a market close (by hand or by the bot)',
 };
 

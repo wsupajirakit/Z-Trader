@@ -34,6 +34,15 @@
  *   --max-wait swing=360                    as GOLD_MAX_WAIT_MIN_<MODE>: minutes a setup may wait for its fill, counted
  *                                           from the first round of an unbroken run that proposed the same side at the
  *                                           same level; after that its order is cancelled and it is not sent again
+ *   --manage ratchet50                      what the stop of an open intraday or swing position does (addendum R):
+ *                                           current (default: +1R locks entry +0.1R, from +1.5R it trails 0.75R),
+ *                                           ratchet50 (from +1R the stop sits at half the best open profit),
+ *                                           ratchet50-early (the same from +0.5R), near-target (current, and from 80%
+ *                                           of the way to the target it trails 0.25R), stall-6h (current, and a
+ *                                           position still on its first stop six hours after the fill is closed),
+ *                                           day-flat (current, and an intraday position is flat at 16:50 New York)
+ *   --cancel-target-first swing             in these modes a waiting LIMIT order goes when the market reaches its
+ *                                           target before it fills, and that setup is not sent again
  *   --exit swing=0.5:2,intraday=0.5:1       as GOLD_EXIT_<MODE>: orders of that mode go out with the target at 0.5x and
  *                                           the stop at 2x the rule's stop distance (default: the rule's own levels).
  *                                           R is then counted on the stop really used, as the lot size is
@@ -123,6 +132,13 @@ const MAX_WAIT = Object.fromEntries(
         .map((kv) => kv.split('='))
         .map(([k, v]) => [k, Number(v) * 60_000]),
 );
+const MANAGE_RULES = ['current', 'ratchet50', 'ratchet50-early', 'near-target', 'stall-6h', 'day-flat'];
+const MANAGE = opt('manage', 'current');
+if (!MANAGE_RULES.includes(MANAGE)) throw new Error(`--manage ${MANAGE}: expected ${MANAGE_RULES.join(', ')}`);
+const RATCHET_FROM = MANAGE === 'ratchet50' ? 1 : MANAGE === 'ratchet50-early' ? 0.5 : null; // open profit (R) from which the stop follows
+const STALL_MS = MANAGE === 'stall-6h' ? 6 * 3_600_000 : null;
+const DAY_FLAT = MANAGE === 'day-flat' ? parseFlatTime('16:50') : null;
+const TARGET_FIRST = new Set((opt('cancel-target-first', '') || '').split(',').filter(Boolean));
 const DUPLICATE_PIPS = 3; // as in gold-automate.service: the same side this close to an open position is the same setup
 const N_REASONS = parseInt(opt('reasons', '10'), 10);
 const OUT = opt('out');
@@ -270,6 +286,7 @@ function costOf(symbol, price) {
 }
 /** when a position filled at fillTs is closed for time (live: timeExit() in gold-automate.service); null = never */
 function flatTime(mode, fillTs) {
+    if (mode === 'intraday' && DAY_FLAT != null) return scalpFlatAt(fillTs, DAY_FLAT);
     return mode === 'scalp' && SCALP_FLAT != null ? scalpFlatAt(fillTs, SCALP_FLAT) : null;
 }
 
@@ -309,9 +326,26 @@ function step(o, bar, symbol) {
     if (tpHit) return close(o, o.tp, 'tp', bar.ts, symbol);
     // time exit: flat at the close of the bar that ends at it (sells buy back at the ask)
     if (o.flatAt != null && bar.ts + M5 >= o.flatAt) return close(o, buy ? bar.close : bar.close + sp, 'time', bar.ts, symbol);
-    // management, as manageOpenPositions(): +1R → stop to entry +0.1R · from +1.5R trail 0.75R behind
+    // --manage stall-6h: still on its first stop six hours after the fill
+    if (STALL_MS != null && !o.be && bar.ts + M5 >= o.fillTs + STALL_MS) {
+        return close(o, buy ? bar.close : bar.close + sp, 'time', bar.ts, symbol);
+    }
     const best = buy ? bar.high : bar.low + sp;
+    const worst = buy ? bar.low : bar.high + sp;
     const progress = (o.dir * (best - o.entry)) / o.risk;
+    // the best and the worst open result of the trade, in R (bars after the fill bar)
+    o.mfe = Math.max(o.mfe ?? 0, progress);
+    o.mae = Math.min(o.mae ?? 0, (o.dir * (worst - o.entry)) / o.risk);
+    if (RATCHET_FROM != null) {
+        // --manage ratchet50*: the stop sits at half the best open profit and never moves back
+        if (progress >= RATCHET_FROM) {
+            const half = o.entry + 0.5 * (best - o.entry);
+            if (!o.be || o.dir * (half - o.stop) > 0) o.stop = half;
+            o.be = true;
+        }
+        return null;
+    }
+    // management, as manageOpenPositions(): +1R → stop to entry +0.1R · from +1.5R trail 0.75R behind
     if (progress >= 1 && !o.be) {
         o.be = true;
         o.beStop = o.entry + o.dir * 0.1 * o.risk;
@@ -320,6 +354,14 @@ function step(o, bar, symbol) {
     if (progress >= 1.5 && o.be) {
         const trail = best - o.dir * 0.75 * o.risk;
         if (o.dir * (trail - o.stop) >= 0.25 * o.risk) o.stop = trail;
+    }
+    // --manage near-target: from 80% of the way to the target the stop trails 0.25R behind the best price
+    if (MANAGE === 'near-target' && o.dir * (best - o.entry) >= 0.8 * o.dir * (o.tp - o.entry)) {
+        const tight = best - o.dir * 0.25 * o.risk;
+        if (o.dir * (tight - o.stop) > 0) {
+            o.stop = tight;
+            o.be = true;
+        }
     }
     return null;
 }
@@ -416,7 +458,7 @@ function* run(symbol, mode, data, ctx = {}) {
     const sets = spec.sets.filter((s) => s.symbol === p.key);
     const m5 = data[BASE];
     const period = PERIOD_MIN[mode] * 60_000;
-    const stats = { rounds: 0, gated: 0, reasons: new Map(), signals: 0, lowConf: 0, busy: 0, cooldown: 0, laterBreak: 0, chased: 0, duplicate: 0, cancelled: 0, waited: 0, slots: 0, floor: 0, dailyStop: 0, budget: 0 };
+    const stats = { rounds: 0, gated: 0, reasons: new Map(), signals: 0, lowConf: 0, busy: 0, cooldown: 0, laterBreak: 0, chased: 0, duplicate: 0, cancelled: 0, waited: 0, targetFirst: 0, slots: 0, floor: 0, dailyStop: 0, budget: 0 };
     // the setup the rule is proposing now: side, level and the first round of the unbroken run (live: setupAge())
     let setup = null;
     // the rule ran and does not propose the working order's trade any more: the order goes (live: cancelStale())
@@ -467,6 +509,18 @@ function* run(symbol, mode, data, ctx = {}) {
             } else if (order.state === 'open') {
                 positions.push(order);
                 order = null;
+            } else if (order.kind === 'LIMIT') {
+                // still waiting: has the market reached the order's target without it?
+                const reached = order.dir > 0 ? bar.high >= order.tp : bar.low + SPREAD[symbol] <= order.tp;
+                if (reached) {
+                    order.tpSeen = true;
+                    if (setup) setup.tpSeen = true;
+                    if (TARGET_FIRST.has(mode)) {
+                        trades.push({ ...order, outcome: 'target-first', r: 0, exitTs: T });
+                        order = null;
+                        stats.targetFirst++;
+                    }
+                }
             }
         }
 
@@ -535,6 +589,14 @@ function* run(symbol, mode, data, ctx = {}) {
         // the same side at the same level as the round before = the same setup, growing older
         if (!setup || setup.dir !== dir || Math.abs(setup.entry - d.entry) > DUPLICATE_PIPS * p.pip) {
             setup = { dir, entry: d.entry, since: t };
+        }
+        // --cancel-target-first: the market has been to this setup's target without it; it is not sent again
+        if (TARGET_FIRST.has(mode) && setup.tpSeen) {
+            if (order) {
+                trades.push({ ...order, outcome: 'target-first', r: 0, exitTs: t });
+                order = null;
+            }
+            continue;
         }
         const waitCap = MAX_WAIT[mode];
         if (waitCap && t - setup.since >= waitCap) {
@@ -608,6 +670,7 @@ function* run(symbol, mode, data, ctx = {}) {
             ...(sized ? { lots: sized.lots, riskUsd: risk * sized.perUnit * sized.lots } : {}),
             signalTs: t,
             setupTs: setup.since, // first round of the run that proposed this setup
+            ...(setup.tpSeen ? { tpSeen: true } : {}), // the market reached the target while this setup waited
             expires: Math.min(
                 d.valid_until_utc ? Date.parse(d.valid_until_utc) : t + 2 * 3_600_000,
                 waitCap ? setup.since + waitCap : Infinity,

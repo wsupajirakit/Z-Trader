@@ -1012,3 +1012,184 @@ as the first bundle of Q2.
   (GOLD_INTRADAY_SESSIONS, the Bot page, `strategy.sessions` of a profile), London open alone by
   default, each session labelled with its own figures; overlap rule "classic". No default and no
   profile was changed. 2025-2026 was not read.
+
+## Addendum R — registered 15 Dec 2026 10:51 +07 (system clock), before any of these numbers was computed
+Reason: the owner (15 Dec) showed the open positions and the trade log and asked three things. (1)
+Trades reach +1R and more and then close at the lock (+0.1R): can the bot keep more of the open
+profit, with the AI deciding about stop and target at given moments (triggers) and not all the time,
+which would cost too much; is letting a trade run to its target too risky; what do real traders do.
+(2) A waiting order that crosses a session may have lost its reason with nobody looking at it. (3)
+"Gold loses however it is traded: what should change?" And: go back over every trade since 8 Dec
+and show whether the bot did well and what to improve.
+Known before this: management on saved entries (E), nearer targets (F3, G), stale orders (H), the
+wait cap (J), the hours (K, P, Q). Not tested before: a stop that follows a share of the best open
+profit, a tighter trail near the target, an exit for a trade that does not move, a waiting order
+cancelled when the market reaches its target first, and the day flat for intraday by a full replay
+(E had it on saved entries only).
+- R0, the live trades of 8-15 Dec (a description; nine positions and one waiting order as on the
+  owner's screenshots, the ledger of the server is not readable from here). Prices from public
+  5-minute bars (not the broker's), so levels are good to about a pip. Per trade: the best and the
+  worst open result in R, the result, how far from the target at the best point, and what each
+  variant of R1 would have closed it at. Nine trades carry no inference; nothing is decided on them.
+- R1, management by the full replay (ta_replay.js --manage <name>, --modes intraday --sessions
+  london --max-open 4, the four traded instruments, 2018-2024; 2025-2026 is not read). Everything
+  else as the rule trades. Variants, fixed now:
+    current          +1R: stop to entry +0.1R; from +1.5R the stop trails 0.75R behind the best price
+    ratchet50        from +1R the stop is at entry + 50% of the best open profit, never moved back
+                     (replaces lock and trail)
+    ratchet50-early  the same from +0.5R
+    near-target      current, and once the best price has covered 80% of the way to the target the
+                     stop trails 0.25R behind the best price
+    stall-6h         current, and a position whose stop is still its first one six hours after the
+                     fill (it never showed +1R) is closed at the close of that bar
+    day-flat         current, and an intraday position is closed at 16:50 New York on the day it was
+                     opened (the scalp time exit, applied to intraday)
+  `--manage current` must reproduce the K0 file (london, 4,406 orders) order for order before any
+  variant is read. Compared with current: the R of each UTC fill day under the variant minus under
+  current, over the days either has a fill; t = mean over its standard error, p one-sided from the
+  normal distribution; training 2018-2022 and validation 2023-2024. A variant passes only if its
+  daily result is higher with p < 0.05 in training and higher in validation; a variant that passes
+  is then replayed on the seven cloned pairs and with --sessions london,new-york-open, and must not
+  be lower there in both periods. Reported for every variant: fills, share closed in profit, mean R
+  with its day-clustered t, sum of R, and the difference with its p. Also reported from the current
+  run (a description): of the fills that showed +1R, the share that ended at the lock, at a trailed
+  stop and at the target, and the mean open profit given back.
+- R2, a waiting order and its target (swing, as live: --cancel-stale swing,position --max-wait
+  swing=720 --max-open 4, 2018-2024). `target-first`: a waiting limit order is cancelled at the
+  first bar in which the market has reached the order's target before the order filled, and that
+  setup is not sent again at that level. Pass rule as R1 against the live rule. Reported as well
+  (descriptions): the share of the fills that came after the target had been reached and their mean
+  R; and the fills by whether they came in the session of the first proposal or a later one
+  (Asia 17:00-02:30, London 02:30-08:00, New York 08:00-17:00 New York time), share and mean R.
+- R3, gold (a description from the saved full replays, K0 for London open and the A09 run of
+  addendum P for New York open): XAUUSD intraday by period, by year and by side, mean R with t, and
+  its cost in R. One decision fixed now: gold leaves the default instruments only if its intraday
+  mean is negative with t <= -2 in training and negative in validation. Otherwise it stays the
+  owner's choice and the answer is what nine years say; the live gold trades (one closed and one
+  open in the records I can read) are too few to say anything.
+- R4, the AI at a trigger: not a test, and it cannot be one. The model has read the years the
+  replay covers, so replaying its answers would be look-ahead, and nine years of calls are not
+  affordable. Fixed now: it is built because the owner asked for it and is labelled unmeasured. It
+  is asked only when a trigger fires; it may only take risk off (tighten a stop, close a position,
+  cancel a waiting order), never widen a stop or move a target away; every answer is recorded with
+  the trigger and with the levels the position had, so that the untouched path can be computed from
+  the bars afterwards. Its first measurement is registered here: once 100 reviews have changed a
+  trade, the R of what happened minus the R of the untouched path, mean and t; until then no claim
+  about its effect is made. Which triggers exist is decided by R1 and R2 only in one way: a
+  mechanical variant that passes becomes a rule of its own (no AI needed); the moments of the
+  variants that do not pass stay as triggers, because that is where the open profit is at stake.
+
+### Addendum R — results (15 Dec 2026 11:26 +07, system clock)
+Checks before any variant was read. The regression (scalp 2024, `--scalp-flat off`): 335 fills,
++3.7R, as before. `--manage current --sessions london` against the K0 file of addendum K
+(`runs/k/traded-150-420.jsonl`): 4,406 orders, no line differs on its 13 fields (the new fields
+mfe, mae and session aside). Outputs: `.local/research/runs/r/` (`run.sh`, one trade file per
+variant, `review-rules.txt`, `gold-r3.txt`, `lookback/`). Analysis: `tools/replay/review_rules.py`
+and, for R3, `tools/replay/gold_by_session.py`.
+One correction to the analysis script after its first print and before anything was concluded: the
+replay stops following a trade on the bar that closes it, so a trade closed at its target carried a
+best open result below its target; the script now counts the best result of a target exit as at
+least the target. It moves trades between the rows of the "what became of a fill" description only;
+no registered comparison uses it.
+- **R1: no variant passes.** Intraday, London open, four instruments, `--max-open 4`, full replays.
+  Mean R per fill (t by day) and sum, training / validation, then the registered comparison by fill
+  day against `current` (variant minus current, one-sided p for "the variant is better"):
+
+  | Variant | Fills | Closed in profit | Mean R (t) | Sum | Against current: total (p) |
+  |---|---|---|---|---|---|
+  | current | 2,414 / 945 | 50% / 52% | -0.031 (-1.2) / +0.051 (+1.1) | -74.8R / +48.5R | |
+  | ratchet50 | 2,414 / 946 | 50% / 52% | -0.041 (-1.7) / +0.048 (+1.1) | -100.0R / +45.5R | -25.1R (0.909) / -3.0R (0.600) |
+  | ratchet50-early | 2,418 / 946 | 65% / 68% | -0.046 (-2.6) / +0.014 (+0.5) | -111.9R / +12.9R | -37.1R (0.804) / -35.6R (0.887) |
+  | near-target | 2,414 / 945 | 50% / 52% | -0.027 (-1.1) / +0.046 (+1.0) | -66.0R / +43.6R | +8.8R (0.224) / -4.9R (0.751) |
+  | stall-6h | 2,425 / 946 | 49% / 51% | -0.045 (-2.0) / +0.030 (+0.7) | -109.4R / +28.6R | -34.6R (0.886) / -19.9R (0.856) |
+  | day-flat | 2,425 / 946 | 50% / 51% | -0.031 (-1.3) / +0.050 (+1.1) | -75.7R / +46.9R | -0.9R (0.516) / -1.6R (0.547) |
+
+  None is higher in training at p < 0.05; none is higher in validation at all. The stop that follows
+  half of the best open profit from +0.5R closes 65-68% of the trades in profit and makes 37R less
+  in the training years and 36R less in validation: more green trades, less money, the result of
+  addenda F and G once more. No variant went on to the cloned pairs or to a second session.
+- **The current rule, by the best open result a fill showed** (a description; training, then
+  validation):
+
+  | Best open result | Share of fills | How it ended | Mean R | Given back from the best point |
+  |---|---|---|---|---|
+  | under +0.5R | 35% / 32% | first stop | -1.04 / -1.04 | 1.23R |
+  | +0.5R to +1R | 16% / 16% | first stop | -1.04 / -1.04 | 1.78R / 1.77R |
+  | +1R to +1.5R | 17% / 16% | the lock (entry +0.1R) | +0.06 / +0.06 | 1.15R / 1.16R |
+  | +1.5R and more | 33% / 36% | target 55% / 61%, trailed stop 45% / 39% | +1.45 / +1.50 | 0.40R / 0.36R |
+
+  50% / 52% of the fills show +1R. Of those, 33% / 30% close at the lock, 30% / 27% at a trailed
+  stop and 37% / 43% at the target; together +0.99R / +1.07R a trade. The fills whose best was
+  +0.6R to +1R are 12% of all fills in both periods (289 and 113) and lose 1.04R each: under the
+  rule a trade that has not shown +1R can end nowhere but at its first stop. The open profit that is
+  given back is real and it is large; R1 says that no fixed rule tried here takes it without losing
+  more on the trades that go on.
+- **R2: `target-first` does not pass, because it changes nothing.** Swing, live rules, three pairs:
+  the live rule +0.046R (n 818, t +0.8) / -0.076R (n 316, t -0.8), sum +37.4R / -24.0R; with
+  `target-first` the same fills to the last one (0 fill days differ, p 0.500 in both periods). 76
+  waiting orders were cancelled by it in seven years. In the live-rule run 533 order records had
+  their target reached while they waited and none of them filled afterwards (0 of 1,134 fills).
+  A swing limit order whose target the market has reached is already dead under the live rules (the
+  rule stops proposing it and the stale-order cancel of addendum H takes it away).
+- **A fill in a later session is not worse** (a description). 86% / 88% of the swing fills come in
+  the session in which the setup was first proposed (+0.037R, t +0.7 / -0.085R, t -0.9); the fills
+  in a later session are 115 and 39 trades at +0.097R (t +0.8) / -0.010R (t -0.1). Nothing here
+  says that an order that crosses a session should be cancelled by rule.
+- **R3: gold stays the owner's choice; by the registered rule it does not leave.** XAUUSD intraday,
+  London open (K0): -0.065R (n 539, t -1.3) in training, -0.068R (n 220, t -0.9) in validation,
+  -50.0R over the seven years, negative in five of them (2018 -6.3R, 2019 -20.1R, 2020 +3.2R, 2021
+  -4.2R, 2022 -7.8R, 2023 -16.4R, 2024 +1.5R). The rule needed t <= -2 in training: not met. It is
+  the only one of the four instruments that is negative in both periods (EURUSD -0.094R, t -2.2 /
+  +0.097R; GBPUSD -0.035R / +0.111R; USDJPY +0.113R, t +2.0 / +0.037R). By side: buys -0.189R
+  (n 295, t -3.0) / -0.054R (n 141, t -0.5), sells +0.084R (n 244, t +1.1) / -0.091R (n 79, t -0.7).
+  New York open (the A09 run of addendum P): -0.021R (n 553, t -0.4) / -0.005R (n 238, t -0.1);
+  there the sells are the weaker side (-0.091R / -0.149R) and the buys +0.034R / +0.106R, so the
+  sides do not agree between the two sessions and neither is a finding. Cost: 0.041R a trade at the
+  London open and 0.034R at the New York open (spread 0.15 plus the commission on a median stop of
+  $6.88 and $8.64); before costs gold makes -0.025R and +0.017R a trade. The live gold trades in
+  the records readable here are one closed (27 Nov, a buy, -$248.03) and one open: no inference.
+  What differs on the live trade is its size: a stop of $30.55 is 4.4 times the replay's median
+  ($6.88; 90th percentile $11.64), and at the minimum lot of 0.01 it is $30.55 of risk, whatever
+  the profile's amount per trade is meant to be.
+- **R0: the trades of 8-15 Dec** (public 5-minute bars; EURUSD differed from the broker by up to
+  about 4 pips in Asian hours; gold is the futures price less a fixed 20.9, fitted on two known
+  prices, because no public spot series was at hand). Five closed, all in profit, +3.55R together;
+  four open. Best open result / result: T1 EURUSD sell +1.07R / +0.10R (lock); T2 GBPUSD buy
+  +1.69R / +0.77R (trail); T3 GBPUSD sell +2.01R / +1.78R (target); T4 GBPUSD sell +1.64R / +0.84R
+  (trail); T5 USDJPY buy +1.37R / +0.06R (lock, closed 17:20 New York while the public price never
+  came back to the lock: the rollover spread is the likely cause); open at the time of the
+  screenshots: T6 EURUSD sell +1.02R (best +1.16R), T7 EURUSD sell +0.26R, T8 GBPUSD sell +0.76R
+  (best +0.94R), T9 XAUUSD sell -0.72R (best +0.66R, worst -0.93R). With stop and target only and
+  no management the same five would have been -1.00R, -1.00R, +1.78R, +1.80R and still open at
+  +0.54R: the lock and the trail saved two full losses and cost one target. On these five the
+  management did what it is there for; five trades prove nothing either way.
+- **R4: built, unmeasured.** No mechanical variant passed, so by the registered rule every one of
+  those moments stays a trigger. "Trade review" (`src/gold/domain/trade-review.ts`,
+  `GOLD_TRADE_REVIEW` = off | advise | act, default act at the owner's request). Fixed while it was
+  built, for the measurement to come: triggers of a position: 0.3R from an unmoved first stop;
+  Friday from 16:00 New York; an intraday trade still open at 16:30 New York (Monday to Thursday);
+  80% of the way to the target; half of the best open result given back, from a best of +0.6R, once
+  per whole R of the best; +1R shown; six hours (intraday) or 72 hours (swing) without +1R; the
+  rule proposing the other side on the instrument within the last ten minutes. Triggers of a
+  waiting limit order: the market at its target first; the price within a quarter of the stop
+  distance of the entry for a setup at least an hour old; a new session. Each trigger once, at most
+  five reviews a trade, eight a UTC day by default, one question at a time; the lock and the trail
+  run first and never wait for an answer. The answer may tighten a stop (more protective than the
+  one held, at least 0.25R from the price), close the position or cancel the order; anything else
+  is refused and recorded. A review counts against the month's AI call cap and not the day's.
+  Every review is stored on the order record with the price, the open and best result, and the
+  stop and target the trade had. The first measurement stays as registered: after 100 reviews that
+  changed a trade, the R of what happened minus the R of the untouched path, mean and t.
+- **Outside evidence** (collected by a research agent, sources opened unless marked; notes in
+  `.local/research/notes/trade-management-evidence.md`): Kaminski & Lo (2014): under a random walk
+  "the stopping premium is always negative", with enough momentum a stop can raise the return; Dai et
+  al. (2021): trailing stops have "inferior mean returns to a mean-variance optimal benchmark" and
+  lessen downside risk; Imkeller & Rogers: "little
+  difference between using a fixed or rising lower stop"; a vendor's break-even study on 490
+  futures trades: no arming level changed the result beyond noise, drawdown fell at every level;
+  the Turtle rules name early profit-taking a common mistake of breakout systems. No source
+  measured an LLM managing open trades against a mechanical rule; the look-ahead papers
+  (Lopez-Lira, Tang & Zhu 2025; Sarkar & Vafa 2024) are the reason R4 cannot be replayed.
+- **Decisions.** No rule value changes: the lock at +1R and the trail from +1.5R stay. No new
+  cancel rule for waiting orders. Gold is not removed. The trade review is added, on by default,
+  labelled unmeasured in the code, in the settings and in the dashboard.

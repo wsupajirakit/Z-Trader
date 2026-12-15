@@ -167,6 +167,7 @@ export function settings(over: Partial<BotSettings> = {}): BotSettings {
     ai_assist: false,
     ai_mode: 'off',
     ai_gate: 'near_miss',
+    trade_review: { mode: 'act', max_per_day: 8, used_today: 2 },
     ai_max_calls_per_day: 10,
     ai_max_calls_per_month: 200,
     ai_calls: {

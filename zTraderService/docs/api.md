@@ -200,6 +200,22 @@ Range breaks (scalp #2 / intraday #2) are the exception at every level: their me
 | `cancel_stale` | list of modes, or `off` | modes whose waiting order is cancelled once the rule stops proposing it |
 | `cancel_on_stop` | `true` / `false` | waiting entry orders are cancelled once the loop has been off for five minutes, or their mode or instrument is taken out of the selection |
 
+**Trade review.** `GET /api/dashboard/settings` reports `trade_review: { mode, max_per_day, used_today }`.
+At a short list of moments an open position or a waiting limit order of the bot is put to the AI once, and the
+answer may only take risk off: a stop moved closer, a position closed, an order cancelled (the moments and the
+checks are in `src/gold/domain/trade-review.ts`). The lock at +1R and the trail run first and never wait for an
+answer. It is not part of a profile: applying a profile leaves it as it is.
+
+| Field | Value | Meaning |
+|---|---|---|
+| `trade_review` | `off`, `advise`, `act` | `advise` records the answer and sends it to Telegram with nothing changed; `act` (the default) applies it |
+| `trade_review_max_per_day` | 0–1000 | reviews a UTC day may spend (default 8); 0 = no cap a day. A review counts against `ai_max_calls_per_month`, not against `ai_max_calls_per_day` |
+
+Every review is stored in the `reviews` list of its order record (trigger, price, open and best result in R, the
+stop and target the trade had, the answer, whether it was applied). A position a review closed has
+`closeReason: "REVIEW"` in the trade ledger. What the reviews do to the result is unmeasured
+([strategy-research.md](strategy-research.md), addendum R).
+
 ### `/api/risk-profiles`
 
 Built-in profiles (`builtin:conservative`, `builtin:balanced`, `builtin:aggressive`, `builtin:port50`,

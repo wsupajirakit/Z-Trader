@@ -18,6 +18,8 @@ export const RULE_DEFAULTS: {
     readonly cancel_on_stop: boolean;
     readonly max_wait_min: Readonly<Record<RuleMode, number>>;
     readonly exit: Readonly<Record<RuleMode, string>>;
+    readonly trade_review: 'off' | 'advise' | 'act';
+    readonly trade_review_max_per_day: number;
 } = {
     /** New York time at which a scalp position goes flat; "off" = no time exit (addendum E) */
     scalp_flat_et: '16:50',
@@ -35,4 +37,16 @@ export const RULE_DEFAULTS: {
     max_wait_min: { scalp: 0, intraday: 0, swing: 720, position: 0 },
     /** exit shape per mode: "<target>:<stop>" in multiples of the rule's stop distance, or the rule's own levels (addenda F and G) */
     exit: { scalp: EXIT_RULE, intraday: EXIT_RULE, swing: EXIT_RULE, position: EXIT_RULE },
+    /**
+     * Trade review (domain/trade-review.ts): an open position or a waiting order is put to the AI
+     * when a trigger fires, and the answer may only take risk off. off = never; advise = the answer
+     * is recorded and reported and nothing is changed; act = it is applied. On because the owner
+     * asked for it (15 Dec 2026); what it does to the result is unmeasured (addendum R).
+     */
+    trade_review: 'act',
+    /**
+     * Reviews a UTC day may spend. Each one is an AI call. It counts against the month's AI call cap
+     * and not against the day's, which stays with the entry checks. 0 = no cap a day.
+     */
+    trade_review_max_per_day: 8,
 };

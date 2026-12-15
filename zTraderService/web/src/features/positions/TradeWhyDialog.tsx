@@ -21,6 +21,7 @@ const CLOSED_BY: Record<string, string> = {
   TP: 'Its take-profit',
   SL: 'Its stop-loss',
   TIME: 'The bot, at its time exit',
+  REVIEW: 'A trade review (a trigger fired and the AI chose to close)',
   MANUAL: 'A market close (dashboard, bot or broker app)',
 };
 

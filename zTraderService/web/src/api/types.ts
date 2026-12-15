@@ -417,6 +417,8 @@ export interface BotSettings {
   /** how orders are handled right now (absent on a service older than Dec 2026) */
   rules?: RulesState;
   ai_gate: AiGate;
+  /** trade review: the AI is asked about an open trade or a waiting order when a trigger fires (absent on an older service) */
+  trade_review?: TradeReviewState;
   ai_max_calls_per_day: number;
   ai_max_calls_per_month?: number;
   ai_calls: AiCallUsage;
@@ -453,7 +455,21 @@ export interface AiSettingsUpdate {
   ai_strictness?: AiStrictness;
 }
 
-export type SettingsUpdate = RiskSettingsUpdate & AiSettingsUpdate;
+/** off = never asked; advise = the answer is recorded and reported, nothing is changed; act = it is applied */
+export type TradeReviewMode = 'off' | 'advise' | 'act';
+
+export interface TradeReviewState {
+  mode: TradeReviewMode;
+  /** reviews a UTC day may spend (0 = no cap of its own) */
+  max_per_day: number;
+  used_today: number;
+}
+
+export type SettingsUpdate = RiskSettingsUpdate &
+  AiSettingsUpdate & {
+    trade_review?: TradeReviewMode;
+    trade_review_max_per_day?: number;
+  };
 
 export interface AiModel {
   id: string;
@@ -575,7 +591,7 @@ export interface LedgerTrade {
   closedAt?: string;
   closePrice?: number;
   /** TP / SL = closed at its own level; MANUAL = market close; absent = read back from history */
-  closeReason?: 'TP' | 'SL' | 'MANUAL' | 'TIME';
+  closeReason?: 'TP' | 'SL' | 'MANUAL' | 'TIME' | 'REVIEW';
   closedLots: number;
   grossUsd: number;
   commissionUsd: number;

@@ -134,11 +134,15 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
      * asked (timeExitAt), and the close followed within two minutes. Read from the record because
      * a market close by the bot looks exactly like a close by hand in the broker's event.
      */
-    private async closedForTime(positionId: number, closedAt: Date): Promise<boolean> {
-        const o = await this.orders.findOne({ positionId }, { timeExitAt: 1 }).lean().exec();
-        const asked = o?.timeExitAt ? new Date(o.timeExitAt).getTime() : 0;
-        const dt = closedAt.getTime() - asked;
-        return asked > 0 && dt >= -5_000 && dt <= 120_000;
+    private async closedByBot(positionId: number, closedAt: Date): Promise<'TIME' | 'REVIEW' | null> {
+        const o = await this.orders.findOne({ positionId }, { timeExitAt: 1, reviewCloseAt: 1 }).lean().exec();
+        const followed = (at: Date | undefined) => {
+            const asked = at ? new Date(at).getTime() : 0;
+            const dt = closedAt.getTime() - asked;
+            return asked > 0 && dt >= -5_000 && dt <= 120_000;
+        };
+        // a trade review that closed the position (reviewCloseAt) is told apart from the time exit the same way
+        return followed(o?.timeExitAt) ? 'TIME' : followed(o?.reviewCloseAt) ? 'REVIEW' : null;
     }
 
     /** an opening fill: the position now exists and runs */
@@ -193,7 +197,7 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
         const closedLots = prof.lots(num(d.closedVolume ?? deal.filledVolume));
         const closePrice = num(deal.executionPrice);
         const closedAt = new Date(num(deal.executionTimestamp) || Date.now());
-        const reason = (await this.closedForTime(positionId, closedAt)) ? 'TIME' : closeReason(order, closePrice);
+        const reason = (await this.closedByBot(positionId, closedAt)) ?? closeReason(order, closePrice);
         // the opening fill may predate the ledger: create the row from what the closing deal knows
         await this.trades.updateOne(
             { positionId },

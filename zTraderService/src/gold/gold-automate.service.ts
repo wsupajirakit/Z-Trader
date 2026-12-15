@@ -51,7 +51,7 @@ import {
 } from './domain/intraday-sessions';
 import { OnEvent } from '@nestjs/event-emitter';
 import { GoldAiService, GoldDecision, GoldSize } from './ai/gold-ai.service';
-import { GoldGeminiService, GoldAiAssist, GoldAiProposal } from './ai/gold-gemini.service';
+import { GoldGeminiService, GoldAiAssist, GoldAiProposal, type ReviewAsk } from './ai/gold-gemini.service';
 import { EnrichedBar } from './domain/indicators';
 import { GoldInstrumentService } from './gold-instrument.service';
 import {
@@ -84,6 +84,21 @@ import { demoContext } from '../common/demo/demo-context';
 import { AI_STRICTNESS_LEVELS, type AiStrictness, STRICTNESS_MIN_AI_CONFIDENCE } from './ai/ai-strictness';
 import { EXIT_RULE, RULE_DEFAULTS, RULE_MODES } from './domain/rule-defaults';
 import { orderLots } from './domain/lot-size';
+import {
+    REVIEW_LIMITS,
+    checkOrderAnswer,
+    checkPositionAnswer,
+    openR,
+    orderTrigger,
+    parseReviewMode,
+    positionTrigger,
+    type Fired,
+    type OrderView,
+    type PositionView,
+    type ReviewAnswer,
+    type ReviewMode,
+    type TradeReview,
+} from './domain/trade-review';
 import { classifyOutcome, modeLine, RoundTally, type TallySummary, utcDay } from './domain/round-tally';
 import { isRangeBreak, RANGE_BREAK_DOUBT_SIZE, RANGE_BREAK_HARD_VETO } from './ai/range-break-rules';
 
@@ -191,6 +206,37 @@ const SENT_ORDER_TTL_MS = 3_600_000;
 const FLAT_RETRY_MS = 5 * 60_000;
 /** the loop may be off this long (a restart, a change of the selection) before its waiting orders are cancelled */
 const LOOP_OFF_GRACE_MS = 5 * 60_000;
+/** what the trade review reads from the record of an order */
+interface ReviewedOrder {
+    uuid?: string;
+    mode?: string;
+    stopLoss?: number | null;
+    takeProfit?: number | null;
+    playbookRef?: string | null;
+    reason?: string | null;
+    createdAt?: Date | string | number;
+    reviews?: ReadonlyArray<Record<string, unknown>> | null;
+}
+
+/** an open position as the fixed management left it, handed to the trade review */
+interface PositionToReview {
+    pid: number;
+    pos: any;
+    order: ReviewedOrder;
+    prof: InstrumentProfile;
+    dir: 1 | -1;
+    entry: number;
+    firstStop: number;
+    /** the stop held now */
+    stop: number;
+    price: number;
+    /** the manager's own memory of the position: the review writes a tightened stop into it */
+    stt: { be: boolean; lastSl: number; bestR?: number };
+    others: string[];
+}
+
+/** how long a side the rule proposed counts as "just proposed" for the review of a position on the other side */
+const RULE_SIDE_FRESH_MS = 10 * 60_000;
 /** the longest wait a setting may give a setup: 30 days, in minutes */
 const MAX_WAIT_LIMIT_MIN = 43_200;
 
@@ -199,8 +245,23 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
     private readonly logger = new Logger(GoldAutomateService.name);
     private timer: NodeJS.Timeout | null = null;
     private beTimer: NodeJS.Timeout | null = null;
-    // per-position management state: breakeven done + last SL we set (for trailing)
-    private posMgr = new Map<number, { be: boolean; lastSl: number }>();
+    // per-position management state: breakeven done + last SL we set (for trailing) + the best open result seen (R)
+    private posMgr = new Map<number, { be: boolean; lastSl: number; bestR?: number }>();
+    /** trade review: the triggers already asked, per position ("pos:<id>") and per waiting setup ("ord:<key>"); created on first use */
+    private reviewDone: Map<string, Set<string>> | undefined;
+    /** trade review: the reviews spent in the current UTC day */
+    private reviewCalls: { day: string; used: number } | undefined;
+    private reviewCapSaid: string | undefined;
+    /** the side the rule last proposed per instrument, and when (a review trigger for a position on the other side) */
+    private ruleSide: Map<string, { dir: 1 | -1; at: number; mode: GoldMode; playbook: string }> | undefined;
+    /** setups a trade review cancelled: not sent again while the rule keeps proposing the same side at the same level */
+    private reviewDropped: Map<string, { side: 'BUY' | 'SELL'; entry: number; why: string }> | undefined;
+    /** a review is waiting for its answer: the passes in between move the stops and leave the asking to it */
+    private reviewing: boolean | undefined;
+    /** triggers whose one question came back without a usable answer: asked once more, then left */
+    private reviewFailed: Set<string> | undefined;
+    /** waiting orders cancelled earlier in the same pass over the broker's list: nothing left to review */
+    private cancelledInPass: Set<number> | undefined;
     private pnlCache: { value: number; ts: number } | null = null;
     /**
      * จุดที่กด "เคลียร์ daily stop" — นับขาดทุนใหม่ตั้งแต่เวลานี้ (ไม่ใช่ปิดด่านทิ้ง)
@@ -1162,6 +1223,8 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             risk_profile: this.riskProfileState(),
             // how orders are handled: exit shape and wait cap per mode, swap check, time exit, order clean-up
             rules: this.rulesState(),
+            // trade review: the AI is asked about an open trade or a waiting order when a trigger fires
+            trade_review: this.reviewState(),
             ai_gate: this.aiGate(), // near_miss | always | setup_only
             ai_max_calls_per_day: this.aiCaps().day,
             ai_max_calls_per_month: this.aiCaps().month,
@@ -1206,6 +1269,8 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             min_balance_usd: { key: 'GOLD_MIN_BALANCE_USD', min: 0, max: 10_000_000 },
             // share of the stop distance the swap of a swing/position trade may cost · 0 = no check
             swap_max_cost_r: { key: 'GOLD_SWAP_MAX_COST_R', min: 0, max: 10 },
+            // trade reviews a UTC day may spend · 0 = no cap a day (the month's AI call cap still applies)
+            trade_review_max_per_day: { key: 'GOLD_TRADE_REVIEW_MAX_PER_DAY', min: 0, max: 1000 },
         };
         // minutes a setup may wait for its fill, per mode · 0 = no cap
         for (const mode of RULE_MODES) {
@@ -1376,6 +1441,13 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             const value = none ? 'off' : RULE_MODES.filter((m) => list.includes(m)).join(',');
             staged.set('GOLD_CANCEL_STALE', value);
             applied.push(`cancel_stale=${value}`);
+        }
+        // trade review: off, advise (recorded, nothing changed) or act
+        if (given(body.trade_review)) {
+            const mode = parseReviewMode(String(body.trade_review));
+            if (!mode) throw new DomainError('trade_review must be off, advise or act');
+            staged.set('GOLD_TRADE_REVIEW', mode);
+            applied.push(`trade_review=${mode}`);
         }
         // waiting entry orders are cancelled once the loop has been off for five minutes
         if (given(body.cancel_on_stop)) {
@@ -1964,49 +2036,44 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
         if (!this.ctraderService.isAuthorized) return;
         const num = (v: any) => (typeof v === 'number' ? v : Number(v?.toString?.() ?? v ?? 0));
         const rec = await this.ctraderService.getPositions();
+        this.cancelledInPass = new Set();
         await this.cancelUnattended(rec as ReconcileLike | null);
         await this.cancelDeselected(rec as ReconcileLike | null);
         const all = (rec?.position ?? []) as any[];
         for (const id of [...this.flatTried.keys()]) {
             if (!all.some((pos) => num(pos.positionId) === id)) this.flatTried.delete(id);
         }
-        if (!all.length) return;
+        for (const key of [...(this.reviewDone?.keys() ?? [])]) {
+            if (key.startsWith('pos:') && !all.some((pos) => `pos:${num(pos.positionId)}` === key)) {
+                this.forgetReviews(key);
+            }
+        }
+        // latest price per symbol from the newest M1 bar (cheap, no subscription needed)
+        const pxCache = new Map<number, number | null>();
+        const lastPrice = (symbolId: number) => this.lastM1Price(symbolId, pxCache);
+        // the stops of every position first: a lock or a trail never waits for an AI answer
+        const toReview = await this.lockAndTrail(rec as ReconcileLike | null, all, lastPrice);
+        // then the trade review, of the positions and of the waiting orders
+        await this.runReviews(rec as ReconcileLike | null, lastPrice, toReview);
+    }
 
+    /**
+     * The fixed management of every open position of the bot: the scalp time exit, the lock at +1R
+     * and the trail from +1.5R. Returns the positions as they stand afterwards, for the trade review.
+     */
+    private async lockAndTrail(
+        rec: ReconcileLike | null,
+        all: any[],
+        lastPrice: (symbolId: number) => Promise<number | null>,
+    ): Promise<PositionToReview[]> {
+        const out: PositionToReview[] = [];
+        if (!all.length) return out;
+        const num = (v: any) => (typeof v === 'number' ? v : Number(v?.toString?.() ?? v ?? 0));
         const orders = await this.ordersService.findByPositionIds(all.map((p) => num(p.positionId)));
         const orderByPos = new Map<number, any>();
         for (const o of orders as any[])
             if (o.positionId && o.strategy === 'GOLD_AI') orderByPos.set(Number(o.positionId), o);
-        if (!orderByPos.size) return;
-
-        // latest price per symbol from the newest M1 bar (cheap, no subscription needed)
-        const pxCache = new Map<number, number | null>();
-        const lastPrice = async (symbolId: number): Promise<number | null> => {
-            if (pxCache.has(symbolId)) return pxCache.get(symbolId)!;
-            let px: number | null = null;
-            try {
-                const tb = await this.ctraderService.request<any>(
-                    'ProtoOAGetTrendbarsReq',
-                    {
-                        ctidTraderAccountId: this.ctraderService.activeAccountId,
-                        fromTimestamp: Date.now() - 30 * 60_000,
-                        toTimestamp: Date.now(),
-                        period: 1,
-                        symbolId,
-                        count: 2,
-                    },
-                    15_000,
-                );
-                const bars = (tb?.trendbar ?? []) as any[];
-                if (bars.length) {
-                    const lastBar = bars[bars.length - 1];
-                    px = (num(lastBar.low) + num(lastBar.deltaClose)) / 100_000;
-                }
-            } catch (e) {
-                this.logger.warn(`[BE/TRAIL] M1 price for symbol ${symbolId} failed: ${errorMessage(e)}`);
-            }
-            pxCache.set(symbolId, px);
-            return px;
-        };
+        if (!orderByPos.size) return out;
 
         for (const pos of all) {
             const pid = num(pos.positionId);
@@ -2029,7 +2096,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             // this memory is lost on a restart: start again from the stop the broker holds now, so a
             // stop that was already locked or trailed is never moved back towards the entry
             const held = num(pos.stopLoss);
-            const stt =
+            const stt: { be: boolean; lastSl: number; bestR?: number } =
                 this.posMgr.get(pid) ??
                 (held && dir * (held - entry) > 0 ? { be: true, lastSl: held } : { be: false, lastSl: sl });
             const tag = prof.key;
@@ -2038,13 +2105,18 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                 // step 1: +1R -> lock breakeven (+0.1R)
                 if (progress >= 1 && !stt.be) {
                     const newSl = roundPrice(prof, entry + dir * 0.1 * risk);
-                    await this.ctraderService.amendPositionSLTP(pid, newSl, o.takeProfit ?? undefined);
+                    // a stop a trade review moved past the lock already stays where it is
+                    if (dir * (newSl - stt.lastSl) > 0) {
+                        await this.ctraderService.amendPositionSLTP(pid, newSl, o.takeProfit ?? undefined);
+                        this.logger.log(
+                            `[${tag} BE] position ${pid} reached +1R (px ${px}) — SL moved ${stt.lastSl} -> ${newSl}`,
+                        );
+                        await this.telegramService.notifyOrderSuccess(
+                            `🔒 [${tag}] reached +1R, SL moved to breakeven\nposition ${pid}: SL ${stt.lastSl} → ${newSl} (entry ${entry})`,
+                        );
+                        stt.lastSl = newSl;
+                    }
                     stt.be = true;
-                    stt.lastSl = newSl;
-                    this.logger.log(`[${tag} BE] position ${pid} reached +1R (px ${px}) — SL moved ${sl} -> ${newSl}`);
-                    await this.telegramService.notifyOrderSuccess(
-                        `🔒 [${tag}] reached +1R, SL moved to breakeven\nposition ${pid}: SL ${sl} → ${newSl} (entry ${entry})`,
-                    );
                 }
                 // step 2: +1.5R ขึ้นไป -> trail 0.75R หลังราคา (ขยับเมื่อดีขึ้น >= 0.25R)
                 if (progress >= 1.5 && stt.be) {
@@ -2060,8 +2132,596 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             } catch (e) {
                 this.logger.error(`[${tag} BE/TRAIL] amend failed for ${pid}: ${errorMessage(e)}`);
             }
+            stt.bestR = Math.max(stt.bestR ?? progress, progress);
             this.posMgr.set(pid, stt);
+            out.push({
+                pid,
+                pos,
+                order: o,
+                prof,
+                dir,
+                entry,
+                firstStop: sl,
+                // the stop the broker holds, or the one just set in this pass
+                stop: held && dir * (held - stt.lastSl) > 0 ? held : stt.lastSl,
+                price: px,
+                stt,
+                others: this.exposureLines(rec, pid),
+            });
         }
+        return out;
+    }
+
+    /**
+     * The trade review of one pass: at most one question is asked, of a position first, then of a
+     * waiting order. The answer can take a minute; the passes in between go on moving the stops and
+     * the next question waits for the pass after the answer, which reads prices and stops afresh.
+     */
+    private async runReviews(
+        rec: ReconcileLike | null,
+        lastPrice: (symbolId: number) => Promise<number | null>,
+        positions: PositionToReview[],
+    ): Promise<void> {
+        if (this.reviewing) return;
+        this.reviewing = true;
+        try {
+            let asked = false;
+            if (this.reviewMode() !== 'off') {
+                for (const a of positions) {
+                    try {
+                        asked = await this.reviewPosition(a);
+                    } catch (e) {
+                        this.logger.error(`[${a.prof.key} REVIEW] position ${a.pid}: ${errorMessage(e)}`);
+                    }
+                    if (asked) break;
+                }
+            }
+            await this.reviewWaitingOrders(rec, lastPrice, !asked).catch((e) =>
+                this.logger.error(`[REVIEW] waiting orders: ${errorMessage(e)}`),
+            );
+        } finally {
+            this.reviewing = false;
+        }
+    }
+
+    /** a trade that is gone: what was remembered about its reviews goes with it */
+    private forgetReviews(id: string) {
+        this.reviewDone?.delete(id);
+        for (const k of [...(this.reviewFailed ?? [])]) if (k.startsWith(`${id}|`)) this.reviewFailed?.delete(k);
+    }
+
+    /**
+     * A question was asked: its trigger is not asked again. One exception: a question that came back
+     * without a usable answer (a timeout, a cut-off reply) is asked once more at the next look.
+     */
+    private markAsked(id: string, done: Set<string>, key: string, answered: boolean) {
+        const failed = `${id}|${key}`;
+        if (!answered && !this.reviewFailed?.has(failed)) {
+            (this.reviewFailed ??= new Set()).add(failed);
+            return;
+        }
+        done.add(key);
+    }
+
+    /** the newest price of a symbol from its last M1 bar, once per pass; null when the broker does not answer */
+    private async lastM1Price(symbolId: number, cache: Map<number, number | null>): Promise<number | null> {
+        if (cache.has(symbolId)) return cache.get(symbolId)!;
+        const num = (v: any) => (typeof v === 'number' ? v : Number(v?.toString?.() ?? v ?? 0));
+        let px: number | null = null;
+        try {
+            const tb = await this.ctraderService.request<any>(
+                'ProtoOAGetTrendbarsReq',
+                {
+                    ctidTraderAccountId: this.ctraderService.activeAccountId,
+                    fromTimestamp: Date.now() - 30 * 60_000,
+                    toTimestamp: Date.now(),
+                    period: 1,
+                    symbolId,
+                    count: 2,
+                },
+                15_000,
+            );
+            const bars = (tb?.trendbar ?? []) as any[];
+            if (bars.length) {
+                const lastBar = bars[bars.length - 1];
+                px = (num(lastBar.low) + num(lastBar.deltaClose)) / 100_000;
+            }
+        } catch (e) {
+            this.logger.warn(`[BE/TRAIL] M1 price for symbol ${symbolId} failed: ${errorMessage(e)}`);
+        }
+        cache.set(symbolId, px);
+        return px;
+    }
+
+    // ---------- trade review (domain/trade-review.ts) ----------
+
+    /** GOLD_TRADE_REVIEW: off | advise | act */
+    private reviewMode(): ReviewMode {
+        return (
+            parseReviewMode(this.cfgOr('GOLD_TRADE_REVIEW', RULE_DEFAULTS.trade_review)) ?? RULE_DEFAULTS.trade_review
+        );
+    }
+
+    /** reviews a UTC day may spend (GOLD_TRADE_REVIEW_MAX_PER_DAY); 0 = no cap a day, the month's AI cap still holds */
+    private reviewDayCap(): number {
+        const v = parseInt(
+            this.cfgOr('GOLD_TRADE_REVIEW_MAX_PER_DAY', String(RULE_DEFAULTS.trade_review_max_per_day)),
+            10,
+        );
+        return Number.isFinite(v) && v > 0 ? v : 0;
+    }
+
+    /** the setting, its cap and what today has used, for the dashboard */
+    reviewState(): { mode: ReviewMode; max_per_day: number; used_today: number } {
+        const day = utcDay(Date.now());
+        return {
+            mode: this.reviewMode(),
+            max_per_day: this.reviewDayCap(),
+            used_today: this.reviewCalls?.day === day ? this.reviewCalls.used : 0,
+        };
+    }
+
+    /** the triggers already asked for one trade; the first look reads what the order record holds (a restart keeps them) */
+    private reviewedKeys(id: string, stored?: ReadonlyArray<Record<string, unknown>> | null): Set<string> {
+        const memo = (this.reviewDone ??= new Map<string, Set<string>>());
+        let set = memo.get(id);
+        if (!set) {
+            set = new Set((stored ?? []).map((r) => (typeof r?.key === 'string' ? r.key : '')).filter(Boolean));
+            memo.set(id, set);
+        }
+        return set;
+    }
+
+    /** every other open position and waiting order of the account, one line each, for the reviewer */
+    private exposureLines(rec: ReconcileLike | null, exceptPositionId: number | null): string[] {
+        const num = (v: any) => (typeof v === 'number' ? v : Number(v?.toString?.() ?? v ?? 0));
+        const out: string[] = [];
+        for (const pos of (rec?.position ?? []) as any[]) {
+            if (num(pos.positionId) === exceptPositionId) continue;
+            const p = this.instruments.profileBySymbolId(num(pos.tradeData?.symbolId));
+            if (!p) continue;
+            const side = num(pos.tradeData?.tradeSide) === 1 ? 'BUY' : 'SELL';
+            out.push(`${p.key} ${side} open at ${fmtPrice(p, num(pos.price))}`);
+        }
+        for (const o of (rec?.order ?? []) as any[]) {
+            if (o.closingOrder) continue;
+            const p = this.instruments.profileBySymbolId(num(o.tradeData?.symbolId));
+            if (!p) continue;
+            const side = num(o.tradeData?.tradeSide) === 1 ? 'BUY' : 'SELL';
+            out.push(`${p.key} ${side} waiting at ${fmtPrice(p, pendingPrice(o))}`);
+        }
+        return out;
+    }
+
+    /**
+     * One review call, if it may be made. `asked: false` = not made (no key, the day's reviews or
+     * the month's AI calls used up): the trigger stays open and is tried again at the next look.
+     * `answer: null` = asked and nothing usable came back: the trade is left as it is.
+     */
+    private async askReview(
+        p: InstrumentProfile,
+        mode: GoldMode,
+        ask: ReviewAsk,
+    ): Promise<{ asked: boolean; answer: ReviewAnswer | null }> {
+        if (!this.goldGeminiService?.apiKey) return { asked: false, answer: null };
+        const day = utcDay(Date.now());
+        const calls = this.reviewCalls?.day === day ? this.reviewCalls : (this.reviewCalls = { day, used: 0 });
+        const cap = this.reviewDayCap();
+        const full = (what: string) => {
+            if (this.reviewCapSaid !== `${day}:${what}`) {
+                this.reviewCapSaid = `${day}:${what}`;
+                const text = `trade review: ${what} — open trades keep their stop, target and management until it is free again`;
+                this.logger.warn(text);
+                this.activity?.push('warn', text, `${p.key}/${mode}`);
+            }
+            return { asked: false, answer: null };
+        };
+        if (cap > 0 && calls.used >= cap) return full(`today's ${cap} reviews are used up`);
+        // of the shared AI quota a review counts against the month only: the day's calls are the entry checks'
+        if (!demoContext.active && !this.goldGeminiService.tryConsumeMonth(this.aiCaps().month, new Date(Date.now()))) {
+            return full("the month's AI calls are used up");
+        }
+        calls.used++;
+        let series: Record<string, EnrichedBar[]> | null = null;
+        try {
+            series = (await this.getData(mode, p)).series ?? null;
+        } catch (e) {
+            this.logger.warn(
+                `[${p.key}/${mode}] trade review: no price data (${errorMessage(e)}) — asked without bars`,
+            );
+        }
+        const news = await this.newsForAssist(p, 10);
+        const answer = await this.goldGeminiService.review(ask, series, { profile: p, news });
+        return { asked: true, answer };
+    }
+
+    /** stores a review on its order, and says it in the log, the activity feed and (when something is proposed) Telegram */
+    private async recordReview(
+        p: InstrumentProfile,
+        mode: string,
+        uuid: string | null,
+        review: TradeReview,
+        id: string,
+    ) {
+        const acted = review.action !== 'HOLD' && review.action !== 'KEEP';
+        const what =
+            review.action === 'TIGHTEN'
+                ? `TIGHTEN — stop ${review.stop != null ? fmtPrice(p, review.stop) : '-'} → ${review.new_stop != null ? fmtPrice(p, review.new_stop) : '-'}`
+                : review.action;
+        const outcome = !acted
+            ? ''
+            : review.applied
+              ? ' (done)'
+              : review.mode === 'advise'
+                ? ' (advise: nothing was changed)'
+                : ` (not done: ${review.note ?? 'unknown'})`;
+        const line = `trade review of ${id} (${review.trigger}): ${what}${outcome} — ${review.reason}`;
+        this.logger.log(`[${p.key}/${mode}] ${line}`);
+        this.activity?.push(acted ? 'ok' : 'info', line, `${p.key}/${mode}`);
+        if (uuid) {
+            await this.ordersService
+                .addReview(uuid, { ...review })
+                .catch((e) => this.logger.warn(`could not store the trade review of ${id}: ${errorMessage(e)}`));
+        }
+        if (acted) {
+            await this.telegramService
+                .notifyInfo(
+                    `🔎 [${p.key}] trade review of ${this.esc(id)}: ${this.esc(what)}${this.esc(outcome)}\n` +
+                        `trigger: ${this.esc(review.why)}\nAI (${review.confidence ?? '-'}/10): ${this.esc(review.reason)}`,
+                )
+                .catch((e) => this.logger.warn(`could not send the trade review notice: ${errorMessage(e)}`));
+        }
+    }
+
+    /**
+     * Trade review of one open position: when a trigger fires that has not been asked yet, the AI
+     * is asked once and its answer, checked, is applied (act) or only recorded (advise).
+     */
+    private async reviewPosition(a: PositionToReview): Promise<boolean> {
+        const setting = this.reviewMode();
+        if (setting === 'off') return false;
+        const o = a.order;
+        const mode = String(o.mode ?? '').toLowerCase() as GoldMode;
+        if (!(mode in MODE_CFG)) return false;
+        const now = Date.now();
+        // nothing can be done while the market is shut, and the rollover hour is no time to close anything
+        if (!marketStatus(new Date(now), a.prof.hours).open || inRollover(new Date(now))) return false;
+        const id = `pos:${a.pid}`;
+        const done = this.reviewedKeys(id, o.reviews);
+        if (done.size >= REVIEW_LIMITS.maxPerTrade) return false;
+        const num = (v: any) => (typeof v === 'number' ? v : Number(v?.toString?.() ?? v ?? 0));
+        const view: PositionView = {
+            mode,
+            dir: a.dir,
+            entry: a.entry,
+            firstStop: a.firstStop,
+            stop: a.stop,
+            target: o.takeProfit ?? null,
+            openedAt: num(a.pos.tradeData?.openTimestamp) || now,
+            price: a.price,
+            bestR: a.stt.bestR ?? 0,
+        };
+        let fired: Fired | null = positionTrigger(view, now, done);
+        // the rule has just proposed the other side on this instrument
+        const rule = this.ruleSide?.get(a.prof.key);
+        if (
+            !fired &&
+            rule &&
+            rule.dir === -a.dir &&
+            now - rule.at < RULE_SIDE_FRESH_MS &&
+            !done.has('opposite_signal')
+        ) {
+            fired = {
+                trigger: 'opposite_signal',
+                key: 'opposite_signal',
+                why: `the ${rule.mode} rule has just proposed a ${rule.dir > 0 ? 'BUY' : 'SELL'} on ${a.prof.key} (${rule.playbook || 'no playbook'}), against this position`,
+            };
+        }
+        if (!fired) return false;
+
+        const side = a.dir > 0 ? 'BUY' : 'SELL';
+        const r = openR(view);
+        const { asked, answer } = await this.askReview(a.prof, mode, {
+            kind: 'position',
+            mode,
+            side,
+            lots: num(a.pos.tradeData?.volume) / (a.prof.unitsPerLot * 100),
+            entry: a.entry,
+            firstStop: a.firstStop,
+            stop: a.stop,
+            target: view.target,
+            price: a.price,
+            openR: r,
+            bestR: view.bestR,
+            ageMin: (now - view.openedAt) / 60_000,
+            playbook: o.playbookRef ?? null,
+            entryReason: o.reason ?? null,
+            trigger: fired.trigger,
+            why: fired.why,
+            others: a.others,
+        });
+        if (!asked) return false;
+        this.markAsked(id, done, fired.key, !!answer);
+        const review: TradeReview = {
+            at: new Date(now).toISOString(),
+            kind: 'position',
+            trigger: fired.trigger,
+            key: fired.key,
+            why: fired.why,
+            mode: setting,
+            price: a.price,
+            open_r: r,
+            best_r: view.bestR,
+            stop: a.stop,
+            target: view.target,
+            action: 'HOLD',
+            new_stop: null,
+            confidence: answer?.confidence ?? null,
+            reason: answer?.reason ?? 'no usable answer from the AI: the trade is left as it is',
+            applied: false,
+            note: null,
+        };
+        if (answer) {
+            const checked = checkPositionAnswer(view, answer);
+            review.action = checked.action;
+            review.note = checked.refused;
+            if (checked.action === 'TIGHTEN') review.new_stop = roundPrice(a.prof, checked.stop!);
+            if (setting === 'act' && checked.action !== 'HOLD') {
+                try {
+                    if (checked.action === 'TIGHTEN' && a.dir * (review.new_stop! - a.stt.lastSl) <= 0) {
+                        // the lock or the trail moved the stop while the answer was awaited: it is never moved back
+                        review.note = `the stop is at ${fmtPrice(a.prof, a.stt.lastSl)} by now, past the proposed one`;
+                    } else if (checked.action === 'TIGHTEN') {
+                        await this.ctraderService.amendPositionSLTP(a.pid, review.new_stop!, o.takeProfit ?? undefined);
+                        a.stt.lastSl = review.new_stop!;
+                        // a stop past the entry is a lock: the +1R step has nothing left to do
+                        if (a.dir * (review.new_stop! - a.entry) > 0) a.stt.be = true;
+                        review.applied = true;
+                    } else {
+                        // the trade ledger reads this mark to label the close REVIEW instead of MANUAL
+                        if (o.uuid) await this.ordersService.attachMeta(o.uuid, { reviewCloseAt: new Date(now) });
+                        await this.ctraderService.closePosition(a.pid, num(a.pos.tradeData?.volume));
+                        this.posMgr.delete(a.pid);
+                        review.applied = true;
+                    }
+                } catch (e) {
+                    review.note = `the broker refused: ${errorMessage(e)}`;
+                }
+            }
+        }
+        await this.recordReview(a.prof, mode, o.uuid ?? null, review, `position ${a.pid}`);
+        return true;
+    }
+
+    /**
+     * Trade review of the waiting entry orders this bot placed. The loop replaces a waiting order
+     * with a new one, under a new id, at every round that still proposes it, so what is remembered
+     * belongs to the setup (instrument, mode, side, level), not to one order. `mayAsk` false = a
+     * question is already out in this pass: only the bookkeeping is done.
+     */
+    private async reviewWaitingOrders(
+        rec: ReconcileLike | null,
+        lastPrice: (symbolId: number) => Promise<number | null>,
+        mayAsk = true,
+    ): Promise<void> {
+        const setting = this.reviewMode();
+        const seen = new Set<string>();
+        if (setting !== 'off') {
+            const now = Date.now();
+            for (const key of INSTRUMENT_KEYS) {
+                const p = INSTRUMENTS[key];
+                const symbolId = this.instruments.cachedSymbolId(p);
+                if (!symbolId) continue;
+                for (const w of workingEntries(rec, symbolId)) {
+                    if (w.kind !== 'pending' || !w.clientOrderId.startsWith('gold-')) continue;
+                    if (this.cancelledInPass?.has(w.id)) continue;
+                    const mode = (w.clientOrderId.split('-')[1] ?? '') as GoldMode;
+                    if (!(mode in MODE_CFG)) continue;
+                    const dir = w.side === 'BUY' ? 1 : -1;
+                    const tolerance = p.pip * DUPLICATE_PIPS;
+                    // a round that was already running when a review cancelled this setup has sent it again
+                    const dropped = this.reviewDropped?.get(this.sk(mode, p));
+                    if (
+                        setting === 'act' &&
+                        dropped?.side === w.side &&
+                        Math.abs(dropped.entry - w.price) <= tolerance
+                    ) {
+                        await this.cancelWaiting(w, key, mode, `a trade review cancelled this setup (${dropped.why})`);
+                        continue;
+                    }
+                    const setup = this.setups?.get(this.sk(mode, p));
+                    const same = setup && setup.side === w.side && Math.abs(setup.entry - w.price) <= tolerance;
+                    // the order's own record: its stop, its target and why it was placed
+                    const doc = await this.orderRecord(w.clientOrderId);
+                    const since = same ? setup.since : doc?.createdAt ? new Date(doc.createdAt).getTime() : now;
+                    const id = `ord:${p.key}:${mode}:${w.side}:${since}`;
+                    seen.add(id);
+                    if (!mayAsk) continue;
+                    if (!marketStatus(new Date(now), p.hours).open || inRollover(new Date(now))) continue;
+                    const done = this.reviewedKeys(id, doc?.reviews);
+                    if (done.size >= REVIEW_LIMITS.maxPerTrade) continue;
+                    const price = await lastPrice(symbolId);
+                    if (price == null) continue;
+                    const raw = ((rec?.order ?? []) as any[]).find((x) => Number(x.orderId ?? 0) === w.id);
+                    const view: OrderView = {
+                        mode,
+                        dir,
+                        // an order with a limit price is a LIMIT order; a stop order carries a stop price only
+                        kind: Number(raw?.limitPrice ?? 0) > 0 ? 'LIMIT' : 'STOP',
+                        entry: w.price,
+                        stop: doc?.stopLoss ?? null,
+                        target: doc?.takeProfit ?? null,
+                        since,
+                        price,
+                    };
+                    const fired = orderTrigger(view, now, done);
+                    if (!fired) continue;
+                    const { asked, answer } = await this.askReview(p, mode, {
+                        kind: 'order',
+                        mode,
+                        side: w.side,
+                        lots: null,
+                        entry: view.entry,
+                        firstStop: view.stop,
+                        stop: view.stop,
+                        target: view.target,
+                        price,
+                        openR: null,
+                        bestR: null,
+                        ageMin: (now - since) / 60_000,
+                        playbook: doc?.playbookRef ?? null,
+                        entryReason: doc?.reason ?? null,
+                        trigger: fired.trigger,
+                        why: fired.why,
+                        others: this.exposureLines(rec, null).filter(
+                            (l) => l !== `${p.key} ${w.side} waiting at ${fmtPrice(p, w.price)}`,
+                        ),
+                    });
+                    if (!asked) continue;
+                    mayAsk = false;
+                    this.markAsked(id, done, fired.key, !!answer);
+                    const checked = answer ? checkOrderAnswer(answer) : { action: 'KEEP' as const, refused: null };
+                    const review: TradeReview = {
+                        at: new Date(now).toISOString(),
+                        kind: 'order',
+                        trigger: fired.trigger,
+                        key: fired.key,
+                        why: fired.why,
+                        mode: setting,
+                        price,
+                        open_r: null,
+                        best_r: null,
+                        stop: view.stop,
+                        target: view.target,
+                        action: checked.action,
+                        new_stop: null,
+                        confidence: answer?.confidence ?? null,
+                        reason: answer?.reason ?? 'no usable answer from the AI: the order is left as it is',
+                        applied: false,
+                        note: checked.refused,
+                    };
+                    const label = `the waiting ${w.side} order at ${fmtPrice(p, w.price)}`;
+                    await this.recordReviewOfOrder(
+                        p,
+                        mode,
+                        symbolId,
+                        w,
+                        review,
+                        label,
+                        setting === 'act' && checked.action === 'CANCEL',
+                    );
+                }
+            }
+        }
+        for (const key of [...(this.reviewDone?.keys() ?? [])]) {
+            if (key.startsWith('ord:') && !seen.has(key)) this.forgetReviews(key);
+        }
+    }
+
+    /** the record of an order, or null when there is none or it cannot be read */
+    private async orderRecord(uuid: string): Promise<ReviewedOrder | null> {
+        try {
+            return (await this.ordersService.findByUuid(uuid)) as ReviewedOrder | null;
+        } catch {
+            return null;
+        }
+    }
+
+    /** a waiting order's review: the cancel when it was asked for, then the record and the notices */
+    private async recordReviewOfOrder(
+        p: InstrumentProfile,
+        mode: GoldMode,
+        symbolId: number,
+        w: WorkingEntry,
+        review: TradeReview,
+        label: string,
+        cancel: boolean,
+    ) {
+        if (cancel) {
+            const why = `a trade review cancelled it (${review.trigger}): ${review.reason}`;
+            try {
+                // the answer took a while, and the loop may have replaced the order meanwhile: what is
+                // cancelled is whatever waits for this setup now (same mode, side and level)
+                const fresh = (await this.ctraderService.getPositions()) as ReconcileLike | null;
+                const waiting = workingEntries(fresh, symbolId).filter(
+                    (x) =>
+                        x.kind === 'pending' &&
+                        x.clientOrderId.startsWith(`gold-${mode}-`) &&
+                        x.side === w.side &&
+                        Math.abs(x.price - w.price) <= p.pip * DUPLICATE_PIPS,
+                );
+                if (!waiting.length)
+                    review.note = 'the order is no longer waiting (filled, expired or cancelled meanwhile)';
+                for (const x of waiting) {
+                    await this.ctraderService.cancelOrder(x.id);
+                    review.applied = true;
+                    await this.ordersService
+                        .updateOrderStatus(x.clientOrderId, 'CANCELLED', { cancelReason: why })
+                        .catch((e) =>
+                            this.logger.warn(`could not mark order ${x.clientOrderId} cancelled: ${errorMessage(e)}`),
+                        );
+                }
+                if (review.applied) {
+                    // the rule would send the same order again at its next round
+                    (this.reviewDropped ??= new Map()).set(this.sk(mode, p), {
+                        side: w.side,
+                        entry: w.price,
+                        why: review.reason,
+                    });
+                }
+            } catch (e) {
+                review.note = `the broker refused: ${errorMessage(e)}`;
+            }
+        }
+        await this.recordReview(p, mode, w.clientOrderId || null, review, label);
+    }
+
+    /**
+     * A setup a trade review cancelled is not sent again for as long as the rule keeps proposing
+     * the same side at the same level (within the duplicate guard's 3 pips). Another level, the
+     * other side or no proposal ends the block. Returns the decision to go on with.
+     */
+    private dropIfReviewCancelled(mode: GoldMode, p: InstrumentProfile, rule: GoldDecision): GoldDecision {
+        const key = this.sk(mode, p);
+        const dropped = this.reviewDropped?.get(key);
+        if (!dropped) return rule;
+        if (rule.order_type === 'NO_TRADE' || rule.entry == null) {
+            // a rule that could not look says nothing about the setup: the block stays
+            if (!/^(TA error|Not enough)/.test(rule.reason ?? '')) this.reviewDropped?.delete(key);
+            return rule;
+        }
+        const side = rule.order_type.startsWith('BUY') ? 'BUY' : 'SELL';
+        if (side !== dropped.side || Math.abs(rule.entry - dropped.entry) > p.pip * DUPLICATE_PIPS) {
+            this.reviewDropped?.delete(key);
+            return rule;
+        }
+        const reason = `${rule.playbook_ref}: the ${side} setup at ${fmtPrice(p, rule.entry)} was cancelled by a trade review (${dropped.why}). It is not sent again until the rule proposes another one`;
+        return {
+            ...rule,
+            order_type: 'NO_TRADE',
+            entry: null,
+            sl: null,
+            tp1: null,
+            tp2: null,
+            rr_tp1: null,
+            confidence: 0,
+            valid_until_utc: null,
+            reason,
+            analysis_summary: reason,
+            near_miss: false,
+            near_miss_rule: undefined,
+        };
+    }
+
+    /** remembers the side the rule proposes on an instrument: a position on the other side is then reviewed */
+    private noteRuleSide(mode: GoldMode, p: InstrumentProfile, rule: GoldDecision) {
+        if (rule.order_type === 'NO_TRADE') return;
+        (this.ruleSide ??= new Map()).set(p.key, {
+            dir: rule.order_type.startsWith('BUY') ? 1 : -1,
+            at: Date.now(),
+            mode,
+            playbook: rule.playbook_ref ?? '',
+        });
     }
 
     /** account floor (GOLD_MIN_BALANCE_USD): below this balance no new trade is opened; 0 = no floor */
@@ -2288,6 +2948,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             this.logger.warn(`[${key}/${mode}] could not cancel waiting order ${w.id}: ${errorMessage(e)}`);
             return;
         }
+        this.cancelledInPass?.add(w.id);
         const text = `cancelled the waiting ${w.side} order @ ${w.price}: ${why}`;
         this.logger.log(`[${key}/${mode}] ${text}`);
         this.activity.push('info', text, `${key}/${mode}`);
@@ -3084,6 +3745,9 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                     await this.cancelStale(mode, p, symbolId, decision);
                     // ... nor has a setup that waited its time without filling
                     decision = await this.dropIfWaitedTooLong(mode, p, symbolId, decision);
+                    // ... nor one a trade review cancelled
+                    decision = this.dropIfReviewCancelled(mode, p, decision);
+                    this.noteRuleSide(mode, p, decision);
                 }
                 decision = this.firstBreakOnly(decision, mode, p, !dryRun && !demo);
 

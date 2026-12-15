@@ -226,6 +226,54 @@ describe('trade ledger', () => {
         await orders.deleteMany({});
     });
 
+    it('a close a trade review asked for is named REVIEW; its reviews stay on the order record', async () => {
+        const orders = conn.model('Order', OrderSchema);
+        const closedAt = Number(XAU_CLOSE_TP.deal.executionTimestamp);
+        await orders.deleteMany({});
+        await orders.create({
+            uuid: 'gold-intraday-review',
+            symbol: 'XAUUSD',
+            volume: 0.02,
+            orderType: 'STOP',
+            side: 'SELL',
+            strategy: 'GOLD_AI',
+            mode: 'INTRADAY',
+            positionId: 691427255,
+            reviewCloseAt: new Date(closedAt - 800),
+        });
+        const reasonOf = async () => (await trades.findOne({ positionId: 691427255 }).lean()).closeReason;
+        const marketClose = { ...XAU_CLOSE_TP, order: { orderType: 1, closingOrder: true } };
+        await ledger.onExecution(XAU_OPEN);
+        await ledger.onExecution(marketClose);
+        assert.equal(await reasonOf(), 'REVIEW');
+
+        // a close ten minutes after the review asked is somebody else's
+        await trades.deleteMany({});
+        await orders.updateOne({ uuid: 'gold-intraday-review' }, { reviewCloseAt: new Date(closedAt - 10 * 60_000) });
+        await ledger.onExecution(XAU_OPEN);
+        await ledger.onExecution(marketClose);
+        assert.equal(await reasonOf(), 'MANUAL');
+
+        // the record keeps every review in the order it was made (OrdersService.addReview pushes one)
+        const review = {
+            key: 'near_stop',
+            trigger: 'near_stop',
+            action: 'CLOSE',
+            applied: true,
+            stop: 3993.68,
+            open_r: -0.72,
+        };
+        await orders.updateOne({ uuid: 'gold-intraday-review' }, { $push: { reviews: review } });
+        await orders.updateOne({ uuid: 'gold-intraday-review' }, { $push: { reviews: { ...review, key: 'stalled' } } });
+        const doc = await orders.findOne({ uuid: 'gold-intraday-review' }).lean();
+        assert.deepEqual(
+            doc.reviews.map((r: { key: string }) => r.key),
+            ['near_stop', 'stalled'],
+        );
+        assert.equal(doc.reviews[0].open_r, -0.72);
+        await orders.deleteMany({});
+    });
+
     it('writes one journal line when a trade opens and one when it closes, with the rule and the session', async () => {
         const orders = conn.model('Order', OrderSchema);
         await orders.deleteMany({});

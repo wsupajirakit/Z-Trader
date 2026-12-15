@@ -17,6 +17,7 @@ import {
 } from '../domain/instruments';
 import { LONDON, type IntradaySession } from '../domain/intraday-sessions';
 import { marketStatus } from '../domain/market-hours';
+import type { ReviewAnswer } from '../domain/trade-review';
 import { intradayHours } from '../domain/session-gate';
 import { demoContext } from '../../common/demo/demo-context';
 import { errorMessage } from '../../common/utils/errors';
@@ -194,6 +195,65 @@ const ASSIST_SCHEMA = {
     ],
     additionalProperties: false,
 } as const;
+
+/** what a trade review is asked about: one open position or one waiting order (domain/trade-review.ts) */
+export interface ReviewAsk {
+    kind: 'position' | 'order';
+    mode: GoldMode;
+    side: 'BUY' | 'SELL';
+    lots: number | null;
+    entry: number;
+    /** the stop the order went out with: R is measured on it */
+    firstStop: number | null;
+    /** the stop held now (a position), the stop the order carries (an order) */
+    stop: number | null;
+    target: number | null;
+    price: number;
+    /** open result and best open result so far, in R; null for a waiting order */
+    openR: number | null;
+    bestR: number | null;
+    /** minutes since the fill, or since the setup of a waiting order was first sent */
+    ageMin: number;
+    playbook: string | null;
+    entryReason: string | null;
+    trigger: string;
+    why: string;
+    /** every other open position and waiting order on the account, one line each */
+    others: string[];
+}
+
+const POSITION_ACTIONS = ['HOLD', 'TIGHTEN', 'CLOSE'] as const;
+const ORDER_ACTIONS = ['KEEP', 'CANCEL'] as const;
+
+const reviewSchema = (kind: ReviewAsk['kind']) =>
+    ({
+        type: 'object',
+        properties: {
+            action: {
+                type: 'string',
+                enum: kind === 'position' ? [...POSITION_ACTIONS] : [...ORDER_ACTIONS],
+                description:
+                    kind === 'position'
+                        ? 'HOLD=leave the stop and the target as they are, TIGHTEN=move the stop closer to the price (give the new stop), CLOSE=close the position at market now'
+                        : 'KEEP=leave the order working, CANCEL=cancel it',
+            },
+            stop: numOrNull(
+                'The new stop price for TIGHTEN, in the instrument price units; null for every other action',
+            ),
+            confidence: {
+                type: 'integer',
+                minimum: 0,
+                maximum: 10,
+                description: 'How sure you are, 0-10, that this action is better than leaving the trade alone',
+            },
+            reason: {
+                type: 'string',
+                description: 'What on the chart, the clock or the calendar decides it (in English, 1-2 sentences)',
+            },
+        },
+        required: ['action', 'stop', 'confidence', 'reason'],
+        additionalProperties: false,
+    }) as const;
 
 const PROPOSAL_ORDER_TYPES = ['BUY_LIMIT', 'BUY_STOP', 'SELL_LIMIT', 'SELL_STOP', 'NONE'] as const;
 
@@ -486,6 +546,19 @@ export class GoldGeminiService {
         return true;
     }
 
+    /**
+     * Reserves one call of a kind that has a daily cap of its own (a trade review). Only the month's
+     * cap is checked and counted: the day's cap belongs to the entry checks, and a day of reviews
+     * must not leave the next entries without their AI check. False = the month's cap is full.
+     */
+    tryConsumeMonth(monthLimit: number, now = new Date()): boolean {
+        this.roll(now);
+        if (monthLimit > 0 && this.calls.usedMonth >= monthLimit) return false;
+        this.calls.usedMonth++;
+        this.saveStore();
+        return true;
+    }
+
     /** gives back a reserved call that was not made (for example the prompt could not be built) */
     refund() {
         if (this.calls.used > 0) this.calls.used--;
@@ -689,6 +762,223 @@ export class GoldGeminiService {
         } finally {
             clearTimeout(timer);
         }
+    }
+
+    /**
+     * Trade review: one question about one open position or one waiting order, asked because a
+     * trigger fired (domain/trade-review.ts). The answer can only take risk off; the caller checks
+     * it again before anything is sent to the broker. null = no usable answer: nothing changes.
+     */
+    async review(
+        ask: ReviewAsk,
+        series: Record<string, EnrichedBar[]> | null,
+        ctx: AssistContext = { profile: XAUUSD_PROFILE, news: [] },
+    ): Promise<ReviewAnswer | null> {
+        if (!this.apiKey) {
+            this.logger.warn('Trade review is on but GEMINI_API_KEY is missing — the trade is left as it is');
+            return null;
+        }
+        const profile = ctx?.profile ?? XAUUSD_PROFILE;
+        const cfg = this.config;
+        const now = ctx?.now ?? new Date();
+        let systemInstruction: string;
+        let prompt: string;
+        try {
+            systemInstruction = this.reviewSystemInstruction(profile, ask.kind);
+            prompt = this.buildReviewPrompt(ask, series, { profile, news: ctx?.news ?? [] }, now);
+        } catch (e: any) {
+            this.logger.error(
+                `Trade review could not build the prompt (${e?.message ?? e}) — the trade is left as it is`,
+            );
+            return null;
+        }
+        const abort = new AbortController();
+        const timer = setTimeout(() => abort.abort(), cfg.timeout_ms);
+        try {
+            const res = await this.generate(
+                {
+                    model: cfg.model,
+                    contents: prompt,
+                    config: {
+                        systemInstruction,
+                        temperature: cfg.temperature,
+                        topK: cfg.top_k,
+                        topP: cfg.top_p,
+                        maxOutputTokens: cfg.max_tokens,
+                        responseMimeType: 'application/json',
+                        responseJsonSchema: reviewSchema(ask.kind),
+                        thinkingConfig: { thinkingLevel: this.thinkingLevel(cfg.thinking_level) },
+                        abortSignal: abort.signal,
+                    },
+                },
+                cfg.timeout_ms,
+            );
+            const finish = String(res?.candidates?.[0]?.finishReason ?? '');
+            if (finish === 'MAX_TOKENS') {
+                this.logger.warn(
+                    `Trade review: the answer was cut off at ${cfg.max_tokens} tokens — the trade is left as it is`,
+                );
+                return null;
+            }
+            const parsed = this.parseReview(res?.text ?? '', profile, ask.kind);
+            if (!parsed) return null;
+            const usage = res.usageMetadata;
+            this.logger.log(
+                `[${ask.mode}] trade review ${profile.key} ${ask.kind} (${ask.trigger}): ${parsed.action}` +
+                    (parsed.stop != null ? ` stop ${parsed.stop}` : '') +
+                    ` conf ${parsed.confidence}/10` +
+                    (usage
+                        ? ` (thinking ${usage.thoughtsTokenCount ?? 0} tok · in ${usage.promptTokenCount ?? 0} · out ${usage.candidatesTokenCount ?? 0})`
+                        : ''),
+            );
+            return parsed;
+        } catch (e: any) {
+            this.logger.error(`Trade review failed (${e?.message ?? e}) — the trade is left as it is`);
+            return null;
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
+    /** the reviewer's standing instructions: what it may do, what nine years of replay say, when to act */
+    reviewSystemInstruction(profile: InstrumentProfile, kind: ReviewAsk['kind']): string {
+        const head =
+            `You are the risk manager of an automated ${profile.key} trading desk. A rule-based system opened the trade below; ` +
+            'you are asked about it now because one specific thing just happened to it (the trigger). ' +
+            'Your job is to keep what the trade has made and to cut what no longer has a reason, without choking the trades that are working.';
+        const may =
+            kind === 'position'
+                ? [
+                      'What you may do, and nothing else:',
+                      '- HOLD: leave the stop and the target exactly as they are.',
+                      '- TIGHTEN: move the stop closer to the price so it protects more. Give the new stop. It must be on the profit side of the stop held now, behind a level the chart shows (the last swing, the broken range edge, EMA20 of the entry timeframe), and at least 0.25R from the current price. A stop closer than that is a CLOSE.',
+                      '- CLOSE: close the whole position at market now.',
+                      'You may never widen a stop, move a target, add to a position or open anything.',
+                  ]
+                : [
+                      'What you may do, and nothing else:',
+                      '- KEEP: leave the order working.',
+                      '- CANCEL: cancel it. The same setup is then not sent again.',
+                      'You may never move the order, its stop or its target, or open anything.',
+                  ];
+        const facts =
+            kind === 'position'
+                ? [
+                      'What 2018-2024 of this system say (3,359 intraday trades, full replay):',
+                      '- Half of the trades show +1R. Of those, about a third fall back and close at the lock (entry +0.1R), a third close at a trailed stop and a third reach the target; together they average about +1R.',
+                      '- Every trade whose best open result was between +0.6R and +1R ended at its first stop (12% of all trades, -1.04R each). That open profit is lost in full when nothing is done.',
+                      '- A fixed rule that always locks half of the open profit made the total worse (25 to 37R over five years), because the trades that pull back and then run on pay for the rest. So do not tighten or close out of habit, and do not hold out of habit either: decide on what the bars show now.',
+                      '- The system itself moves the stop to entry +0.1R at +1R and trails 0.75R behind the price from +1.5R.',
+                  ]
+                : [
+                      'What 2018-2024 of this system say (swing orders, full replay):',
+                      '- 86% of the fills come in the session in which the setup was found. The fills that came in a later session were not worse.',
+                      '- A waiting order whose target the market reached first never filled afterwards.',
+                      '- The system itself cancels an order once its rule stops proposing it, and after 12 hours without a fill.',
+                  ];
+        const when =
+            kind === 'position'
+                ? [
+                      'Act (TIGHTEN or CLOSE) when what you see now would stop you from opening this trade today, for example:',
+                      '- closed bars of the entry timeframe have turned against it: a close back through the level it broke, a lower high after the peak of a long (a higher low after the trough of a short), a reversal bar on high relative volume;',
+                      '- momentum has gone while the price sits near the target: RSI diverging from the price, bars shrinking;',
+                      '- the clock is against it: the rollover hour (16:55-18:05 New York, spreads of several pips that can take a close stop), the weekend, or a scheduled high-impact release within the next minutes, with a stop that close;',
+                      '- the other open positions make it one bet too many: several trades that all win or lose on the same currency move.',
+                      'HOLD when the trend of the entry timeframe is intact and the pullback is ordinary for the ATR shown. With a trade in profit and real doubt, prefer TIGHTEN behind structure over CLOSE: it keeps most of the profit and leaves the trade alive.',
+                  ]
+                : [
+                      'CANCEL when what you see now would stop you from placing this order today: the trend it leans on has turned on the closed bars, the level it waits at has been broken and retested from the other side, or a scheduled high-impact release would fill it blind. KEEP otherwise.',
+                  ];
+        return [
+            head,
+            ...may,
+            ...facts,
+            ...when,
+            'Closed bars only decide; the current unfinished bar is the price, not a signal.',
+            NEWS_UNTRUSTED_RULE,
+            'Answer with the JSON object only. Write the reason in English.',
+        ].join('\n');
+    }
+
+    /** the facts of one review: the trigger, the trade, the clock, the other exposure, the bars, the news */
+    buildReviewPrompt(
+        ask: ReviewAsk,
+        series: Record<string, EnrichedBar[]> | null,
+        ctx: AssistContext,
+        now: Date,
+    ): string {
+        const p = ctx.profile;
+        const fp = (v: number | null) => (v != null && Number.isFinite(v) ? fmtPrice(p, v) : 'none');
+        const r = (v: number | null) => (v == null ? '-' : `${v >= 0 ? '+' : ''}${v.toFixed(2)}R`);
+        const dir = ask.side === 'BUY' ? 1 : -1;
+        const risk = ask.firstStop != null ? dir * (ask.entry - ask.firstStop) : 0;
+        const inR = (level: number | null) => (level != null && risk > 0 ? r((dir * (level - ask.entry)) / risk) : '-');
+        const age = ask.ageMin < 120 ? `${Math.round(ask.ageMin)} min` : `${(ask.ageMin / 60).toFixed(1)} h`;
+        const lines: string[] = [
+            `## Why you are asked (trigger: ${ask.trigger})`,
+            `- ${ask.why}`,
+            '',
+            ask.kind === 'position' ? '## The open position' : '## The waiting order',
+            `- ${p.key} ${ask.side}${ask.lots != null ? ` ${ask.lots} lot` : ''} · mode ${ask.mode}${ask.playbook ? ` · ${ask.playbook}` : ''}`,
+            `- entry ${fp(ask.entry)} · price now ${fp(ask.price)}` +
+                (ask.kind === 'position' ? ` · open result ${r(ask.openR)} · best so far ${r(ask.bestR)}` : ''),
+            ask.kind === 'position'
+                ? `- first stop ${fp(ask.firstStop)} (1R = ${risk > 0 ? toPips(p, risk).toFixed(1) : '-'} pips) · stop held now ${fp(ask.stop)} (${inR(ask.stop)}) · target ${fp(ask.target)} (${inR(ask.target)})`
+                : `- stop ${fp(ask.stop)} · target ${fp(ask.target)} · distance from the price to the entry ${toPips(p, Math.abs(ask.price - ask.entry)).toFixed(1)} pips`,
+            `- ${ask.kind === 'position' ? 'open for' : 'waiting for'} ${age}`,
+            ...(ask.entryReason ? [`- why it was opened: ${this.sanitizeNewsTitle(ask.entryReason)}`] : []),
+            '',
+            '## Everything else open on the account',
+            ...(ask.others.length ? ask.others.map((o) => `- ${o}`) : ['- nothing else']),
+            '',
+            ...this.timeBlock(p, ask.mode, now),
+            '',
+            ...this.marketBlock(p, ask.mode, this.execBars(p, ask.mode, series, now)),
+            '',
+            ...this.untrustedNewsBlock(ctx.news ?? []),
+            '',
+            ask.kind === 'position' ? 'Decide: HOLD, TIGHTEN (with the new stop) or CLOSE.' : 'Decide: KEEP or CANCEL.',
+        ];
+        return lines.join('\n');
+    }
+
+    /** the reviewer's JSON, checked: an action of the right kind, a usable stop for TIGHTEN; anything else = null */
+    private parseReview(text: string, profile: InstrumentProfile, kind: ReviewAsk['kind']): ReviewAnswer | null {
+        let raw: any;
+        try {
+            raw = JSON.parse(text);
+        } catch (e: any) {
+            this.logger.warn(`Trade review: invalid JSON (${e?.message ?? e}) — the trade is left as it is`);
+            return null;
+        }
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+            this.logger.warn('Trade review: the answer is not an object — the trade is left as it is');
+            return null;
+        }
+        const action = String(raw.action ?? '').toUpperCase();
+        const allowed: readonly string[] = kind === 'position' ? POSITION_ACTIONS : ORDER_ACTIONS;
+        if (!allowed.includes(action)) {
+            this.logger.warn(`Trade review: unknown action "${raw.action}" — the trade is left as it is`);
+            return null;
+        }
+        let stop: number | null = null;
+        if (action === 'TIGHTEN') {
+            const n = typeof raw.stop === 'number' ? raw.stop : Number(raw.stop);
+            if (!Number.isFinite(n) || n <= 0) {
+                this.logger.warn(
+                    `Trade review: TIGHTEN without a usable stop (${JSON.stringify(raw.stop)}) — the trade is left as it is`,
+                );
+                return null;
+            }
+            stop = roundPrice(profile, n);
+        }
+        const conf = typeof raw.confidence === 'number' ? raw.confidence : Number(raw.confidence);
+        return {
+            action,
+            stop,
+            confidence: Number.isFinite(conf) ? Math.max(0, Math.min(10, Math.round(conf))) : 0,
+            reason: String(raw.reason ?? '').slice(0, 600),
+        };
     }
 
     /**
