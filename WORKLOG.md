@@ -1473,3 +1473,26 @@ here: which of its "other" rows turn into which label depends on what its ledger
 `test:research`, no replay.
 
 **After this update the loop is as it was**: nothing here starts or stops it.
+
+## 25. Update of 15 Dec 2026 (20:26): the Settings page scrolls again
+
+The owner's report, with a screenshot: on Settings (reached with the Risk button of the top bar) the
+risk profiles are cut off at the bottom of the window, nothing scrolls and there is no scroll bar.
+
+- **Why.** A panel is as tall as the box around it by default and clips what does not fit; that is
+  right in a workspace cell, where the panel's own body scrolls. On this page the panels are told not
+  to scroll (`scroll={false}`: the page body is meant to), and three of the four sat directly in that
+  body, so each was held to the height of the window and cut off the rest: the lower half of every
+  profile card with its Apply button, and every row of cards below the first. The body around them
+  never grew, so it had nothing to scroll. It showed once the profiles outgrew one screen.
+- **The fix.** The four panels of `web/src/pages/SettingsPage.tsx` take the height of what they hold
+  (`height: auto`), and the page body scrolls. The same list on the Bot page (Risk tab) was not
+  affected: there a row of panels is as high as what it holds, inside a body that scrolls.
+- **Test.** `web/src/pages/SettingsPage.test.tsx`: on each of the four tabs the panel is not held to
+  the frame and the scrolling box is the page body. It fails without the fix (`height: 100%`).
+
+**Checked:** that test (1 file, 1 test), `tsc -b`, eslint with no warning allowed and prettier on the
+two files. **Not checked:** not looked at in a browser. **Not run:** the rest of the web suite, the
+production build of the web, anything of the service.
+
+**After this update the loop is as it was**: nothing here starts or stops it.

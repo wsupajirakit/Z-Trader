@@ -18,6 +18,12 @@ import { terminalStore, useTerminalPrefs } from '../shell/terminalStore';
 
 type SettingsTab = 'profiles' | 'limits' | 'ai' | 'appearance';
 
+/**
+ * A panel of this page is as tall as what it holds: the page scrolls, never the panel. At the frame's
+ * height (the panel's default) everything below the fold was cut off with no scroll bar to reach it.
+ */
+const FLOW = { height: 'auto' } as const;
+
 function Appearance() {
   const { mode, setMode } = useColorScheme();
   const prefs = useTerminalPrefs();
@@ -131,21 +137,21 @@ export function SettingsPage() {
       </Box>
       <Box sx={{ flex: 1, minHeight: 0, overflow: 'auto', p: 2 }}>
         {tab === 'profiles' ? (
-          <Panel title="Risk profiles" scroll={false}>
+          <Panel title="Risk profiles" scroll={false} sx={FLOW}>
             <RiskProfiles />
           </Panel>
         ) : tab === 'limits' ? (
-          <Panel title="Risk limits" scroll={false}>
+          <Panel title="Risk limits" scroll={false} sx={FLOW}>
             <RiskSettingsForm />
           </Panel>
         ) : tab === 'ai' ? (
           <Box sx={{ maxWidth: 760 }}>
-            <Panel title="AI decision settings" scroll={false}>
+            <Panel title="AI decision settings" scroll={false} sx={FLOW}>
               <AiSettings />
             </Panel>
           </Box>
         ) : (
-          <Panel title="Appearance" scroll={false}>
+          <Panel title="Appearance" scroll={false} sx={FLOW}>
             <Appearance />
           </Panel>
         )}
