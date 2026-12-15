@@ -9,6 +9,7 @@ import { settingsQuery, statusQuery } from '../../data/queries';
 import { useAction } from '../../data/useAction';
 import { useInstruments } from '../../data/useInstruments';
 import { useCan } from '../auth/session';
+import { dayTrendText } from './dayTrendRule';
 
 /**
  * The automated loop: instruments and modes to trade, start (confirmed) and stop. While the loop
@@ -118,6 +119,12 @@ export function useLoopControl() {
             <>
               <Box sx={{ color: 'text.secondary' }}>Intraday sessions</Box>
               <b>{sessionNames.join(', ')}</b>
+            </>
+          ) : null}
+          {intraday && dayTrendText(settings?.day_trend) ? (
+            <>
+              <Box sx={{ color: 'text.secondary' }}>Day trend</Box>
+              <b>{dayTrendText(settings?.day_trend)}</b>
             </>
           ) : null}
           <Box sx={{ color: 'text.secondary' }}>Risk profile</Box>

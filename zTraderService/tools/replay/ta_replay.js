@@ -43,6 +43,14 @@
  *                                           day-flat (current, and an intraday position is flat at 16:50 New York)
  *   --cancel-target-first swing             in these modes a waiting LIMIT order goes when the market reaches its
  *                                           target before it fills, and that setup is not sent again
+ *   --day-trend XAUUSD=60                   as GOLD_DAY_TREND (addendum S; the bot's own rule, domain/day-trend.ts): on
+ *                                           that instrument an intraday trade is taken only on the side of the change of
+ *                                           the daily close over that many finished daily bars (<SYMBOL>_D1; a bar is
+ *                                           finished 24 hours after its open). The other side, and a round with no such
+ *                                           change known, is a round without a proposal
+ *   --only-side XAUUSD.london=sell,XAUUSD.new-york-open=buy
+ *                                           research (addendum S): on that instrument the break of that session
+ *                                           (--sessions) is traded on that side only; the other side is not proposed
  *   --exit swing=0.5:2,intraday=0.5:1       as GOLD_EXIT_<MODE>: orders of that mode go out with the target at 0.5x and
  *                                           the stop at 2x the rule's stop distance (default: the rule's own levels).
  *                                           R is then counted on the stop really used, as the lot size is
@@ -92,6 +100,7 @@ const { INTERVAL_MS } = require(path.join(ROOT, 'dist/gold/domain/gold-modes'));
 const { isRangeBreak } = require(path.join(ROOT, 'dist/gold/ai/range-break-rules'));
 const { parseFlatTime, scalpFlatAt } = require(path.join(ROOT, 'dist/gold/domain/time-exit'));
 const { parseExitShape, shapedLevels } = require(path.join(ROOT, 'dist/gold/domain/exit-shape'));
+const { dayTrendSide } = require(path.join(ROOT, 'dist/gold/domain/day-trend'));
 
 // ---------- arguments ----------
 const argv = process.argv.slice(2);
@@ -139,6 +148,29 @@ const RATCHET_FROM = MANAGE === 'ratchet50' ? 1 : MANAGE === 'ratchet50-early' ?
 const STALL_MS = MANAGE === 'stall-6h' ? 6 * 3_600_000 : null;
 const DAY_FLAT = MANAGE === 'day-flat' ? parseFlatTime('16:50') : null;
 const TARGET_FIRST = new Set((opt('cancel-target-first', '') || '').split(',').filter(Boolean));
+const DAY_TREND = Object.fromEntries(
+    (opt('day-trend', '') || '')
+        .split(',')
+        .filter(Boolean)
+        .map((kv) => kv.split('='))
+        .map(([k, v]) => {
+            const n = Number(v);
+            if (!Number.isInteger(n) || n < 1) throw new Error(`--day-trend ${k}=${v}: expected SYMBOL=<days>, days a whole number from 1`);
+            return [k, n];
+        }),
+);
+const ONLY_SIDE = Object.fromEntries(
+    (opt('only-side', '') || '')
+        .split(',')
+        .filter(Boolean)
+        .map((kv) => kv.split('='))
+        .map(([k, v]) => {
+            if (!/^[A-Z0-9]+\.[a-z0-9-]+$/.test(k) || (v !== 'buy' && v !== 'sell')) {
+                throw new Error(`--only-side ${k}=${v}: expected SYMBOL.session=buy|sell`);
+            }
+            return [k, v === 'buy' ? 1 : -1];
+        }),
+);
 const DUPLICATE_PIPS = 3; // as in gold-automate.service: the same side this close to an open position is the same setup
 const N_REASONS = parseInt(opt('reasons', '10'), 10);
 const OUT = opt('out');
@@ -230,6 +262,17 @@ function dataFor(symbol, mode, read = load) {
     for (const s of p.modes[mode].sets.filter((x) => x.symbol === p.key)) data[s.tf] = read(symbol, s.tf);
     if (!data[BASE]) data[BASE] = read(symbol, BASE);
     return data;
+}
+/**
+ * A side that is not traded in this round: --only-side (research, addendum S), and --day-trend, which
+ * is the bot's day-trend rule (GOLD_DAY_TREND, domain/day-trend.ts) read from the daily file of the
+ * history. As in the bot it holds for intraday only, and a trend that is not known is not traded.
+ */
+function sideFiltered(symbol, mode, session, dir, t) {
+    const only = session ? ONLY_SIDE[`${symbol}.${session.key}`] : undefined;
+    if (only !== undefined && only !== dir) return true;
+    const n = DAY_TREND[symbol];
+    return n !== undefined && mode === 'intraday' && dayTrendSide(loadOnce(symbol, '1d'), n, t) !== dir;
 }
 /** last index with bars[i].ts <= t, or -1 */
 function lastAtOrBefore(bars, t) {
@@ -458,7 +501,7 @@ function* run(symbol, mode, data, ctx = {}) {
     const sets = spec.sets.filter((s) => s.symbol === p.key);
     const m5 = data[BASE];
     const period = PERIOD_MIN[mode] * 60_000;
-    const stats = { rounds: 0, gated: 0, reasons: new Map(), signals: 0, lowConf: 0, busy: 0, cooldown: 0, laterBreak: 0, chased: 0, duplicate: 0, cancelled: 0, waited: 0, targetFirst: 0, slots: 0, floor: 0, dailyStop: 0, budget: 0 };
+    const stats = { rounds: 0, gated: 0, reasons: new Map(), signals: 0, lowConf: 0, busy: 0, cooldown: 0, laterBreak: 0, filtered: 0, chased: 0, duplicate: 0, cancelled: 0, waited: 0, targetFirst: 0, slots: 0, floor: 0, dailyStop: 0, budget: 0 };
     // the setup the rule is proposing now: side, level and the first round of the unbroken run (live: setupAge())
     let setup = null;
     // the rule ran and does not propose the working order's trade any more: the order goes (live: cancelStale())
@@ -585,6 +628,13 @@ function* run(symbol, mode, data, ctx = {}) {
             continue;
         }
         const dir = d.order_type.startsWith('BUY') ? 1 : -1;
+        // --day-trend / --only-side: a side that is not traded is a round without a proposal
+        if (sideFiltered(symbol, mode, session, dir, t)) {
+            stats.filtered++;
+            dropStale(t);
+            setup = null;
+            continue;
+        }
         if (order && order.dir !== dir) dropStale(t); // the rule now proposes the other side
         // the same side at the same level as the round before = the same setup, growing older
         if (!setup || setup.dir !== dir || Math.abs(setup.entry - d.entry) > DUPLICATE_PIPS * p.pip) {
@@ -876,7 +926,7 @@ const all = [];
 for (const mode of MODES) {
     const perMode = [];
     const reasons = new Map();
-    const agg = { rounds: 0, gated: 0, signals: 0, lowConf: 0, busy: 0, cooldown: 0, laterBreak: 0, chased: 0, duplicate: 0, cancelled: 0, waited: 0 };
+    const agg = { rounds: 0, gated: 0, signals: 0, lowConf: 0, busy: 0, cooldown: 0, laterBreak: 0, filtered: 0, chased: 0, duplicate: 0, cancelled: 0, waited: 0 };
     let weeks = 0;
     for (const symbol of SYMBOLS) {
         const p = INSTRUMENTS[symbol];
@@ -900,6 +950,7 @@ for (const mode of MODES) {
     if (!QUIET) {
         console.log(
             `   rounds ${agg.rounds} (gated out ${agg.gated}) · TA signals ${agg.signals} · below min confidence ${agg.lowConf}` +
+                (agg.filtered ? ` · left out by --day-trend / --only-side ${agg.filtered}` : '') +
                 ` · later break same side ${agg.laterBreak} · not chased ${agg.chased} · position open ${agg.busy} · cooldown ${agg.cooldown} · duplicate ${agg.duplicate} · cancelled stale ${agg.cancelled} · waited too long ${agg.waited}`,
         );
         const noTrade = [...reasons.values()].reduce((a, b) => a + b, 0);

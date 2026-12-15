@@ -20,6 +20,7 @@ export const RULE_DEFAULTS: {
     readonly exit: Readonly<Record<RuleMode, string>>;
     readonly trade_review: 'off' | 'advise' | 'act';
     readonly trade_review_max_per_day: number;
+    readonly day_trend: string;
 } = {
     /** New York time at which a scalp position goes flat; "off" = no time exit (addendum E) */
     scalp_flat_et: '16:50',
@@ -49,4 +50,11 @@ export const RULE_DEFAULTS: {
      * and not against the day's, which stays with the entry checks. 0 = no cap a day.
      */
     trade_review_max_per_day: 8,
+    /**
+     * The side of the daily trend (domain/day-trend.ts): "off", or instruments with a lookback in
+     * days ("XAUUSD=60") whose intraday breaks are then traded on that side only. Off: on gold it
+     * beat the rule in training and validation and made 3.3R less on 2025-2026, the last condition
+     * registered for it (addendum S). The owner's choice; not part of a risk profile.
+     */
+    day_trend: 'off',
 };

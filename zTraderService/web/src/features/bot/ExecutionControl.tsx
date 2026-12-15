@@ -9,6 +9,7 @@ import FormGroup from '@mui/material/FormGroup';
 import Tooltip from '@mui/material/Tooltip';
 import type { GoldMode } from '../../api/types';
 import { capsLabel } from '../../theme/theme';
+import { DayTrend } from './DayTrend';
 import { IntradaySessions } from './IntradaySessions';
 import type { LoopControl } from './useLoopControl';
 
@@ -116,6 +117,9 @@ export function LoopSettings({ loop }: { loop: LoopControl }) {
           locked={lock}
           onChange={loop.setSessions}
         />
+      ) : null}
+      {shownModes.includes('intraday') ? (
+        <DayTrend instruments={shownInsts} />
       ) : null}
       {skipped.length ? (
         <Alert severity="warning" variant="outlined">

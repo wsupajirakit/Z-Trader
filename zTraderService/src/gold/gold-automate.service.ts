@@ -85,6 +85,15 @@ import { AI_STRICTNESS_LEVELS, type AiStrictness, STRICTNESS_MIN_AI_CONFIDENCE }
 import { EXIT_RULE, RULE_DEFAULTS, RULE_MODES } from './domain/rule-defaults';
 import { orderLots } from './domain/lot-size';
 import {
+    DAY_TREND_DAYS,
+    DAY_TREND_SPARE_BARS,
+    dayTrendCloses,
+    dayTrendSide,
+    formatDayTrend,
+    parseDayTrend,
+    type DayTrendRule,
+} from './domain/day-trend';
+import {
     REVIEW_LIMITS,
     checkOrderAnswer,
     checkPositionAnswer,
@@ -256,6 +265,8 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
     private ruleSide: Map<string, { dir: 1 | -1; at: number; mode: GoldMode; playbook: string }> | undefined;
     /** setups a trade review cancelled: not sent again while the rule keeps proposing the same side at the same level */
     private reviewDropped: Map<string, { side: 'BUY' | 'SELL'; entry: number; why: string }> | undefined;
+    /** the daily bars the day-trend rule read last, per instrument (`n` = how many were asked for) */
+    private dayBars: Map<string, { bars: { ts: number; close: number }[]; at: number; n: number }> | undefined;
     /** a review is waiting for its answer: the passes in between move the stops and leave the asking to it */
     private reviewing: boolean | undefined;
     /** triggers whose one question came back without a usable answer: asked once more, then left */
@@ -1225,6 +1236,8 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             rules: this.rulesState(),
             // trade review: the AI is asked about an open trade or a waiting order when a trigger fires
             trade_review: this.reviewState(),
+            // day trend: instruments whose intraday breaks are traded on the side of the daily trend only ("off" = none)
+            day_trend: formatDayTrend(this.dayTrendRule()),
             ai_gate: this.aiGate(), // near_miss | always | setup_only
             ai_max_calls_per_day: this.aiCaps().day,
             ai_max_calls_per_month: this.aiCaps().month,
@@ -1448,6 +1461,18 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             if (!mode) throw new DomainError('trade_review must be off, advise or act');
             staged.set('GOLD_TRADE_REVIEW', mode);
             applied.push(`trade_review=${mode}`);
+        }
+        // day trend: "off", or instruments with a lookback in days ("XAUUSD=60")
+        if (given(body.day_trend)) {
+            const rule = parseDayTrend(body.day_trend);
+            if (!rule) {
+                throw new DomainError(
+                    `day_trend must be "off" or a list like XAUUSD=60 (an instrument of the bot, ${DAY_TREND_DAYS.min}-${DAY_TREND_DAYS.max} days)`,
+                );
+            }
+            const value = formatDayTrend(rule);
+            staged.set('GOLD_DAY_TREND', value);
+            applied.push(`day_trend=${value}`);
         }
         // waiting entry orders are cancelled once the loop has been off for five minutes
         if (given(body.cancel_on_stop)) {
@@ -2685,6 +2710,86 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
         await this.recordReview(p, mode, w.clientOrderId || null, review, label);
     }
 
+    /** the day-trend rule in force: instrument -> lookback in days. A value that cannot be read is the default (off). */
+    private dayTrendRule(): DayTrendRule {
+        return parseDayTrend(this.cfgOr('GOLD_DAY_TREND', RULE_DEFAULTS.day_trend)) ?? {};
+    }
+
+    /**
+     * The daily bars of an instrument for the day-trend rule, oldest first. Read from the broker
+     * again once the running daily bar has ended, and at least every six hours; a failed read is
+     * not kept, so the next round asks again.
+     */
+    private async dayBarsOf(p: InstrumentProfile, days: number): Promise<{ ts: number; close: number }[]> {
+        const now = Date.now();
+        const n = days + DAY_TREND_SPARE_BARS;
+        const hit = this.dayBars?.get(p.key);
+        if (hit && hit.n >= n) {
+            const age = now - hit.at;
+            const last = hit.bars[hit.bars.length - 1];
+            const dayEnded = !last || now >= last.ts + INTERVAL_MS['1d'];
+            if (age < 6 * 3_600_000 && !(dayEnded && age > 10 * 60_000)) return hit.bars;
+        }
+        const bars = (await this.goldBuilderService.dailyBars(p, n)).map((b) => ({ ts: b.ts, close: b.close }));
+        (this.dayBars ??= new Map()).set(p.key, { bars, at: now, n });
+        return bars;
+    }
+
+    /**
+     * The day-trend rule (domain/day-trend.ts), for an instrument that has it on: an intraday
+     * proposal against the side the daily close moved over the lookback is a round without a
+     * proposal. So is one whose trend cannot be read (the broker gave no daily bars, or too few):
+     * the rule was measured as "no change known = not traded". Off by default.
+     */
+    private async dropIfAgainstDayTrend(
+        mode: GoldMode,
+        p: InstrumentProfile,
+        rule: GoldDecision,
+        trace?: RoundTrace,
+    ): Promise<GoldDecision> {
+        if (mode !== 'intraday' || rule.order_type === 'NO_TRADE') return rule;
+        const days = this.dayTrendRule()[p.key];
+        if (!days) return rule;
+        const side = rule.order_type.startsWith('BUY') ? 'BUY' : 'SELL';
+        let trend: 1 | -1 | 0 = 0;
+        let why: string;
+        try {
+            const bars = await this.dayBarsOf(p, days);
+            const now = Date.now();
+            trend = dayTrendSide(bars, days, now);
+            const c = dayTrendCloses(bars, days, now);
+            why = !c
+                ? `the broker gave ${bars.length} daily bars, too few for ${days} days`
+                : trend === 0
+                  ? `the daily close is where it was ${days} days ago (${fmtPrice(p, c.last)})`
+                  : `the daily close ${trend > 0 ? 'rose' : 'fell'} from ${fmtPrice(p, c.earlier)} to ${fmtPrice(p, c.last)} over ${days} days`;
+        } catch (e) {
+            why = `the daily bars could not be read (${errorMessage(e)})`;
+            this.logger.warn(`[${mode}] ${p.key} day trend: ${why}`);
+        }
+        if (trace) trace.guards.day_trend = `${days} days: ${trend > 0 ? 'up' : trend < 0 ? 'down' : 'not known'}`;
+        if ((side === 'BUY' && trend > 0) || (side === 'SELL' && trend < 0)) return rule;
+        const reason =
+            trend === 0
+                ? `${rule.playbook_ref}: the ${side} setup is not traded — the day-trend rule is on for ${p.key} and its daily trend is not known (${why})`
+                : `${rule.playbook_ref}: the ${side} setup is against the daily trend (${why}) — the day-trend rule is on for ${p.key}, so only ${trend > 0 ? 'BUY' : 'SELL'} setups are traded`;
+        return {
+            ...rule,
+            order_type: 'NO_TRADE',
+            entry: null,
+            sl: null,
+            tp1: null,
+            tp2: null,
+            rr_tp1: null,
+            confidence: 0,
+            valid_until_utc: null,
+            reason,
+            analysis_summary: reason,
+            near_miss: false,
+            near_miss_rule: undefined,
+        };
+    }
+
     /**
      * A setup a trade review cancelled is not sent again for as long as the rule keeps proposing
      * the same side at the same level (within the duplicate guard's 3 pips). Another level, the
@@ -3749,6 +3854,8 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                     ...ranged,
                 });
                 trace.base_decision = structuredClone(decision);
+                // the day-trend rule (off by default): a proposal against the daily trend is no proposal
+                decision = await this.dropIfAgainstDayTrend(mode, p, decision, trace);
                 // an order waiting from an earlier round has no reason left once the rule stops proposing it
                 if (!dryRun && !demo) {
                     await this.cancelStale(mode, p, symbolId, decision);
@@ -3931,6 +4038,8 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                     st.lastAssist = null;
                 }
             }
+            // ... and it holds for a trade the AI proposed on its own (lead, AI only, the AI engine)
+            decision = await this.dropIfAgainstDayTrend(mode, p, decision, trace);
             st.lastDecision = decision;
 
             // validate decision

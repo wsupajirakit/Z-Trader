@@ -1197,3 +1197,97 @@ in `zTraderService/docs/backtests/2026-12-15-keeping-open-profit.md`.
 
 **Checks.** The replay regression (scalp 2024: 335 fills, +3.7R) and `--manage current` against the
 saved replay of 3 Dec (4,406 orders, no line differs).
+
+## 20. Update of 15 Dec 2026 (afternoon): what a trade review said, and gold
+
+**What the owner asked.** (1) The "Why this trade" dialog of the gold sell closed that morning said
+"Closed by: A trade review" and nothing else: which trigger fired, and what did the AI give as its
+reason? "Put it in the log as well." (2) "Research for real why our gold still always loses, and
+improve it."
+
+**What a review said can now be read in three places** (nothing about trading changed):
+
+- **The dialog.** `GET /api/dashboard/trades/:positionId/why` hands out `reviews`, every trade
+  review stored on the order (`src/trades/trade-why.ts`, `tradeReviews`). "Why this trade" shows one
+  block per review, "Trade review 1 of N": when it was asked, the trigger by name and in words with
+  the figures of that moment, the price, the open result and the best one in R, the stop and target
+  then, the AI's answer with its confidence, the AI's reason in its words, and what was done (done,
+  nothing changed, advise only, or not done and why). A trade a review closed on a server from
+  before this says where the reason is instead (activity feed, Telegram).
+- **The journal.** The `CLOSED` line of a trade a review closed quotes it: `by a trade review (asked
+  because <the trigger in words>; AI 7/10: <its reason>)`. The line is written the moment the
+  broker reports the close, which is before the review record is stored, so the trade manager now
+  writes the review's words on the order (`reviewClose`) together with the mark `reviewCloseAt`,
+  before it sends the close.
+- **The review's own line** in the service log and the activity feed carries the trigger in words
+  and the AI's confidence: `trade review of position <id> (near_stop: the open result is ...):
+  CLOSE (done) — AI 7/10: <reason>`.
+- The trade log's status hint of such a trade says the same in short (`why.review` of a ledger row:
+  the last review that changed the trade).
+- Tests: `test/trade-why.test.js`, `test/trade-journal.test.js`, `test/trade-review.test.js`, a
+  case in `test/e2e/trades-ledger.e2e.test.mts`, `web/src/features/positions/TradeWhyDialog.test.tsx`.
+
+**Why gold loses (addendum S; the dated report is
+`zTraderService/docs/backtests/2026-12-15-why-gold-loses.md`).** Registered before any number;
+gold at both intraday sessions, full replays with `--max-open 4`.
+
+- **The plain result.** Gold has no edge and pays its costs, like the pairs: -0.045R a trade over
+  2018-2024 (1,546 trades), +0.091R in 2025-2026 (383 trades). Its trades end the way the pairs'
+  trades end, and no part of the day drifts in the training years. What differs is the size of a
+  loss: the median gold stop was $4.25 in 2018 and is $34.79 in 2026, and at 0.01 lot that is the
+  money at risk, so a gold trade is one full $30 budget and half of the 2026 gold trades are over
+  it. The rule's live record on gold is three trades.
+- **Eight changes were replayed; seven failed** (five ways to manage the trade, the 20-day trend,
+  the side by session). **The side of the 60-day trend** beat the rule by 70.9R in training
+  (p 0.003) and 18.4R in validation, then made 3.3R less on 2025-2026, the last condition set for
+  it. A fail: **no default of the bot changed.**
+- **The follow-up check (S2)** held: 40, 90, 120 and 250 days are higher than the rule in both
+  periods, and so are the three traded pairs with 60 days (+97.0R, +13.1R). By the rule fixed
+  beforehand the filter was built as a setting that is off.
+- **"Day trend" (off).** `GOLD_DAY_TREND` (`off`, or `XAUUSD=60`, several instruments
+  comma-separated, 5-250 days); `day_trend` of the settings; Bot page, "Day trend", one row per
+  instrument with Off / 40 / 60 / 90 / 120 days and what 60 days did in the replay. With it on, an
+  intraday proposal against the side of the daily close's change is a round without a proposal
+  (before the stale-order check and before the AI is asked), and so is a round in which the daily
+  bars cannot be read; a trade the AI proposes on its own is held to it as well. The daily bars are
+  read from the broker once a day and kept (`GoldBuilderService.dailyBars`). The round's trace
+  carries what was read (`guards.day_trend`). Not part of a risk profile. The domain function
+  (`src/gold/domain/day-trend.ts`) is the one the replay's `--day-trend` runs: with it the replay
+  reproduces the research run of the whole history (1,222 orders, no line differs), and the
+  regression check holds (scalp 2024: 335 fills, +3.7R).
+- **Not done, and why.** Nothing changes the size of a gold loss at the smallest lot. The AI check,
+  the trade review and the companion filter are not in the replay, so none of them was measured on
+  gold.
+- Tests: `test/day-trend.test.js` (the setting as text, the side of the trend, the guard of the
+  round, the kept daily bars, the setting from the dashboard),
+  `web/src/features/bot/DayTrend.test.tsx`.
+
+**The analytics of the Trades page covered one instrument.** The owner's screenshot showed
+"XAUUSD · last 30 days", two trades, a hold of "0m" and exits "other" / "n/a", while trades on the
+pairs had closed in the same period.
+
+- **Cause.** `GoldHistoryService.history` kept only the deals of the instrument selected in the
+  header. The hold time was the close minus a field the broker does not send (`entryTimestamp` of
+  the closing deal), so it was always about zero, and the 4h trend was read at the close instead of
+  the entry. A close by a trade review or by the time exit was shown as "other".
+- **Fix.** `GET /api/dashboard/history` returns every instrument the bot has a profile for
+  (`instrument=all`, the dashboard's default; one key for one instrument), each row under its own
+  instrument, with the sums per instrument (`by_instrument`) next to the totals. The time held runs
+  from the position's opening deal to the close (`null` when it was opened before the period, shown
+  as a dash), the 4h trend is read at the opening time, and `exit_kind` knows `REVIEW` and `TIME`.
+  Closing deals on symbols without a profile are counted (`other_symbol_deals`) and said on the
+  page. The page has an instrument picker (All and each instrument that has a trade), a "By
+  instrument" block, a Symbol column, and the hold as "12h 58m". The rows are built by a pure
+  function (`src/gold/records/history-rows.ts`). `GET /gold/history` (machines) keeps the selected
+  instrument as its default and takes `instrument=all`.
+- Tests: `test/trade-history.test.js`, `web/src/features/history/HistoryView.test.tsx`.
+
+**Checked** (in a copy of the tree): `nest build`, `npm run typecheck`, eslint on the touched
+files, the node tests of the touched parts (day-trend, trade-history, trade-why, trade-journal,
+trade-review, breakout-entry, stale-orders, wait-cap, profile-bundles, intraday-sessions,
+gold-guards), the dashboard and trade-ledger e2e files, and for the web `tsc -b`, eslint, and the
+tests of the history, bot and positions features. **Not run:** the rest of the e2e suite, the full
+web suite, `test:research`.
+
+**After this update the loop is as it was**: nothing here starts or stops it, and no profile, mode,
+instrument or default changed.

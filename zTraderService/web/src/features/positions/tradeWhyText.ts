@@ -10,6 +10,7 @@ const GUARD_LABEL: Record<string, string> = {
   size_cap: 'Size cap for missing data',
   ai_mode_this_round: 'AI mode in that round',
   intraday_session: 'Intraday session of the round',
+  day_trend: 'Daily trend the day-trend rule read',
 };
 
 /** names of the risk settings stored with the order (ConfigSnapshot.risk on the server) */

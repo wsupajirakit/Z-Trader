@@ -98,6 +98,8 @@ export interface RoundTrace {
         ai_mode_this_round?: string;
         /** intraday: the session that traded this minute (its range is the one the rule broke); null = outside every session */
         intraday_session?: string | null;
+        /** the day-trend rule, when it is on for the instrument: "60 days: up" | "60 days: down" | "60 days: not known" */
+        day_trend?: string;
     };
     /** the TA (or Claude engine) decision before any AI layer changed it */
     base_decision: unknown;

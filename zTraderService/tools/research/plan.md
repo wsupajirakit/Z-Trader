@@ -1193,3 +1193,186 @@ no registered comparison uses it.
 - **Decisions.** No rule value changes: the lock at +1R and the trail from +1.5R stay. No new
   cancel rule for waiting orders. Gold is not removed. The trade review is added, on by default,
   labelled unmeasured in the code, in the settings and in the dashboard.
+
+## Addendum S — registered 15 Dec 2026 12:05 +07 (system clock), before any of these numbers was computed
+Reason: the owner (15 Dec, after the gold sell of 14 Dec was closed by a trade review at -0.83R,
+-$25.07): "research for real why our gold still always loses, and improve it". What they see is the
+live record: that trade and a gold buy of 27 Nov (-$248.03 under another risk setting).
+Known before this, so not blind: gold by session, side and year for 2018-2024 (R3: London open
+-0.065R / -0.068R, New York open -0.021R / -0.005R; buys lose at the London open, sells at the New
+York open); the rule on eight blocks of the day (P: none passed on gold); the fix-to-fix flows
+(clockx gold-overnight and gold-day, registered 29 Nov); daily channel breakout and momentum on gold
+(dtrend, tsmom); a wider stop (L); the EMA200(1h) filter (M); management on the four instruments
+pooled at the London open (R1); the published evidence (notes/gold-evidence.md: an opening-range
+breakout study with 225 pre-registered cells on nine futures including gold, none survived costs;
+5-minute technical rules on gold "illusory" out of sample). Never read before: gold's trades by how
+they end, gold by the trend of its daily closes, the management variants on gold alone, and gold by
+side in 2025-2026.
+- S0, descriptions (no pass rule; nothing is decided on them):
+  a. How the rule's gold trades end next to the three pairs (saved full replays K0 and A09,
+     2018-2024, by period): the share stopped on the first stop without having shown +0.5R, the
+     share that showed +1R, the share closed at the target, the mean best open result, the median
+     hours held, and the fills still open at 17:00 New York of their fill day with their mean R.
+  b. Gold's own drift by part of the New York day in the broker's 5-minute bars, per year: the mean
+     log return of Asia (18:05-02:30), the London morning (02:30-08:00) and New York (08:00-16:55),
+     with t over days. Is the flow of the published work (F1-F3) in these bars, and in which years.
+  c. The gold stop of the replay by year, in dollars and as a share of the price, next to the live
+     trade's (the minimum lot is 0.01, so the stop in dollars is the money at risk).
+  d. The live gold trades within reach: the local copy of the ledger and what the owner pasted.
+  e. What the live bot does to a gold trade that the replay does not (read from the code, no
+     statistics): the companion check, the AI check, the risk budget at the minimum lot, the trade
+     review.
+- S1, tests by the full replay: `ta_replay.js --modes intraday --symbols XAUUSD --sessions
+  london,new-york-open --max-open 4`, everything else as the rule trades. Baseline G0 = no option.
+  Before any variant is read, G0 run with `--sessions london` alone must give the gold orders of the
+  K0 file order for order (the new options change nothing when they are absent), and the regression
+  check of the replay must hold (scalp 2024, --scalp-flat off: 335 fills, +3.7R).
+  a. `day-trend-20`, `day-trend-60` (new option `--day-trend XAUUSD=<n>`): a gold break is traded
+     only on the side of the change of the broker's daily close over the last n finished daily bars
+     (a bar is finished 24 hours after its open; no change known = not traded). A break against it
+     is a round without a proposal. Reason: the one filter of this family the nine years supported
+     is the side of the trend (EMA200(1h), addendum M), and gold is among the futures with
+     time-series momentum (F9). 2018-2024; two comparisons.
+  b. The five management variants of R1 on gold alone, both sessions (`--manage ratchet50 |
+     ratchet50-early | near-target | stall-6h | day-flat`): R1 read them pooled over four
+     instruments at the London open only. 2018-2024; five comparisons.
+  c. `with-flow` (new option `--only-side XAUUSD.london=sell,XAUUSD.new-york-open=buy`): at the
+     London open only sells, at the New York open only buys. NOT blind on 2018-2024: the sides are
+     the ones R3 found less bad there. Its judge is therefore one run on 1 Jan 2025 - 27 Nov 2026
+     (the spent years; one run for this one fixed variant, and not blind either: gold's rise in
+     2025-2026 is known and favours buys, so a London open without buys is expected to do badly).
+     The 2018-2024 figures by full replay are reported next to it. One comparison.
+  Compared with G0 as in R1: the R of each UTC fill day under the variant minus under G0, over the
+  days either has a fill; t = mean over its standard error; p one-sided from the normal distribution;
+  training 2018-2022, validation 2023-2024. Pass (a, b): higher than G0 with p < 0.05 in training,
+  higher in validation, and the variant's own mean R above zero in validation. Pass (c): higher than
+  G0 with p < 0.05 on 2025-2026 and its own mean R above zero there. Eight comparisons: with no real
+  effect anywhere, the chance that at least one passes training by luck is 34%, and the validation
+  conditions cut that further; a pass is reported with this number. A variant of (a) or (b) that
+  passes is then run once on 2025-2026 (labelled not blind) and must not be lower than G0 there.
+  Reported for G0 and every variant: fills, the share closed in profit, mean R with its
+  day-clustered t, the sum of R, and the difference with its p; for G0 also 2025 and 2026 by session
+  and side, as a description of spent years.
+- Decisions fixed now. A variant that passes all of its conditions is built into the bot for gold as
+  a setting, on by default, with tests. If none passes, no rule of the bot changes on the strength of
+  this addendum, gold stays the owner's choice as R3 left it, and the owner is told which choices
+  there are with their measured sizes (gold off, gold in one session only), none of them called an
+  improvement that was measured. More green trades is not more profit; a description is not a test.
+
+### Addendum S — results of S0 and S1 (15 Dec 2026 12:14 +07, system clock)
+Checks before any variant was read: the regression (scalp 2024, --scalp-flat off: 335 fills, +3.7R)
+and `--sessions london` without the new options against the K0 file (960 gold orders, no line
+differs). Replays in `.local/research/runs/s/` (run.sh, one .jsonl and one .txt per run,
+gold-why.txt); analysis `tools/replay/gold_why.py`. Two notes on the registration: the daily file
+the replay reads goes back to 1998, so "no change known" never happened; and in S0a the pairs are
+shown at the London open only and gold's New York figures come from G0, because the saved A09 replay
+predates the best-open-result field.
+- **G0, the rule as it trades on gold.** Training -0.048R a trade (n 1,089, t -1.3, -52.7R): London
+  open -0.070R, New York open -0.028R. Validation -0.037R (n 457, t -0.7, -16.8R): -0.068R and
+  -0.008R. By year, both sessions: 2018 -17.7R, 2019 -25.5R, 2020 -3.2R, 2021 -8.2R, 2022 +1.8R,
+  2023 -20.4R, 2024 +5.5R; the spent years (a description) 2025 +7.4R, 2026 +27.3R, together
+  +0.091R a trade (n 383, t +1.4).
+- **S1a, the side of the daily trend.** `day-trend-20`: +41.2R against G0 in training (p 0.046),
+  -8.5R in validation: does not pass. `day-trend-60`: **+70.9R in training (845 days, t +2.80,
+  p 0.003), +18.4R in validation (t +1.18, p 0.119)**; its own mean +0.028R (n 655) and +0.006R
+  (n 278). It passes training and validation. Its registered run on 2025-2026: G0 +34.7R (n 383,
+  +0.091R a trade), the variant +31.4R (n 247, +0.127R a trade), **-3.3R against G0** over 310 days
+  (t -0.24, p 0.594): 2025 +8.2R, 2026 -11.5R; London open -14.9R, New York open +11.6R. The last
+  condition was "not lower than G0 there": it is lower. **It does not pass all of its conditions.**
+  By year it is above G0 in seven of the nine (not 2021, -0.4R, nor 2026).
+- **S1b, management on gold alone.** Against G0 in training / validation: ratchet50 +5.6R (p 0.345)
+  / -4.7R; ratchet50-early -11.2R / +3.0R (64% and 65% of its trades close in profit, at -0.058R
+  and -0.030R a trade); near-target -10.0R / +3.0R; stall-6h 0.0R / +8.2R; day-flat +2.4R / -0.3R.
+  **None passes.**
+- **S1c, with-flow** (London open sells only, New York open buys only; not blind on 2018-2024, where
+  it is +81.0R, p 0.001, and +22.0R, p 0.110, with its own mean +0.051R and +0.033R). Its judge,
+  2025-2026: G0 +0.091R a trade (n 383), with-flow +0.209R (n 198, t +2.3), **+6.7R against G0**
+  over 311 days (t +0.42, p 0.337). **Does not pass** (p < 0.05 was required). The sides it leaves
+  out made -3.9R in those two years (187 trades), against -101R in 2018-2024: the pattern weakened.
+- **S0a, how the trades end.** Gold ends like the pairs. London open, training / validation: stopped
+  on the first stop without having shown +0.5R 36% / 34% (the pairs 30-37%); showed +1R 50% / 46%
+  (48-56%); closed at the target 17% / 19% (16-26%); mean best open result +0.98R (+0.96R to
+  +1.12R); held 5 hours (median). At the New York open gold is held 14 hours (median) and 61% / 60%
+  of the fills are still open at 17:00 New York, those at +0.157R / +0.169R.
+- **S0b, gold by part of the day** (mean log return a day, basis points). 2018-2022: Asia +0.19
+  (t 0.2), London morning +0.02 (t 0.0), New York +0.29 (t 0.2): no drift in any part. 2023-2024:
+  Asia +4.21 (t 2.8), London morning +1.03, New York +0.16. 2025-2026: Asia +3.90, London morning
+  +2.48, New York -4.72 (t -1.1; the New York hours of 2026 sum to -36%). The flow of the published
+  work is not in 2018-2022 and no period has a falling London morning: the loss of the buys at the
+  London open is not a drift of the session.
+- **S0c, the stop.** Median gold stop by year: $4.25 (2018), $4.37, $9.80, $8.10, $8.45, $7.77,
+  $10.35 (2024), $17.68 (2025), $34.79 (2026, 90th percentile $53.72); 0.34% of the price in 2018,
+  0.78% in 2026. At the minimum lot of 0.01 that is the money at risk.
+- **S0d, the live record.** The local copy of the ledger has 20 gold trades (6 Aug - 27 Nov 2026):
+  7 in profit, net -$707.35. Eighteen have no order record of the bot (lots up to 1.00; two buys of
+  26 Aug lost $736.13 and $790.07). The bot's own: a sell of 30 Oct, +$9.60, and a buy of 27 Nov,
+  -$248.03 (0.06 lot, stopped). On the server: the sell of 14 Dec, closed by a trade review at
+  -0.83R, -$25.07. Three trades of the rule carry no inference.
+- **S0e, what the live bot does to gold that the replay does not** (read from the code): the
+  companion check (DXY, US 10-year, VIX, USDJPY: a veto at a score of -2 against the side, half size
+  and one point less at -1); the AI check; the risk budget (gold cannot go below 0.01 lot, so at a
+  $30 budget with the 1.2 tolerance a gold trade whose stop is over $36 is skipped, about half of
+  the 2026 fills, and one that is taken risks its whole stop in dollars); the trade review. None of
+  the four is measured.
+- **Decision, as fixed beforehand.** Nothing passed all of its conditions: no rule of the bot
+  changes on the strength of S1, and gold stays the owner's choice.
+
+### Addendum S2 — registered 15 Dec 2026 12:15 +07 (system clock), after S1 was read and before any of these runs
+Reason: `day-trend-60` passed training and validation and failed its last condition by 3.3R. Two
+things tell whether it is a property of trading on the side of the daily trend or one lucky lookback
+on one instrument. Neither can change the decision of S1; 2025-2026 is not read here.
+- S2a, the lookback (gold, 2018-2024, as S1): `--day-trend XAUUSD=<n>` for n = 40, 90, 120 and 250,
+  each against G0 by fill day. A description: the variant stays 60 whatever these say.
+- S2b, other instruments (2018-2024, `--sessions london,new-york-open --max-open 4`): the three
+  traded pairs (EURUSD, GBPUSD, USDJPY) with and without `--day-trend <pair>=60` on each, and the
+  seven untuned pairs (AUDUSD, NZDUSD, USDCAD, USDCHF, EURGBP, EURJPY, GBPJPY, cloned as in addendum
+  P) the same way. Against their own baseline by fill day, pooled and per instrument.
+- What S2 decides, fixed now: only whether the filter is built as a setting that is **off by
+  default** (a choice for the owner, labelled with these numbers and with the failed condition of
+  S1). It is built if (i) at least three of the four other lookbacks are higher than G0 in both
+  periods and (ii) the three traded pairs pooled are not lower than their baseline in both periods.
+  The untuned pairs are reported and are not part of the condition. Otherwise the filter is
+  reported and not built.
+
+### Addendum S2 — results (15 Dec 2026 12:25 +07, system clock)
+Runs in `.local/research/runs/s/` (run2.sh; day-trend-40/90/120/250, pairs-g0, pairs-trend-60,
+untuned-g0, untuned-trend-60), the same analysis (`gold_why.py`, sections S2a and S2b).
+- **S2a, the lookback on gold.** Against G0 in training / validation: 40 days +53.6R (p 0.017) /
+  +5.4R; 60 days +70.9R (p 0.003) / +18.4R; 90 days +63.0R (p 0.007) / +21.3R (p 0.089); 120 days
+  +55.2R (p 0.021) / +33.4R (p 0.016); 250 days +47.5R (p 0.045) / +13.0R. **All four other
+  lookbacks are higher than G0 in both periods**; only 20 days is not (validation -8.5R). The
+  variant's own mean stays near zero at every lookback (-0.041R to +0.062R in validation).
+- **S2b, the three traded pairs** (60 days on each, both sessions): pooled +97.0R against their
+  baseline in training (1,197 days, t +2.09, p 0.018) and +13.1R in validation (p 0.351); a trade
+  makes +0.039R instead of -0.006R, and +0.084R instead of +0.037R. EURUSD +50.0R / +3.7R, GBPUSD
+  +34.7R / +23.8R, USDJPY +12.2R / -14.4R. **Not lower in either period.**
+- **The seven untuned pairs** (reported, not part of the condition): pooled +76.5R (p 0.195) and
+  +106.0R (p 0.028), but a trade makes -0.048R instead of -0.036R and -0.106R instead of -0.092R.
+  There the filter picks no better trades: it takes 44% of them away from a rule that loses, so
+  less is lost. On gold and on the three traded pairs the mean of a trade rises as well.
+- **Decision, as fixed beforehand.** Both conditions hold, so the filter is built as a setting,
+  **off by default** (`GOLD_DAY_TREND`, e.g. `XAUUSD=60`): the owner's choice. What stands against
+  switching it on is the last condition of S1 (2025-2026: 3.3R less than the rule on gold, with a
+  higher mean and a third fewer trades); what stands for it is training, validation, four other
+  lookbacks and the three pairs. It takes four trades in ten away and what is left makes about
+  zero on gold: it removes a loss, it is not an edge. Nothing else of the bot changes.
+
+### Addendum S — what was built (15 Dec 2026 12:44 +07, system clock)
+- **The setting.** `GOLD_DAY_TREND` (`off` by default; `XAUUSD=60`, several instruments
+  comma-separated, 5-250 days), `day_trend` of the settings, "Day trend" on the Bot page. It is the
+  rule of S1a/S2 as registered: an intraday proposal is traded only on the side of the change of
+  the daily close over that many finished daily bars; the other side, a change of zero, and a trend
+  that is not known (too few bars, or the broker did not answer) are a round without a proposal.
+  Not part of a risk profile; no profile, mode, instrument or default changed.
+- **One function for the bot and the replay.** `src/gold/domain/day-trend.ts` (`dayTrendSide`) is
+  what `ta_replay.js --day-trend` now calls; as in the bot it holds for intraday only. Checked
+  before anything else was written down: the replay of gold's whole history with
+  `--day-trend XAUUSD=60` against `day-trend-60-full.jsonl` of S1 (1,222 orders, the files are
+  identical, and so is the printed report), and the regression (scalp 2024, `--scalp-flat off`:
+  335 fills, +3.7R).
+- **What the bot does that the replay does not.** The bot reads the daily bars from the broker and
+  keeps them until the running bar ends (at most six hours); the replay reads the daily file. A
+  round in which the broker gives no daily bars is not traded, which the replay never meets. The AI
+  check runs after the filter in the bot and is not in the replay.
+- **No new comparison was run for this.** The count of registered comparisons stays as it was after
+  S2.

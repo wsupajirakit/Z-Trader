@@ -419,6 +419,11 @@ export interface BotSettings {
   ai_gate: AiGate;
   /** trade review: the AI is asked about an open trade or a waiting order when a trigger fires (absent on an older service) */
   trade_review?: TradeReviewState;
+  /**
+   * day trend: "off", or instruments whose intraday breaks are traded on the side of the daily
+   * trend only, each with its lookback in days ("XAUUSD=60"). Absent on an older service.
+   */
+  day_trend?: string;
   ai_max_calls_per_day: number;
   ai_max_calls_per_month?: number;
   ai_calls: AiCallUsage;
@@ -469,6 +474,8 @@ export type SettingsUpdate = RiskSettingsUpdate &
   AiSettingsUpdate & {
     trade_review?: TradeReviewMode;
     trade_review_max_per_day?: number;
+    /** "off" or a list like "XAUUSD=60" (5-250 days) */
+    day_trend?: string;
   };
 
 export interface AiModel {

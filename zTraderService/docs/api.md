@@ -218,6 +218,18 @@ is stored on the order record (`reviews`) and shown per trade in the dashboard's
 ledger, and the journal's `CLOSED` line quotes the trigger and the AI's reason (stored on the order as
 `reviewClose` before the close goes out).
 
+**Day trend.** `GET /api/dashboard/settings` reports `day_trend`: `"off"`, or the instruments that have the rule
+on with their lookback in days (`"XAUUSD=60,EURUSD=90"`). With it on for an instrument, an intraday proposal is
+traded only on the side the daily close has moved over that many finished daily bars; the other side is a round
+without a proposal, and so is a round in which the daily bars cannot be read (`src/gold/domain/day-trend.ts`).
+The round's trace carries what was read (`guards.day_trend`: `"60 days: up"`). It is off by default and not part
+of a profile: applying a profile leaves it as it is. What the replay says for and against it:
+[strategy-research.md](strategy-research.md), addendum S.
+
+| Field | Value | Meaning |
+|---|---|---|
+| `day_trend` | `off`, or a list like `XAUUSD=60` | an instrument of the bot and 5–250 days each, comma-separated; the whole list is replaced. Anything else is refused and nothing changes |
+
 Every review is stored in the `reviews` list of its order record (trigger, price, open and best result in R, the
 stop and target the trade had, the answer, whether it was applied). A position a review closed has
 `closeReason: "REVIEW"` in the trade ledger. What the reviews do to the result is unmeasured

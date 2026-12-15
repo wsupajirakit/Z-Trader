@@ -197,6 +197,12 @@ export class GoldBuilderService {
 
     // ---------------- main symbol from cTrader ----------------
 
+    /** the last `nBars` daily bars of an instrument from the broker, oldest first (the day-trend rule reads them) */
+    async dailyBars(profile: InstrumentProfile, nBars: number): Promise<Bar[]> {
+        const symbolId = await this.instrumentService.resolveSymbolId(profile);
+        return this.fetchCtraderBars(symbolId, '1d', nBars);
+    }
+
     private async fetchCtraderBars(symbolId: number, tf: string, nBars: number): Promise<Bar[]> {
         if (!this.ctraderService.isAuthorized) throw new Error('cTrader not authorized');
         const periodMs = INTERVAL_MS[tf];
