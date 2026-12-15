@@ -1,4 +1,4 @@
-import type { TradeWhyBrief } from '../../api/types';
+import type { TradeWhyBrief, TradeWhyReview } from '../../api/types';
 
 /** names of what a guard read in the round (RoundTrace.guards on the server) */
 const GUARD_LABEL: Record<string, string> = {
@@ -52,4 +52,62 @@ export function whyLine(w: TradeWhyBrief | null | undefined): string | null {
     w.reason,
   ].filter((p): p is string => !!p);
   return parts.length ? parts.join(' · ') : null;
+}
+
+/** names of the triggers of a trade review (REVIEW_LIMITS in src/gold/domain/trade-review.ts on the server) */
+const TRIGGER_LABEL: Record<string, string> = {
+  near_stop: 'Close to its stop',
+  weekend: 'Friday, before the weekend close',
+  day_end: 'End of the New York day',
+  near_target: 'Close to its target',
+  gave_back: 'Gave back half of its best open profit',
+  profit_1r: 'First time at +1R',
+  stalled: 'No progress since the fill',
+  opposite_signal: 'The rule proposed the other side',
+  target_first: 'The market reached the target before the order filled',
+  about_to_fill: 'About to fill, long after the setup was found',
+  session_change: 'The session changed while the order waited',
+};
+
+export const triggerLabel = (key: string | null | undefined) =>
+  key ? (TRIGGER_LABEL[key] ?? plain(key)) : null;
+
+const r = (v: number | null) =>
+  v == null ? null : `${v >= 0 ? '+' : ''}${v.toFixed(2)}R`;
+
+/** "-0.83R (best so far +0.12R)" */
+export function reviewResult(v: TradeWhyReview): string | null {
+  const now = r(v.open_r);
+  if (!now) return null;
+  const best = r(v.best_r);
+  return best ? `${now} (best so far ${best})` : now;
+}
+
+/** what was done with the AI's answer, in words */
+export function reviewOutcome(v: TradeWhyReview): string {
+  if (v.action === 'HOLD' || v.action === 'KEEP')
+    return v.note ? `Nothing was changed: ${v.note}` : 'Nothing was changed';
+  if (v.applied)
+    return v.action === 'CLOSE'
+      ? 'Done: the bot closed the position at market'
+      : v.action === 'CANCEL'
+        ? 'Done: the bot cancelled the waiting order'
+        : 'Done: the bot moved the stop';
+  if (v.mode === 'advise')
+    return 'Nothing was changed: trade review was set to "advise", which only records the answer';
+  return `Not done: ${v.note ?? 'the reason was not stored'}`;
+}
+
+/** the status hint of a trade a review closed: the trigger in words and the AI's reason */
+export function reviewHint(w: TradeWhyBrief | null | undefined): string | null {
+  const v = w?.review;
+  if (!v || (!v.why && !v.reason)) return null;
+  return [
+    v.why ? `asked because ${v.why}` : null,
+    v.reason
+      ? `AI${v.confidence == null ? '' : ` ${String(v.confidence)}/10`}: ${v.reason}`
+      : null,
+  ]
+    .filter((x): x is string => !!x)
+    .join('; ');
 }

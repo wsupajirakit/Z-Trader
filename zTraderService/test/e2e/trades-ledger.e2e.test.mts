@@ -274,6 +274,77 @@ describe('trade ledger', () => {
         await orders.deleteMany({});
     });
 
+    it('a trade a review closed says which trigger fired and what the AI answered: journal, trade list and "why"', async () => {
+        const orders = conn.model('Order', OrderSchema);
+        const closedAt = Number(XAU_CLOSE_TP.deal.executionTimestamp);
+        const why = 'the open result is -0.83R, 0.17R from the first stop, which has not been moved';
+        const reason = 'The break has failed: price is back inside the range';
+        await orders.deleteMany({});
+        await trades.deleteMany({});
+        journal.length = 0;
+        // the record as the trade manager leaves it: the mark and the review's words go on before the close is sent
+        await orders.create({
+            uuid: 'gold-intraday-said',
+            symbol: 'XAUUSD',
+            volume: 0.02,
+            orderType: 'STOP',
+            side: 'SELL',
+            strategy: 'GOLD_AI',
+            mode: 'INTRADAY',
+            playbookRef: 'intraday #2',
+            stopLoss: 3993.68,
+            takeProfit: 3984.68,
+            positionId: 691427255,
+            reviewCloseAt: new Date(closedAt - 800),
+            reviewClose: { why, confidence: 7, reason },
+        });
+        await ledger.onExecution({ ...XAU_OPEN, order: { ...XAU_OPEN.order, clientOrderId: 'gold-intraday-said' } });
+        await ledger.onExecution({ ...XAU_CLOSE_TP, order: { orderType: 1, closingOrder: true } });
+        const closed = journal.find((j) => j.message.startsWith('CLOSED'));
+        assert.ok(closed, 'the close wrote its journal line');
+        assert.ok(
+            closed.message.startsWith(
+                `CLOSED XAUUSD SELL 0.02 lot at 3984.64 by a trade review (asked because ${why}; AI 7/10: ${reason}) · entry 3989.68`,
+            ),
+            closed.message,
+        );
+
+        // the review itself is stored a moment later (OrdersService.addReview): the list and the dialog read it
+        const review = {
+            at: new Date(closedAt - 900).toISOString(),
+            kind: 'position',
+            trigger: 'near_stop',
+            key: 'near_stop',
+            why,
+            mode: 'act',
+            price: 3993.0,
+            open_r: -0.83,
+            best_r: 0.12,
+            stop: 3993.68,
+            target: 3984.68,
+            action: 'CLOSE',
+            new_stop: null,
+            confidence: 7,
+            reason,
+            applied: true,
+            note: null,
+        };
+        await orders.updateOne({ uuid: 'gold-intraday-said' }, { $push: { reviews: review } });
+        const row = (await ledger.list({ status: 'all' })).trades.find(
+            (t: { positionId: number }) => t.positionId === 691427255,
+        );
+        assert.equal(row.closeReason, 'REVIEW');
+        assert.deepEqual(row.why.review, { trigger: 'near_stop', why, action: 'CLOSE', confidence: 7, reason });
+        const full = await ledger.why(691427255);
+        assert.equal(full.reviews.length, 1);
+        assert.equal(full.reviews[0].why, why);
+        assert.equal(full.reviews[0].reason, reason);
+        assert.equal(full.reviews[0].applied, true);
+        await orders.deleteMany({});
+        await trades.deleteMany({});
+        journal.length = 0;
+    });
+
     it('writes one journal line when a trade opens and one when it closes, with the rule and the session', async () => {
         const orders = conn.model('Order', OrderSchema);
         await orders.deleteMany({});

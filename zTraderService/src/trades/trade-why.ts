@@ -6,6 +6,9 @@
  * Nothing is computed here: every field is what was stored at the time (Order.context is the
  * RoundTrace of src/gold/records/round-context.ts). A field the record does not have is null, so an
  * order from before a field existed still reads.
+ *
+ * It also hands out what happened after the order went out: every trade review of it (which trigger
+ * fired, what the AI answered and why, what was done), as stored by the trade manager.
  */
 
 import { describeSession } from '../gold/domain/intraday-sessions';
@@ -15,6 +18,45 @@ type Rec = Record<string, unknown>;
 const obj = (v: unknown): Rec | null => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Rec) : null);
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v : null);
 const numOrNull = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+
+/** one trade review of the order, as the trade manager stored it (src/gold/domain/trade-review.ts) */
+export interface TradeWhyReview {
+    at: string | null;
+    /** 'position' = the trade was running, 'order' = it was still waiting to fill */
+    kind: string | null;
+    /** the trigger that fired, e.g. near_stop, gave_back, day_end */
+    trigger: string | null;
+    /** the trigger in words, with the figures of that moment */
+    why: string | null;
+    /** the setting the review ran under: 'advise' = nothing was changed */
+    mode: string | null;
+    price: number | null;
+    /** the open result and the best one so far, in R of the first stop */
+    open_r: number | null;
+    best_r: number | null;
+    /** the stop and target the trade had when the AI was asked */
+    stop: number | null;
+    target: number | null;
+    /** the answer after the checks: HOLD / TIGHTEN / CLOSE for a position, KEEP / CANCEL for a waiting order */
+    action: string | null;
+    new_stop: number | null;
+    confidence: number | null;
+    /** the AI's reason, in its words */
+    reason: string | null;
+    /** true = the broker was told to do it and did */
+    applied: boolean;
+    /** why an answer was not followed, or what went wrong */
+    note: string | null;
+}
+
+/** a review in short: the trigger in words, the answer and the AI's reason */
+export interface TradeReviewBrief {
+    trigger: string | null;
+    why: string | null;
+    action: string | null;
+    confidence: number | null;
+    reason: string | null;
+}
 
 export interface TradeWhy {
     /** false = no order record of the bot: opened by hand, by another program, or before records were kept */
@@ -90,6 +132,8 @@ export interface TradeWhy {
     };
     /** the archive file of the round: the bars and indicators the decision was made on */
     archive_file: string | null;
+    /** every trade review of this order, oldest first; empty = the AI was never asked about it after it was sent */
+    reviews: TradeWhyReview[];
 }
 
 /** a position without an order record of the bot */
@@ -127,6 +171,7 @@ export const NOT_RECORDED: TradeWhy = {
         risk: null,
     },
     archive_file: null,
+    reviews: [],
 };
 
 /** the short form shown in the trade list */
@@ -137,6 +182,49 @@ export interface TradeWhyBrief {
     ai_verdict: string | null;
     /** the intraday session the trade was opened in, by name; null = none stored */
     session: string | null;
+    /** the last trade review that changed the trade (closed it, moved its stop, cancelled it); null = none did */
+    review: TradeReviewBrief | null;
+}
+
+/** the reviews stored on an order record, oldest first; a record from before reviews existed has none */
+export function tradeReviews(order: unknown): TradeWhyReview[] {
+    const list = obj(order)?.reviews;
+    if (!Array.isArray(list)) return [];
+    return list
+        .map((v) => obj(v))
+        .filter((r): r is Rec => !!r)
+        .map((r) => ({
+            at: r.at instanceof Date ? r.at.toISOString() : str(r.at),
+            kind: str(r.kind),
+            trigger: str(r.trigger),
+            why: str(r.why),
+            mode: str(r.mode),
+            price: numOrNull(r.price),
+            open_r: numOrNull(r.open_r),
+            best_r: numOrNull(r.best_r),
+            stop: numOrNull(r.stop),
+            target: numOrNull(r.target),
+            action: str(r.action),
+            new_stop: numOrNull(r.new_stop),
+            confidence: numOrNull(r.confidence),
+            reason: str(r.reason),
+            applied: r.applied === true,
+            note: str(r.note),
+        }));
+}
+
+const briefOf = (r: TradeWhyReview): TradeReviewBrief => ({
+    trigger: r.trigger,
+    why: r.why,
+    action: r.action,
+    confidence: r.confidence,
+    reason: r.reason,
+});
+
+/** the last review that changed the trade, in short */
+export function lastAppliedReview(order: unknown): TradeReviewBrief | null {
+    const done = tradeReviews(order).filter((r) => r.applied);
+    return done.length ? briefOf(done[done.length - 1]) : null;
 }
 
 export function tradeWhyBrief(order: unknown): TradeWhyBrief | null {
@@ -149,6 +237,7 @@ export function tradeWhyBrief(order: unknown): TradeWhyBrief | null {
         reason: str(o.reason),
         ai_verdict: str(ai?.verdict),
         session: describeSession(obj(obj(o.context)?.guards)?.intraday_session)?.name ?? null,
+        review: lastAppliedReview(o),
     };
 }
 
@@ -231,5 +320,6 @@ export function tradeWhy(order: unknown): TradeWhy {
             risk: obj(config?.risk),
         },
         archive_file: str(o.archiveFile),
+        reviews: tradeReviews(o),
     };
 }

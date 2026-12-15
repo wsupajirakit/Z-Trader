@@ -2355,7 +2355,10 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
               : review.mode === 'advise'
                 ? ' (advise: nothing was changed)'
                 : ` (not done: ${review.note ?? 'unknown'})`;
-        const line = `trade review of ${id} (${review.trigger}): ${what}${outcome} — ${review.reason}`;
+        // the trigger by name and in words, the answer, what was done, and the AI's reason in its words
+        const line =
+            `trade review of ${id} (${review.trigger}: ${review.why}): ${what}${outcome} — ` +
+            `AI${review.confidence == null ? '' : ` ${review.confidence}/10`}: ${review.reason}`;
         this.logger.log(`[${p.key}/${mode}] ${line}`);
         this.activity?.push(acted ? 'ok' : 'info', line, `${p.key}/${mode}`);
         if (uuid) {
@@ -2479,7 +2482,13 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                         review.applied = true;
                     } else {
                         // the trade ledger reads this mark to label the close REVIEW instead of MANUAL
-                        if (o.uuid) await this.ordersService.attachMeta(o.uuid, { reviewCloseAt: new Date(now) });
+                        // and what the review said, so that the journal's CLOSED line can quote it
+                        if (o.uuid) {
+                            await this.ordersService.attachMeta(o.uuid, {
+                                reviewCloseAt: new Date(now),
+                                reviewClose: { why: review.why, confidence: review.confidence, reason: review.reason },
+                            });
+                        }
                         await this.ctraderService.closePosition(a.pid, num(a.pos.tradeData?.volume));
                         this.posMgr.delete(a.pid);
                         review.applied = true;

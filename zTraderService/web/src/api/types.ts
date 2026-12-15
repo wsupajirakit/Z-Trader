@@ -610,6 +610,38 @@ export interface TradeWhyBrief {
   ai_verdict: string | null;
   /** the intraday session it was opened in, by name ("New York open"); absent on older servers */
   session?: string | null;
+  /** the last trade review that changed the trade (closed it, moved its stop); null = none, absent on older servers */
+  review?: {
+    trigger: string | null;
+    why: string | null;
+    action: string | null;
+    confidence: number | null;
+    reason: string | null;
+  } | null;
+}
+
+/** one trade review of an order: which trigger fired, what the AI answered, what was done */
+export interface TradeWhyReview {
+  at: string | null;
+  /** 'position' = the trade was running, 'order' = it was still waiting to fill */
+  kind: string | null;
+  trigger: string | null;
+  /** the trigger in words, with the figures of that moment */
+  why: string | null;
+  /** the setting the review ran under: 'advise' = nothing was changed */
+  mode: string | null;
+  price: number | null;
+  open_r: number | null;
+  best_r: number | null;
+  stop: number | null;
+  target: number | null;
+  /** HOLD / TIGHTEN / CLOSE for a running trade, KEEP / CANCEL for a waiting order */
+  action: string | null;
+  new_stop: number | null;
+  confidence: number | null;
+  reason: string | null;
+  applied: boolean;
+  note: string | null;
 }
 
 /** GET /dashboard/trades/:positionId/why — everything the bot stored when it sent the order */
@@ -685,6 +717,8 @@ export interface TradeWhy {
     risk: Record<string, unknown> | null;
   };
   archive_file: string | null;
+  /** every trade review of the order, oldest first; absent on older servers */
+  reviews?: TradeWhyReview[];
 }
 
 export interface LedgerResponse {

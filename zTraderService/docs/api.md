@@ -167,8 +167,8 @@ These are the same handlers that used to live under `/ui/api/*`. Only the prefix
 | GET | `/api/dashboard/archive/:mode/:file?full=1` | viewer | |
 | GET | `/api/dashboard/positions` | viewer | |
 | GET | `/api/dashboard/history?days=` | viewer | 1–365 |
-| GET | `/api/dashboard/trades?status=&limit=&before=` | viewer | the trade ledger, every instrument, newest first; each row has `stopLoss`, `takeProfit` and `why` (`playbook`, `confidence`, `reason`, `ai_verdict`, `session` = the intraday session by name) or `null` when the bot has no order for the position |
-| GET | `/api/dashboard/trades/:positionId/why` | viewer | everything stored when the order was sent: `session` (the intraday session: `key`, `name`, `entries`, `range`; `null` = none stored), `decided` (rule, score, reason, summary, invalidation, levels), `rule` (the rule's proposal before the AI), `ai` (its answer, `null` = not asked), `sizing`, `guards`, `settings`, `archive_file`; `recorded: false` when there is no order record |
+| GET | `/api/dashboard/trades?status=&limit=&before=` | viewer | the trade ledger, every instrument, newest first; each row has `stopLoss`, `takeProfit` and `why` (`playbook`, `confidence`, `reason`, `ai_verdict`, `session` = the intraday session by name, `review` = the last trade review that changed the trade: `trigger`, `why`, `action`, `confidence`, `reason`; `null` = none did) or `null` when the bot has no order for the position |
+| GET | `/api/dashboard/trades/:positionId/why` | viewer | everything stored when the order was sent: `session` (the intraday session: `key`, `name`, `entries`, `range`; `null` = none stored), `decided` (rule, score, reason, summary, invalidation, levels), `rule` (the rule's proposal before the AI), `ai` (its answer, `null` = not asked), `sizing`, `guards`, `settings`, `archive_file`, and `reviews` (every trade review of the order, oldest first: `at`, `kind`, `trigger`, `why` = the trigger in words, `mode`, `price`, `open_r`, `best_r`, `stop`, `target`, `action`, `new_stop`, `confidence`, `reason` = the AI's reason, `applied`, `note`; `[]` = the AI was never asked about it after it was sent); `recorded: false` when there is no order record |
 | GET | `/api/dashboard/ai/models` | viewer | Gemini + Claude models with the AI modes each can serve |
 | GET | `/api/dashboard/account` | viewer | `{ available, accountId, mode, balance, currency, leverage }` |
 | POST | `/api/dashboard/instrument` | operator | `{ symbol }` |
@@ -210,6 +210,13 @@ answer. It is not part of a profile: applying a profile leaves it as it is.
 |---|---|---|
 | `trade_review` | `off`, `advise`, `act` | `advise` records the answer and sends it to Telegram with nothing changed; `act` (the default) applies it |
 | `trade_review_max_per_day` | 0–1000 | reviews a UTC day may spend (default 8); 0 = no cap a day. A review counts against `ai_max_calls_per_month`, not against `ai_max_calls_per_day` |
+
+Where a review can be read afterwards: each one is a line in the service log and the activity feed
+(`trade review of position <id> (<trigger>: <the trigger in words>): <answer> (done) — AI <n>/10: <its reason>`),
+is stored on the order record (`reviews`) and shown per trade in the dashboard's "Why this trade" dialog
+(`GET /api/dashboard/trades/:positionId/why`, `reviews`). A close a review made is labelled `REVIEW` in the
+ledger, and the journal's `CLOSED` line quotes the trigger and the AI's reason (stored on the order as
+`reviewClose` before the close goes out).
 
 Every review is stored in the `reviews` list of its order record (trigger, price, open and best result in R, the
 stop and target the trade had, the answer, whether it was applied). A position a review closed has

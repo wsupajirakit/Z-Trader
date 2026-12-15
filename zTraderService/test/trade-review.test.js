@@ -540,10 +540,18 @@ test('CLOSE: the position is closed whole and its order is marked for the ledger
     assert.deepEqual(calls.closed, [{ id: POS_ID, volume: 6900000 }]);
     assert.equal(calls.marked[0].uuid, 'gold-intraday-abc');
     assert.equal(calls.marked[0].meta.reviewCloseAt.getTime(), NOW);
+    // what the review said is on the order before the close goes out: the journal's CLOSED line quotes it
+    assert.match(calls.marked[0].meta.reviewClose.why, /^the open result is -0\.72R/);
+    assert.equal(calls.marked[0].meta.reviewClose.reason, calls.reviews[0].reason);
+    assert.equal(calls.marked[0].meta.reviewClose.confidence, calls.reviews[0].confidence);
     assert.equal(calls.reviews[0].action, 'CLOSE');
     assert.equal(calls.reviews[0].applied, true);
     assert.equal(o.posMgr.has(POS_ID), false);
     assert.match(calls.told[0], /trade review of position 501: CLOSE \(done\)/);
+    // the log and the activity feed: the trigger by name and in words, the answer, the AI's reason
+    const said = calls.said.find((x) => /trade review of position 501/.test(x.message));
+    assert.match(said.message, /^trade review of position 501 \(near_stop: the open result is -0\.72R[^)]*\): CLOSE \(done\) — AI \d+\/10: /);
+    assert.ok(said.message.endsWith(calls.reviews[0].reason));
 });
 
 test('HOLD: nothing is sent to the broker, nothing to Telegram; the answer is still on record', async (t) => {

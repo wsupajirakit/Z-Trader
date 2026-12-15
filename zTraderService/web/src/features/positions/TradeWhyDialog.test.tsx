@@ -4,7 +4,7 @@ import type { LedgerTrade, TradeWhy } from '../../api/types';
 import { stubFetch } from '../../test/fetchStub';
 import { renderCard } from '../../test/renderWithProviders';
 import { TradeWhyDialog } from './TradeWhyDialog';
-import { whyLine } from './tradeWhyText';
+import { reviewHint, whyLine } from './tradeWhyText';
 
 const TRADE: LedgerTrade = {
   positionId: 42,
@@ -199,6 +199,182 @@ describe('why a trade was opened', () => {
     expect(
       went.getByText(/net \(gross .*commission .*swap/),
     ).toBeInTheDocument();
+  });
+
+  it('a trade a review closed says which trigger fired, what the AI answered and why, and what was done', async () => {
+    const asked = {
+      kind: 'position',
+      mode: 'act',
+      best_r: 0.12,
+      stop: 1.08748,
+      target: 1.08279,
+      new_stop: null,
+      note: null,
+    };
+    stubFetch({
+      'GET /api/dashboard/trades/42/why': {
+        ...WHY,
+        reviews: [
+          {
+            ...asked,
+            at: '2026-12-08T12:10:00.000Z',
+            trigger: 'stalled',
+            why: '6 hours after the fill the trade has not shown +1R (open result -0.41R, best +0.12R)',
+            price: 1.08647,
+            open_r: -0.41,
+            action: 'HOLD',
+            confidence: 6,
+            reason: 'The range still holds below the level',
+            applied: false,
+          },
+          {
+            ...asked,
+            at: '2026-12-08T14:46:30.000Z',
+            trigger: 'near_stop',
+            why: 'the open result is -0.83R, 0.17R from the first stop, which has not been moved',
+            price: 1.08719,
+            open_r: -0.83,
+            action: 'CLOSE',
+            confidence: 7,
+            reason: 'The break has failed: price is back inside the range',
+            applied: true,
+          },
+        ],
+      } satisfies TradeWhy,
+    });
+    renderCard(
+      <TradeWhyDialog
+        trade={{
+          ...TRADE,
+          status: 'CLOSED',
+          closedAt: '2026-12-08T14:46:35.000Z',
+          closePrice: 1.08719,
+          closeReason: 'REVIEW',
+          netUsd: -10.1,
+        }}
+        onClose={() => undefined}
+      />,
+    );
+    const dialog = await screen.findByRole('dialog');
+    const last = within(
+      await within(dialog).findByRole('region', {
+        name: 'Trade review 2 of 2',
+      }),
+    );
+    expect(last.getByText('Close to its stop')).toBeInTheDocument();
+    expect(
+      last.getByText(
+        'the open result is -0.83R, 0.17R from the first stop, which has not been moved',
+      ),
+    ).toBeInTheDocument();
+    expect(last.getByText('-0.83R (best so far +0.12R)')).toBeInTheDocument();
+    expect(
+      last.getByText('CLOSE (its confidence 7 of 10)'),
+    ).toBeInTheDocument();
+    expect(
+      last.getByText('The break has failed: price is back inside the range'),
+    ).toBeInTheDocument();
+    expect(
+      last.getByText('Done: the bot closed the position at market'),
+    ).toBeInTheDocument();
+    // the earlier review that left the trade alone is there too
+    const first = within(
+      within(dialog).getByRole('region', { name: 'Trade review 1 of 2' }),
+    );
+    expect(first.getByText('No progress since the fill')).toBeInTheDocument();
+    expect(
+      first.getByText('HOLD (its confidence 6 of 10)'),
+    ).toBeInTheDocument();
+    expect(first.getByText('Nothing was changed')).toBeInTheDocument();
+  });
+
+  it('an answer that was not carried out says why; an older server without the list says where to look', async () => {
+    const review = {
+      at: '2026-12-08T14:46:30.000Z',
+      kind: 'position',
+      trigger: 'gave_back',
+      why: 'the trade showed +0.80R and is back at +0.38R: half of its best open profit is gone (stop -1.00R)',
+      mode: 'advise',
+      price: 1.08512,
+      open_r: 0.38,
+      best_r: 0.8,
+      stop: 1.08748,
+      target: 1.08279,
+      action: 'TIGHTEN',
+      new_stop: 1.0856,
+      confidence: 8,
+      reason: 'A lower high on the 15m',
+      applied: false,
+      note: null,
+    };
+    const first = open({ ...WHY, reviews: [review] });
+    const block = within(
+      await screen.findByRole('region', { name: 'Trade review 1 of 1' }),
+    );
+    expect(
+      block.getByText('TIGHTEN the stop to 1.08560 (its confidence 8 of 10)'),
+    ).toBeInTheDocument();
+    expect(
+      block.getByText(/trade review was set to "advise"/),
+    ).toBeInTheDocument();
+    first.unmount();
+
+    const second = open({
+      ...WHY,
+      reviews: [
+        {
+          ...review,
+          mode: 'act',
+          note: 'the stop is at 1.08540 by now, past the proposed one',
+        },
+      ],
+    });
+    expect(
+      await screen.findByText(
+        'Not done: the stop is at 1.08540 by now, past the proposed one',
+      ),
+    ).toBeInTheDocument();
+    second.unmount();
+
+    // a server from before the list existed: the close is named, and the dialog says where the reason is
+    stubFetch({ 'GET /api/dashboard/trades/42/why': WHY });
+    renderCard(
+      <TradeWhyDialog
+        trade={{ ...TRADE, status: 'CLOSED', closeReason: 'REVIEW' }}
+        onClose={() => undefined}
+      />,
+    );
+    expect(
+      await screen.findByText(
+        /The record of the review that closed this trade is not stored/,
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it('the hint of a trade a review closed, for the trade list', () => {
+    const brief = {
+      confidence: 7,
+      playbook: 'intraday #2',
+      ai_verdict: 'CONFIRM',
+      reason: 'First break',
+    };
+    expect(
+      reviewHint({
+        ...brief,
+        review: {
+          trigger: 'near_stop',
+          why: 'the open result is -0.83R',
+          action: 'CLOSE',
+          confidence: 7,
+          reason: 'The break has failed',
+        },
+      }),
+    ).toBe(
+      'asked because the open result is -0.83R; AI 7/10: The break has failed',
+    );
+    expect(reviewHint(brief)).toBeNull();
+    expect(reviewHint({ ...brief, review: null })).toBeNull();
+    expect(reviewHint(null)).toBeNull();
   });
 
   it('the one-line reason of the trade list', () => {

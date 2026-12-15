@@ -95,8 +95,53 @@ test('the short form of the trade list', () => {
     assert.deepEqual(tradeWhyBrief(ORDER), {
         playbook: 'intraday #2', confidence: 7, reason: 'First break of the Asian range, below EMA200(1h)', ai_verdict: 'CONFIRM',
         session: null,
+        review: null,
     });
     assert.equal(tradeWhyBrief(null), null);
+});
+
+// two reviews as the trade manager stores them (TradeReview of src/gold/domain/trade-review.ts)
+const HELD = {
+    at: '2026-12-15T02:10:00.000Z', kind: 'position', trigger: 'stalled', key: 'stalled',
+    why: '6 hours after the fill the trade has not shown +1R (open result -0.41R, best +0.12R)',
+    mode: 'act', price: 1.08647, open_r: -0.41, best_r: 0.12, stop: 1.08748, target: 1.08279,
+    action: 'HOLD', new_stop: null, confidence: 6, reason: 'The range still holds below the level', applied: false, note: null,
+};
+const CLOSED = {
+    at: '2026-12-15T04:46:30.000Z', kind: 'position', trigger: 'near_stop', key: 'near_stop',
+    why: 'the open result is -0.83R, 0.17R from the first stop, which has not been moved',
+    mode: 'act', price: 1.08719, open_r: -0.83, best_r: 0.12, stop: 1.08748, target: 1.08279,
+    action: 'CLOSE', new_stop: null, confidence: 7, reason: 'The break has failed: price is back inside the range', applied: true, note: null,
+};
+
+test('the trade reviews of the order are read back: which trigger fired, what the AI answered, what was done', () => {
+    const w = tradeWhy({ ...ORDER, reviews: [HELD, CLOSED] });
+    assert.equal(w.reviews.length, 2);
+    // the internal key of a trigger is not handed out; everything a reader needs is
+    const { key, ...closed } = CLOSED;
+    assert.equal(key, 'near_stop');
+    assert.deepEqual(w.reviews[1], closed);
+    assert.equal(w.reviews[0].action, 'HOLD');
+    assert.equal(w.reviews[0].applied, false);
+    // the trade list says in short what the review that changed the trade said
+    assert.deepEqual(tradeWhyBrief({ ...ORDER, reviews: [HELD, CLOSED] }).review, {
+        trigger: 'near_stop', why: CLOSED.why, action: 'CLOSE', confidence: 7, reason: CLOSED.reason,
+    });
+    // a review that changed nothing is not what closed or moved the trade
+    assert.equal(tradeWhyBrief({ ...ORDER, reviews: [HELD] }).review, null);
+    // an answer in advise mode was not applied either
+    assert.equal(tradeWhyBrief({ ...ORDER, reviews: [{ ...CLOSED, mode: 'advise', applied: false }] }).review, null);
+});
+
+test('an order without reviews, and a damaged list, read as no reviews', () => {
+    assert.deepEqual(tradeWhy(ORDER).reviews, []);
+    assert.deepEqual(NOT_RECORDED.reviews, []);
+    assert.deepEqual(tradeWhy({ ...ORDER, reviews: 'x' }).reviews, []);
+    const odd = tradeWhy({ ...ORDER, reviews: [null, 7, { trigger: 'day_end', applied: 'yes' }] }).reviews;
+    assert.equal(odd.length, 1);
+    assert.equal(odd[0].trigger, 'day_end');
+    assert.equal(odd[0].applied, false, 'only a stored true counts as done');
+    assert.equal(odd[0].reason, null);
 });
 
 test('the intraday session of the round is read back by name, with its hours and its range', () => {

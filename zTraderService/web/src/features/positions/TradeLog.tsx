@@ -16,7 +16,7 @@ import { fmtP } from '../../lib/format';
 import { fmtRunning, fmtUsd } from '../../lib/pnl';
 import { capsLabel } from '../../theme/theme';
 import { TradeWhyDialog } from './TradeWhyDialog';
-import { whyLine } from './tradeWhyText';
+import { reviewHint, whyLine } from './tradeWhyText';
 
 const REASON: Record<string, { label: string; color: string; hint: string }> = {
   TP: { label: 'TP', color: 'terminal.up', hint: 'Closed at its take-profit' },
@@ -89,8 +89,16 @@ export function TradeLog() {
               </Box>
             );
           const r = t.closeReason ? REASON[t.closeReason] : null;
+          // a close by a trade review says which trigger fired and what the AI answered
+          const review = t.closeReason === 'REVIEW' ? reviewHint(t.why) : null;
           return (
-            <Tooltip title={r?.hint ?? 'Closed (read back from history)'}>
+            <Tooltip
+              title={
+                review
+                  ? `Closed by a trade review: ${review}`
+                  : (r?.hint ?? 'Closed (read back from history)')
+              }
+            >
               <Box
                 component="span"
                 sx={{

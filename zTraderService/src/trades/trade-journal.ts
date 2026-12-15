@@ -34,6 +34,8 @@ export interface JournalOrder {
     tp: number | null;
     /** the intraday session of the round, a key of INTRADAY_SESSIONS */
     session: string | null;
+    /** the trade review that closed it: the trigger in words and the AI's reason; absent = none stored */
+    review?: { why: string | null; confidence: number | null; reason: string | null } | null;
 }
 
 const CLOSED_BY: Record<string, string> = {
@@ -43,6 +45,17 @@ const CLOSED_BY: Record<string, string> = {
     REVIEW: 'by a trade review',
     MANUAL: 'by a market close (by hand or by the bot)',
 };
+
+/** "asked because the open result is -0.83R, …; AI 7/10: the break has failed" */
+function reviewText(r: JournalOrder['review']): string | null {
+    if (!r || (!r.why && !r.reason)) return null;
+    return [
+        r.why ? `asked because ${r.why}` : null,
+        r.reason ? `AI${r.confidence == null ? '' : ` ${r.confidence}/10`}: ${r.reason}` : null,
+    ]
+        .filter((x): x is string => !!x)
+        .join('; ');
+}
 
 const signed = (n: number, digits: number) => `${n >= 0 ? '+' : '-'}${Math.abs(n).toFixed(digits)}`;
 
@@ -96,9 +109,12 @@ export function closeLine(t: JournalTrade, o: JournalOrder | null, pip: number):
         o?.sl != null && t.stopLoss != null && Math.abs(o.sl - t.stopLoss) > pip / 10
             ? ` (sent with ${o.sl.toFixed(t.digits)}: moved while it ran)`
             : '';
+    // a close by a trade review says which trigger fired and what the AI answered
+    const review = t.closeReason === 'REVIEW' ? reviewText(o?.review) : null;
     return [
         `CLOSED ${t.symbol} ${t.side} ${t.lots.toFixed(2)} lot at ${close == null ? 'unknown' : close.toFixed(t.digits)} ` +
-            (CLOSED_BY[t.closeReason ?? ''] ?? '(what closed it is not known)'),
+            (CLOSED_BY[t.closeReason ?? ''] ?? '(what closed it is not known)') +
+            (review ? ` (${review})` : ''),
         `entry ${t.entry.toFixed(t.digits)}`,
         move == null
             ? null

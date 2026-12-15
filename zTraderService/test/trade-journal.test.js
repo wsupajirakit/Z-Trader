@@ -75,3 +75,25 @@ test('how long a trade was held, in words', () => {
     assert.equal(heldText(134 * 60_000), '2 h 14 min');
     assert.equal(heldText(50 * 3_600_000), '2 d 2 h');
 });
+
+test('a close by a trade review says which trigger fired and what the AI answered', () => {
+    const closed = {
+        positionId: 91, symbol: 'XAUUSD', side: 'SELL', lots: 0.01, digits: 2, entry: 3672.75, stopLoss: 3703.3, takeProfit: 3608.77,
+        openedAt: '2026-12-14T15:48:15.000Z', closedAt: '2026-12-15T04:46:35.000Z', closePrice: 3697.96, closeReason: 'REVIEW',
+        grossUsd: -25.21, commissionUsd: -0.22, swapUsd: 0.36, netUsd: -25.07, mode: 'INTRADAY',
+    };
+    const review = {
+        why: 'the open result is -0.83R, 0.17R from the first stop, which has not been moved',
+        confidence: 7,
+        reason: 'The break has failed: price is back inside the range',
+    };
+    const line = closeLine(closed, { ...ORDER, sl: 3703.3, tp: 3608.77, review }, 0.1);
+    assert.match(
+        line,
+        /^CLOSED XAUUSD SELL 0\.01 lot at 3697\.96 by a trade review \(asked because the open result is -0\.83R, 0\.17R from the first stop, which has not been moved; AI 7\/10: The break has failed: price is back inside the range\) · entry 3672\.75 · -252\.1 pips \(-0\.83R of the stop it was sent with\)/,
+    );
+    // no stored review (a record from before it was kept): the line still says a review closed it
+    assert.match(closeLine(closed, { ...ORDER, sl: 3703.3 }, 0.1), /by a trade review · entry 3672\.75/);
+    // the review is quoted only for a close the review made: a later stop-out does not repeat it
+    assert.equal(closeLine({ ...closed, closeReason: 'SL' }, { ...ORDER, review }, 0.1).includes('asked because'), false);
+});

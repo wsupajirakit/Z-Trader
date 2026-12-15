@@ -13,7 +13,14 @@ import { RouterMuiLink } from '../../components/RouterMuiLink';
 import { ErrorState, LoadingState } from '../../components/States';
 import { fmtP, usd } from '../../lib/format';
 import { archiveParams } from '../archive/archiveSearch';
-import { guardLabel, settingLabel, show } from './tradeWhyText';
+import {
+  guardLabel,
+  reviewOutcome,
+  reviewResult,
+  settingLabel,
+  show,
+  triggerLabel,
+} from './tradeWhyText';
 
 type Line = [label: string, value: ReactNode];
 
@@ -100,6 +107,8 @@ function Body({ trade, why }: { trade: LedgerTrade; why: TradeWhy }) {
   const at = (iso?: string) =>
     iso ? new Date(iso).toLocaleString('en-GB', { hour12: false }) : null;
   const closed = trade.status === 'CLOSED';
+  // what happened after the order went out: every time a trigger fired and the AI was asked
+  const reviews = why.reviews ?? [];
   return (
     <>
       <Block
@@ -123,6 +132,36 @@ function Body({ trade, why }: { trade: LedgerTrade; why: TradeWhy }) {
           ],
         ]}
       />
+      {reviews.map((v, i) => (
+        <Block
+          key={`${v.at ?? ''}-${String(i)}`}
+          title={`Trade review ${String(i + 1)} of ${String(reviews.length)}${v.kind === 'order' ? ' (while the order waited)' : ''}`}
+          lines={[
+            ['Asked at', at(v.at ?? undefined)],
+            ['Trigger that fired', triggerLabel(v.trigger)],
+            ['Asked because', v.why],
+            ['Price then', px(v.price)],
+            ['Open result then', reviewResult(v)],
+            ['Stop then', px(v.stop)],
+            ['Target then', px(v.target)],
+            [
+              "The AI's answer",
+              v.action
+                ? `${v.action}${v.action === 'TIGHTEN' && v.new_stop != null ? ` the stop to ${fmtP(v.new_stop, trade.digits)}` : ''}${v.confidence == null ? '' : ` (its confidence ${String(v.confidence)} of 10)`}`
+                : null,
+            ],
+            ["The AI's reason", v.reason],
+            ['What was done', reviewOutcome(v)],
+          ]}
+        />
+      ))}
+      {closed && trade.closeReason === 'REVIEW' && !reviews.length ? (
+        <Block
+          title="Trade review"
+          lines={[]}
+          note="The record of the review that closed this trade is not stored with its order: the trigger and the AI's reason are in the activity feed and the Telegram notice of that moment."
+        />
+      ) : null}
       <Block
         title="Why it was opened"
         lines={[

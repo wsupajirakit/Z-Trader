@@ -105,7 +105,13 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
     /** one journal line for a trade that just opened or closed: service log and activity feed */
     private async journal(kind: 'open' | 'close', t: JournalTrade & { orderUuid?: string }, pip: number) {
         try {
-            const sel = { playbookRef: 1, stopLoss: 1, takeProfit: 1, 'context.guards.intraday_session': 1 };
+            const sel = {
+                playbookRef: 1,
+                stopLoss: 1,
+                takeProfit: 1,
+                'context.guards.intraday_session': 1,
+                reviewClose: 1,
+            };
             const rec =
                 (t.orderUuid ? await this.orders.findOne({ uuid: t.orderUuid }, sel).lean().exec() : null) ??
                 (await this.orders.findOne({ positionId: t.positionId }, sel).lean().exec());
@@ -117,6 +123,8 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
                       sl: typeof rec.stopLoss === 'number' ? rec.stopLoss : null,
                       tp: typeof rec.takeProfit === 'number' ? rec.takeProfit : null,
                       session: typeof session === 'string' ? session : null,
+                      // written by the trade manager before it closes, so it is here when the close arrives
+                      review: rec.reviewClose ?? null,
                   }
                 : null;
             const line = kind === 'open' ? openLine(t, order, pip) : closeLine(t, order, pip);
@@ -360,6 +368,7 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
                           reason: 1,
                           'context.ai_answer.verdict': 1,
                           'context.guards.intraday_session': 1,
+                          reviews: 1,
                       },
                   )
                   .lean()

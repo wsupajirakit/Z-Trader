@@ -71,6 +71,7 @@ export class Order {
     @Prop() timeExitAt?: Date; // when the bot asked to close the position at its time exit
     @Prop() cancelReason?: string; // why the bot cancelled this order before it filled
     @Prop() reviewCloseAt?: Date; // when a trade review asked to close the position (the ledger labels the close REVIEW)
+    @Prop({ type: Object }) reviewClose?: { why: string | null; confidence: number | null; reason: string | null }; // what that review said: the trigger in words and the AI's reason (the journal's CLOSED line quotes it)
     @Prop({ type: [Object], default: undefined }) reviews?: Array<Record<string, unknown>>; // every trade review of this order (domain/trade-review.ts)
     @Prop() analysisSummary?: string; // TA summary at entry time
     // ---- configuration the order was placed under (see src/gold/records/round-context.ts) ----
