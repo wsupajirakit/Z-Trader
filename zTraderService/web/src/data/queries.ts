@@ -120,9 +120,10 @@ export const archiveFileQuery = (mode: string, file: string, full: boolean) =>
     staleTime: Infinity,
   });
 
-export const historyQuery = (instrument: string) =>
+/** the analytics cover every instrument: they do not follow the one selected in the header */
+export const historyQuery = () =>
   queryOptions({
-    queryKey: qk.dashboard.history(instrument, HISTORY_DAYS),
+    queryKey: qk.dashboard.history('all', HISTORY_DAYS),
     queryFn: ({ signal }) => dashboardApi.history(HISTORY_DAYS, signal),
     retry: false,
   });

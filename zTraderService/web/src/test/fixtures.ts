@@ -370,7 +370,7 @@ export function baseRoutes(): Record<string, unknown> {
     'GET /api/dashboard/archive': [],
     'GET /api/dashboard/history': {
       days: 30,
-      instrument: 'XAUUSD',
+      instrument: 'ALL',
       account_mode: 'DEMO',
       summary: { trades: 0, wins: 0, losses: 0, winrate: 0, net_usd: 0 },
       with_h4_trend: { trades: 0, wins: 0, losses: 0, winrate: 0, net_usd: 0 },

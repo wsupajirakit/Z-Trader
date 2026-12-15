@@ -87,10 +87,12 @@ export class GoldController {
      * + strategy/entry-reason/archive join from Mongo + H4-trend comparison
      */
     @Get('history')
-    async history(@Query('days') daysParam?: string) {
+    async history(@Query('days') daysParam?: string, @Query('instrument') instrument?: string) {
         const days = Math.max(1, Math.min(365, parseInt(daysParam ?? '30', 10) || 30));
         try {
-            return await this.goldHistoryService.history(days);
+            // the selected instrument unless one is named; instrument=all = every instrument
+            const scope = this.goldHistoryService.scopeOf(instrument, this.instruments.active);
+            return await this.goldHistoryService.history(days, scope);
         } catch (e) {
             throw toHttpError(e, this.logger, 'GET /gold/history');
         }

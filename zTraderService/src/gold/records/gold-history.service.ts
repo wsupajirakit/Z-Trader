@@ -4,7 +4,8 @@ import { CtraderService } from '../../ctrader/ctrader.service';
 import { OrdersService } from '../../orders/orders.service';
 import { enrich, Bar } from '../domain/indicators';
 import { CTRADER_PERIOD, INTERVAL_MS } from '../domain/gold-modes';
-import { InstrumentProfile } from '../domain/instruments';
+import { INSTRUMENTS, INSTRUMENT_KEYS, type InstrumentKey, type InstrumentProfile } from '../domain/instruments';
+import { buildRows, summarize, type H4Trend, type HistoryOrder } from './history-rows';
 import { GoldInstrumentService } from '../gold-instrument.service';
 import { errorMessage } from '../../common/utils/errors';
 import { DomainError } from '../domain/domain-error';
@@ -12,26 +13,10 @@ import { DomainError } from '../domain/domain-error';
 const WEEK_MS = 7 * 86_400_000; // cTrader deal-list max range per request
 const PRICE_DIVISOR = 100_000;
 
-export interface TradeRow {
-    closed_utc: string;
-    position_id: number;
-    side: 'BUY' | 'SELL'; // position side
-    lots: number;
-    entry: number;
-    close: number;
-    gross_usd: number;
-    net_usd: number; // gross + commission + swap
-    strategy: string; // from Mongo order (GOLD_AI / SONIC / SCALPER / unknown)
-    h4_trend: 'UP' | 'DOWN' | 'n/a'; // EMA20 vs EMA50 on H4 at entry time
-    with_trend: boolean | null; // did the position side agree with the H4 trend?
-    exit_kind: 'SL' | 'TP' | 'other' | 'n/a'; // deduced from close price vs stored SL/TP
-    hold_min: number | null; // holding time in minutes
-    entry_reason: string | null; // why we entered (gold bot orders)
-    playbook: string | null;
-    archive_file: string | null; // TA context of the round that opened it
-    risk_profile: string | null; // risk profile at entry (orders placed before profiles existed: null)
-    config_hash: string | null; // id of the exact configuration at entry (see round-context.ts)
-}
+export type { TradeRow } from './history-rows';
+
+/** 'all' = every instrument the bot has a profile for */
+export type HistoryScope = InstrumentProfile | 'all';
 
 /**
  * Trade post-mortem: pulls real closed deals from cTrader (source of truth),
@@ -50,27 +35,20 @@ export class GoldHistoryService {
         private instruments: GoldInstrumentService,
     ) {}
 
-    /** ประวัติของตราสารที่เลือกอยู่ (default) หรือระบุโปรไฟล์เอง — deals กรองตาม symbolId */
-    async history(days: number, profile: InstrumentProfile = this.instruments.active) {
-        if (!this.ctraderService.isAuthorized) throw new DomainError('cTrader not authorized');
-        const symbolId = await this.instruments.resolveSymbolId(profile);
-        const now = Date.now();
-        const from = now - days * 86_400_000;
-        const num = (v: any) => (typeof v === 'number' ? v : Number(v?.toString?.() ?? v ?? 0));
-
-        // 1) closed deals, chunked by 1 week (API limit per request)
-        const deals: any[] = [];
-        for (let t = from; t < now; t += WEEK_MS) {
-            const res = await this.ctraderService.getDealList(t, Math.min(t + WEEK_MS, now));
-            deals.push(...((res?.deal ?? []) as any[]));
+    /** the scope a request names: nothing = the fallback, "all" = every instrument, else one instrument by its key */
+    scopeOf(text: string | undefined, fallback: HistoryScope): HistoryScope {
+        const key = (text ?? '').trim().toUpperCase();
+        if (!key) return fallback;
+        if (key === 'ALL') return 'all';
+        if (!(key in INSTRUMENTS)) {
+            throw new DomainError(`instrument must be "all" or one of ${INSTRUMENT_KEYS.join(', ')}`);
         }
-        // เฉพาะ deal ของตราสารนี้ (deal ที่ไม่มี symbolId — ไม่ควรมี — นับรวมไว้เหมือนเดิม)
-        const closes = deals.filter(
-            (d) => d.closePositionDetail && (d.symbolId == null || num(d.symbolId) === symbolId),
-        );
+        return INSTRUMENTS[key as InstrumentKey];
+    }
 
-        // 2) H4 bars covering the whole span (+ warmup for EMA50) for trend tagging
-        let h4: ReturnType<typeof enrich> = [];
+    /** H4 bars of one instrument over the span (+ warm-up for EMA50), for the trend at each entry */
+    private async h4Of(symbolId: number, from: number, now: number): Promise<ReturnType<typeof enrich>> {
+        const num = (v: any) => (typeof v === 'number' ? v : Number(v?.toString?.() ?? v ?? 0));
         try {
             const res = await this.ctraderService.request<any>(
                 'ProtoOAGetTrendbarsReq',
@@ -96,13 +74,47 @@ export class GoldHistoryService {
                     };
                 })
                 .sort((a, b) => a.ts - b.ts);
-            if (bars.length > 60) h4 = enrich(bars);
+            return bars.length > 60 ? enrich(bars) : [];
         } catch (e) {
             this.logger.warn(`H4 trend fetch failed (${errorMessage(e)}) — trend column = n/a`);
+            return [];
         }
-        const trendAt = (ts: number): 'UP' | 'DOWN' | 'n/a' => {
-            for (let i = h4.length - 1; i >= 0; i--) {
-                if (h4[i].ts <= ts) return h4[i].ema20 > h4[i].ema50 ? 'UP' : 'DOWN';
+    }
+
+    /**
+     * Closed trades of the last `days` days with their sums. `scope` = one instrument (the default
+     * is the one selected in the header) or 'all': every instrument the bot has a profile for, each
+     * deal under its own instrument, with the sums per instrument next to the totals.
+     */
+    async history(days: number, scope: HistoryScope = this.instruments.active) {
+        if (!this.ctraderService.isAuthorized) throw new DomainError('cTrader not authorized');
+        const all = scope === 'all';
+        // a deal names its symbol by the broker's id: every profile's id has to be known first
+        if (all) await this.instruments.resolveAll();
+        else await this.instruments.resolveSymbolId(scope);
+        const now = Date.now();
+        const from = now - days * 86_400_000;
+        const num = (v: any) => (typeof v === 'number' ? v : Number(v?.toString?.() ?? v ?? 0));
+
+        // 1) the deals of the period, chunked by 1 week (API limit per request): closes, and the opens that date them
+        const deals: any[] = [];
+        for (let t = from; t < now; t += WEEK_MS) {
+            const res = await this.ctraderService.getDealList(t, Math.min(t + WEEK_MS, now));
+            deals.push(...((res?.deal ?? []) as any[]));
+        }
+        const closes = deals.filter((d) => d.closePositionDetail);
+
+        // 2) the 4h trend of every instrument that has a close in the period
+        const h4 = new Map<string, ReturnType<typeof enrich>>();
+        for (const symbolId of new Set(closes.map((d) => num(d.symbolId)))) {
+            const p = this.instruments.profileBySymbolId(symbolId);
+            if (!p || (!all && p.key !== scope.key) || h4.has(p.key)) continue;
+            h4.set(p.key, await this.h4Of(symbolId, from, now));
+        }
+        const trendAt = (instrument: string, ts: number): H4Trend => {
+            const bars = h4.get(instrument) ?? [];
+            for (let i = bars.length - 1; i >= 0; i--) {
+                if (bars[i].ts <= ts) return bars[i].ema20 > bars[i].ema50 ? 'UP' : 'DOWN';
             }
             return 'n/a';
         };
@@ -110,85 +122,27 @@ export class GoldHistoryService {
         // 3) join the Mongo order log via positionId (strategy + entry context)
         const posIds = [...new Set(closes.map((d) => num(d.positionId)))];
         const orders = await this.ordersService.findByPositionIds(posIds);
-        const orderByPos = new Map<number, any>();
+        const orderByPos = new Map<number, HistoryOrder>();
         for (const o of orders as any[]) {
             if (o.positionId) orderByPos.set(Number(o.positionId), o);
         }
 
-        // 4) rows
-        const rows: TradeRow[] = closes
-            .map((d) => {
-                const det = d.closePositionDetail;
-                const divisor = Math.pow(10, num(d.moneyDigits) || 2);
-                const gross = num(det.grossProfit) / divisor;
-                const net = (num(det.grossProfit) + num(det.commission) + num(det.swap)) / divisor;
-                // the closing deal's side is opposite to the position side
-                const closeSide = num(d.tradeSide) === 1 ? 'BUY' : 'SELL';
-                const side: 'BUY' | 'SELL' = closeSide === 'BUY' ? 'SELL' : 'BUY';
-                const entryTs = num(det.entryTimestamp) || num(d.createTimestamp) || num(d.executionTimestamp);
-                const closeTs = num(d.executionTimestamp);
-                const trend = trendAt(entryTs);
-                const order = orderByPos.get(num(d.positionId));
-                const closePx = num(d.executionPrice);
-                // how did it exit? compare close price against the SL/TP we stored
-                let exitKind: TradeRow['exit_kind'] = 'n/a';
-                if (order?.stopLoss || order?.takeProfit) {
-                    // spread/slippage tolerance: ทอง $0.6 / FX 6 pips (ขั้นต่ำ) หรือ 0.04% ของราคา
-                    const tol = Math.max(profile.pip * 6, closePx * 0.0004);
-                    if (order.stopLoss && Math.abs(closePx - order.stopLoss) <= tol) exitKind = 'SL';
-                    else if (order.takeProfit && Math.abs(closePx - order.takeProfit) <= tol) exitKind = 'TP';
-                    else exitKind = 'other';
-                }
-                return {
-                    closed_utc: new Date(closeTs).toISOString(),
-                    position_id: num(d.positionId),
-                    side,
-                    lots: num(d.volume) / (profile.unitsPerLot * 100), // deal volume = units*100; XAU: 1000 -> 0.1 lot
-                    entry: num(det.entryPrice),
-                    close: closePx,
-                    gross_usd: Math.round(gross * 100) / 100,
-                    net_usd: Math.round(net * 100) / 100,
-                    strategy: order?.strategy || order?.mode || 'unknown',
-                    h4_trend: trend,
-                    with_trend: trend === 'n/a' ? null : (trend === 'UP') === (side === 'BUY'),
-                    exit_kind: exitKind,
-                    hold_min: entryTs && closeTs ? Math.round((closeTs - entryTs) / 60_000) : null,
-                    entry_reason: order?.reason || order?.message || null,
-                    playbook: order?.playbookRef || null,
-                    archive_file: order?.archiveFile || null,
-                    risk_profile: order?.riskProfile || null,
-                    config_hash: order?.configHash || null,
-                };
-            })
-            .sort((a, b) => b.closed_utc.localeCompare(a.closed_utc));
-
-        // 5) summary
-        const sum = (xs: TradeRow[]) => Math.round(xs.reduce((s, r) => s + r.net_usd, 0) * 100) / 100;
-        const agg = (xs: TradeRow[]) => ({
-            trades: xs.length,
-            wins: xs.filter((r) => r.net_usd > 0).length,
-            losses: xs.filter((r) => r.net_usd < 0).length,
-            winrate: xs.length ? Math.round((xs.filter((r) => r.net_usd > 0).length / xs.length) * 100) : 0,
-            net_usd: sum(xs),
+        // 4) rows and sums
+        const { rows, skipped } = buildRows({
+            deals,
+            profileOf: (symbolId) => this.instruments.profileBySymbolId(symbolId),
+            orderOf: (positionId) => orderByPos.get(positionId),
+            trendAt,
+            only: all ? null : scope.key,
         });
-        const byStrategy: Record<string, any> = {};
-        for (const s of new Set(rows.map((r) => r.strategy))) {
-            byStrategy[s] = agg(rows.filter((r) => r.strategy === s));
-        }
-        const bySide: Record<string, any> = {
-            BUY: agg(rows.filter((r) => r.side === 'BUY')),
-            SELL: agg(rows.filter((r) => r.side === 'SELL')),
-        };
-
         return {
             days,
-            instrument: profile.key,
+            // "ALL" = every instrument; the rows carry their own
+            instrument: all ? 'ALL' : scope.key,
             account_mode: this.configService.get<string>('CTRADER_ACCOUNT_MODE', 'DEMO').toUpperCase(),
-            summary: agg(rows),
-            with_h4_trend: agg(rows.filter((r) => r.with_trend === true)),
-            against_h4_trend: agg(rows.filter((r) => r.with_trend === false)),
-            by_strategy: byStrategy,
-            by_side: bySide,
+            ...summarize(rows),
+            // closing deals on symbols the bot has no profile for (traded by hand): not in the rows
+            other_symbol_deals: all ? skipped : 0,
             trades: rows,
         };
     }

@@ -1,7 +1,9 @@
 import Box from '@mui/material/Box';
+import ToggleButton from '@mui/material/ToggleButton';
+import ToggleButtonGroup from '@mui/material/ToggleButtonGroup';
 import { LineChart } from '@mui/x-charts/LineChart';
 import { useQuery } from '@tanstack/react-query';
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import type { TradeAgg, TradeRow } from '../../api/types';
 import { DataTable, type Column } from '../../components/DataTable';
 import { RouterMuiLink } from '../../components/RouterMuiLink';
@@ -12,28 +14,54 @@ import { historyQuery } from '../../data/queries';
 import { useInstruments } from '../../data/useInstruments';
 import { closedShort, fmtP, money } from '../../lib/format';
 import { capsLabel } from '../../theme/theme';
+import { holdText, sumRows } from './historyRows';
 
-function AggRow({ label, a }: { label: string; a: TradeAgg | undefined }) {
-  if (!a) return null;
+/** every instrument together */
+const ALL = 'ALL';
+
+function AggRow({ label, a }: { label: string; a: TradeAgg }) {
   return (
     <Stat
       label={label}
-      value={`${a.trades} · ${(a.winrate * (a.winrate <= 1 ? 100 : 1)).toFixed(0)}% · ${money(a.net_usd)}`}
+      value={`${String(a.trades)} · ${a.trades ? ((a.wins / a.trades) * 100).toFixed(0) : '0'}% · ${money(a.net_usd)}`}
       tone={a.net_usd >= 0 ? 'up' : 'down'}
     />
   );
 }
 
-/** closed trades of the bot's instrument (30 days): summary, cumulative P&L chart, table */
+/**
+ * Closed trades of the last 30 days, every instrument: sums, cumulative P&L chart, table. One
+ * instrument can be picked; the sums, the chart and the table then show that instrument alone.
+ */
 export function HistoryView({ chart = true }: { chart?: boolean }) {
   const { active, digitsFor } = useInstruments();
-  const q = useQuery(historyQuery(active));
+  const q = useQuery(historyQuery());
+  const [pick, setPick] = useState<string>(ALL);
+  const all = useMemo(
+    () =>
+      // a server from before the analytics covered every instrument sends one instrument and no name on a row
+      (q.data?.trades ?? []).map((t) => ({
+        ...t,
+        instrument:
+          t.instrument ??
+          (q.data?.instrument && q.data.instrument !== ALL
+            ? q.data.instrument
+            : active),
+      })),
+    [q.data, active],
+  );
+  const instruments = useMemo(
+    () => [...new Set(all.map((t) => t.instrument))].sort(),
+    [all],
+  );
+  // an instrument picked earlier that has no trade any more falls back to all
+  const shown = pick !== ALL && instruments.includes(pick) ? pick : ALL;
   const rows = useMemo(
     () =>
-      [...(q.data?.trades ?? [])].sort((a, b) =>
-        a.closed_utc.localeCompare(b.closed_utc),
-      ),
-    [q.data],
+      all
+        .filter((t) => shown === ALL || t.instrument === shown)
+        .sort((a, b) => a.closed_utc.localeCompare(b.closed_utc)),
+    [all, shown],
   );
   const curve = useMemo(
     () =>
@@ -53,6 +81,12 @@ export function HistoryView({ chart = true }: { chart?: boolean }) {
         header: 'Closed (UTC)',
         cell: (t) => <span className="num">{closedShort(t.closed_utc)}</span>,
         sortValue: (t) => t.closed_utc,
+      },
+      {
+        id: 'symbol',
+        header: 'Symbol',
+        cell: (t) => <b>{t.instrument}</b>,
+        sortValue: (t) => t.instrument ?? '',
       },
       {
         id: 'side',
@@ -158,7 +192,7 @@ export function HistoryView({ chart = true }: { chart?: boolean }) {
         header: 'Hold',
         align: 'right',
         muted: true,
-        cell: (t) => (t.hold_min == null ? '—' : `${t.hold_min}m`),
+        cell: (t) => holdText(t.hold_min),
         sortValue: (t) => t.hold_min ?? 0,
       },
     ],
@@ -190,13 +224,69 @@ export function HistoryView({ chart = true }: { chart?: boolean }) {
           <Box
             sx={{ ...capsLabel, fontSize: 10, color: 'text.secondary', mb: 1 }}
           >
-            {d.instrument} · last {d.days} days · {d.account_mode}
+            {shown === ALL ? 'All instruments' : shown} · last {d.days} days ·{' '}
+            {d.account_mode}
           </Box>
-          <AggRow label="All trades" a={d.summary} />
-          <AggRow label="With H4 trend" a={d.with_h4_trend} />
-          <AggRow label="Against H4 trend" a={d.against_h4_trend} />
-          <AggRow label="BUY" a={d.by_side.BUY} />
-          <AggRow label="SELL" a={d.by_side.SELL} />
+          {instruments.length > 1 ? (
+            <ToggleButtonGroup
+              exclusive
+              size="small"
+              value={shown}
+              onChange={(_, v: string | null) => {
+                if (v) setPick(v);
+              }}
+              aria-label="Instrument"
+              sx={{ mb: 1, flexWrap: 'wrap' }}
+            >
+              <ToggleButton value={ALL} sx={{ py: 0.25, fontSize: 11 }}>
+                All
+              </ToggleButton>
+              {instruments.map((k) => (
+                <ToggleButton key={k} value={k} sx={{ py: 0.25, fontSize: 11 }}>
+                  {k}
+                </ToggleButton>
+              ))}
+            </ToggleButtonGroup>
+          ) : null}
+          <AggRow label="All trades" a={sumRows(rows)} />
+          <AggRow
+            label="With H4 trend"
+            a={sumRows(rows.filter((t) => t.with_trend === true))}
+          />
+          <AggRow
+            label="Against H4 trend"
+            a={sumRows(rows.filter((t) => t.with_trend === false))}
+          />
+          <AggRow
+            label="BUY"
+            a={sumRows(rows.filter((t) => t.side === 'BUY'))}
+          />
+          <AggRow
+            label="SELL"
+            a={sumRows(rows.filter((t) => t.side === 'SELL'))}
+          />
+          {shown === ALL && instruments.length > 1 ? (
+            <Box
+              component="section"
+              aria-label="By instrument"
+              sx={{ mt: 1, pt: 1, borderTop: 1, borderColor: 'divider' }}
+            >
+              {instruments.map((k) => (
+                <AggRow
+                  key={k}
+                  label={k}
+                  a={sumRows(rows.filter((t) => t.instrument === k))}
+                />
+              ))}
+            </Box>
+          ) : null}
+          {d.other_symbol_deals ? (
+            <Box sx={{ mt: 1, fontSize: 11, color: 'text.secondary' }}>
+              {d.other_symbol_deals} closing deal
+              {d.other_symbol_deals === 1 ? '' : 's'} on symbols the bot does
+              not trade are not counted here.
+            </Box>
+          ) : null}
         </Box>
         {chart && curve.length > 1 ? (
           <Box sx={{ height: 180 }}>

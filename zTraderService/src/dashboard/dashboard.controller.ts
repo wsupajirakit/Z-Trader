@@ -221,7 +221,8 @@ export class DashboardController {
     @Get('history')
     async tradeHistory(@Query() q: HistoryQuery) {
         try {
-            return await this.history.history(q.days);
+            // the analytics of the dashboard cover every instrument unless one is named
+            return await this.history.history(q.days, this.history.scopeOf(q.instrument, 'all'));
         } catch (e) {
             throw toHttpError(e, this.logger, 'GET history');
         }

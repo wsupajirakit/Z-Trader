@@ -167,6 +167,12 @@ export class HistoryQuery {
     @Min(1)
     @Max(365)
     days = 30;
+
+    /** "all" = every instrument the bot has a profile for, or one instrument by its key */
+    @IsOptional()
+    @IsString()
+    @MaxLength(12)
+    instrument?: string;
 }
 
 /**

@@ -83,8 +83,12 @@ export const dashboardApi = {
   /** EventSource URL for live bid/ask of these instruments (same origin, the session cookie authorises it) */
   quotesStreamUrl: (symbols: readonly string[]) =>
     buildUrl(`${base}/quotes/stream`, { symbols: symbols.join(',') }),
+  /** closed trades of every instrument the bot trades */
   history: (days: number, signal?: AbortSignal) =>
-    api.get<HistoryResponse>(`${base}/history`, { query: { days }, signal }),
+    api.get<HistoryResponse>(`${base}/history`, {
+      query: { days, instrument: 'all' },
+      signal,
+    }),
   aiModels: (signal?: AbortSignal) =>
     api.get<AiModelsResponse>(`${base}/ai/models`, { signal }),
 

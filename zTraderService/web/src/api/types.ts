@@ -746,7 +746,9 @@ export interface TradeRow {
   strategy: string;
   h4_trend: 'UP' | 'DOWN' | 'n/a';
   with_trend: boolean | null;
-  exit_kind: 'SL' | 'TP' | 'other' | 'n/a';
+  /** TIME and REVIEW = the bot closed it itself (older servers send only SL, TP, other, n/a) */
+  exit_kind: 'SL' | 'TP' | 'TIME' | 'REVIEW' | 'other' | 'n/a';
+  /** minutes from the opening deal to the close; null = the opening is outside the period read */
   hold_min: number | null;
   entry_reason: string | null;
   playbook: string | null;
@@ -755,7 +757,7 @@ export interface TradeRow {
   risk_profile?: string | null;
   /** id of the exact configuration at entry; the full snapshot is in the archive round and the order */
   config_hash?: string | null;
-  /** Not sent today (history is per active instrument); the UI falls back to `HistoryResponse.instrument`. */
+  /** the instrument of the trade; not sent by older servers (the UI falls back to `HistoryResponse.instrument`) */
   instrument?: string;
 }
 
@@ -769,6 +771,7 @@ export interface TradeAgg {
 
 export interface HistoryResponse {
   days: number;
+  /** "ALL" = every instrument the bot has a profile for; else the one instrument the rows are of */
   instrument: string;
   account_mode: string;
   summary: TradeAgg;
@@ -776,6 +779,10 @@ export interface HistoryResponse {
   against_h4_trend: TradeAgg;
   by_strategy: Record<string, TradeAgg>;
   by_side: Record<'BUY' | 'SELL', TradeAgg>;
+  /** the sums per instrument; absent on older servers */
+  by_instrument?: Record<string, TradeAgg>;
+  /** closing deals on symbols the bot has no profile for: not in `trades`; absent on older servers */
+  other_symbol_deals?: number;
   trades: TradeRow[];
 }
 
