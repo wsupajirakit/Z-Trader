@@ -1335,3 +1335,32 @@ suite, the full web suite, `test:research`, and no replay.
 
 **After this update the loop is as it was**: nothing here starts or stops it. One default changed:
 the day trend, as above.
+
+## 22. Update of 15 Dec 2026 (15:12): the analytics fold
+
+The owner's request: on a small window the table of the Trades page's "Analytics (30 days)" tab
+showed four rows under the sums and the chart. A change of the page alone; nothing in the bot.
+
+- **Two parts that fold one by one.** "Summary" (the sums and the chart) and "Trades" (the table),
+  each under a bar that is clicked to fold or unfold it. What stays open takes the height of what
+  was folded: the table alone fills the view; the summary alone gives the whole height to the chart.
+  Next to each other the summary keeps to 45% of the view at most and the table has the rest.
+- **What a folded part still says.** The folded summary's bar shows the total (trades, share in
+  profit, net); the "Trades" bar always shows the number of trades. The choice of instrument sits in
+  the summary's bar, so it works with the summary folded.
+- **The chart has no fixed height any more** (it was 180 px): it is as high as the sums beside it,
+  never under 240 x 180.
+- **Every part scrolls on its own** (the view, the summary, the sums, the chart's cell, the table),
+  so a view too small for a part scrolls instead of cutting it off.
+- **Remembered** in the browser with the other terminal preferences (`analyticsSummary`,
+  `analyticsTrades`); the folded table keeps the order it was sorted in. The "Trade history" panel
+  of the Launchpad is the same view and folds the same way.
+- Files: `web/src/components/Fold.tsx` (new), `web/src/features/history/HistoryView.tsx`,
+  `web/src/shell/terminalStore.ts`. Tests: `web/src/features/history/HistoryView.test.tsx`.
+
+**Checked**: the tests of the analytics view, of the app shell and of the chart (36), and in a copy
+of the tree `tsc -b`, eslint and prettier for the web. **Not checked:** the page was not looked at
+in a browser, so the heights are as written, not as seen. **Not run:** the rest of the web suite,
+the service's tests, no replay.
+
+**After this update the loop is as it was**: nothing here starts or stops it.

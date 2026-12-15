@@ -23,6 +23,10 @@ export interface TerminalPrefs {
   chartSource: Record<string, string>;
   /** saved Launchpad layouts per workspace */
   layouts: Partial<Record<WorkspaceId, LayoutItemPref[]>>;
+  /** trade analytics: the sums and the chart are unfolded */
+  analyticsSummary: boolean;
+  /** trade analytics: the table of trades is unfolded */
+  analyticsTrades: boolean;
 }
 
 const STORAGE_KEY = 'zt:terminal:v1';
@@ -46,6 +50,8 @@ export const DEFAULT_PREFS: TerminalPrefs = {
   chartTf: 'M15',
   chartSource: {},
   layouts: {},
+  analyticsSummary: true,
+  analyticsTrades: true,
 };
 
 function load(): TerminalPrefs {
@@ -62,6 +68,9 @@ function load(): TerminalPrefs {
       chartTf: tf,
       chartSource: typeof p.chartSource === 'object' ? p.chartSource : {},
       layouts: typeof p.layouts === 'object' ? p.layouts : {},
+      // anything but a saved "folded" is unfolded
+      analyticsSummary: p.analyticsSummary !== false,
+      analyticsTrades: p.analyticsTrades !== false,
     };
   } catch {
     return DEFAULT_PREFS;
@@ -79,7 +88,7 @@ function subscribe(l: () => void) {
   };
 }
 
-/** UI preferences of the terminal (rail, workspace, chart symbol/source/timeframe, layouts), kept in localStorage */
+/** UI preferences of the terminal (rail, workspace, chart symbol/source/timeframe, layouts, what is folded), kept in localStorage */
 export const terminalStore = {
   get: () => state,
   set(

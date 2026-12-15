@@ -3,9 +3,10 @@ import ToggleButton from '@mui/material/ToggleButton';
 import ToggleButtonGroup from '@mui/material/ToggleButtonGroup';
 import { LineChart } from '@mui/x-charts/LineChart';
 import { useQuery } from '@tanstack/react-query';
-import { useMemo, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import type { TradeAgg, TradeRow } from '../../api/types';
 import { DataTable, type Column } from '../../components/DataTable';
+import { Fold } from '../../components/Fold';
 import { RouterMuiLink } from '../../components/RouterMuiLink';
 import { archiveParams } from '../archive/archiveSearch';
 import { Stat } from '../../components/Panel';
@@ -13,17 +14,22 @@ import { ErrorState, LoadingState } from '../../components/States';
 import { historyQuery } from '../../data/queries';
 import { useInstruments } from '../../data/useInstruments';
 import { closedShort, fmtP, money } from '../../lib/format';
+import { terminalStore, useTerminalPrefs } from '../../shell/terminalStore';
 import { capsLabel } from '../../theme/theme';
 import { holdText, sumRows } from './historyRows';
 
 /** every instrument together */
 const ALL = 'ALL';
 
+/** trades · share in profit · net */
+const aggText = (a: TradeAgg) =>
+  `${String(a.trades)} · ${a.trades ? ((a.wins / a.trades) * 100).toFixed(0) : '0'}% · ${money(a.net_usd)}`;
+
 function AggRow({ label, a }: { label: string; a: TradeAgg }) {
   return (
     <Stat
       label={label}
-      value={`${String(a.trades)} · ${a.trades ? ((a.wins / a.trades) * 100).toFixed(0) : '0'}% · ${money(a.net_usd)}`}
+      value={aggText(a)}
       tone={a.net_usd >= 0 ? 'up' : 'down'}
     />
   );
@@ -32,11 +38,19 @@ function AggRow({ label, a }: { label: string; a: TradeAgg }) {
 /**
  * Closed trades of the last 30 days, every instrument: sums, cumulative P&L chart, table. One
  * instrument can be picked; the sums, the chart and the table then show that instrument alone.
+ *
+ * The summary (sums + chart) and the table fold one by one, and what stays open takes the height
+ * of what was folded: the table alone fills the view, the summary alone gives the height to the
+ * chart. Next to each other the summary keeps to 45% of the view at most. Every part scrolls on its
+ * own, so a view too small for it never cuts anything off. What is folded is remembered.
  */
 export function HistoryView({ chart = true }: { chart?: boolean }) {
   const { active, digitsFor } = useInstruments();
   const q = useQuery(historyQuery());
   const [pick, setPick] = useState<string>(ALL);
+  const { analyticsSummary: summaryOpen, analyticsTrades: tradesOpen } =
+    useTerminalPrefs();
+  const id = useId();
   const all = useMemo(
     () =>
       // a server from before the analytics covered every instrument sends one instrument and no name on a row
@@ -203,31 +217,53 @@ export function HistoryView({ chart = true }: { chart?: boolean }) {
   if (q.isError)
     return <ErrorState error={q.error} onRetry={() => void q.refetch()} />;
   const d = q.data;
+  const total = sumRows(rows);
+  const showChart = chart && curve.length > 1;
   return (
     <Box
       sx={{
         display: 'flex',
         flexDirection: 'column',
-        gap: 2,
+        gap: 0.75,
         height: '100%',
         minHeight: 0,
+        overflow: 'auto',
       }}
     >
-      <Box
-        sx={{
-          display: 'grid',
-          gridTemplateColumns: chart ? 'minmax(220px, 300px) 1fr' : '1fr',
-          gap: 2,
+      <Fold
+        id={`${id}-summary`}
+        title="Summary"
+        open={summaryOpen}
+        onToggle={() => {
+          terminalStore.set((p) => ({ analyticsSummary: !p.analyticsSummary }));
         }}
-      >
-        <Box>
-          <Box
-            sx={{ ...capsLabel, fontSize: 10, color: 'text.secondary', mb: 1 }}
-          >
-            {shown === ALL ? 'All instruments' : shown} · last {d.days} days ·{' '}
-            {d.account_mode}
-          </Box>
-          {instruments.length > 1 ? (
+        detail={
+          <>
+            <Box
+              component="span"
+              sx={{ ...capsLabel, fontSize: 10, color: 'text.secondary' }}
+            >
+              {shown === ALL ? 'All instruments' : shown} · last {d.days} days ·{' '}
+              {d.account_mode}
+            </Box>
+            {summaryOpen ? null : (
+              // folded, the bar still says the total
+              <Box
+                component="span"
+                className="num"
+                sx={{
+                  fontSize: 12,
+                  fontWeight: 600,
+                  color: total.net_usd >= 0 ? 'terminal.up' : 'terminal.down',
+                }}
+              >
+                {aggText(total)}
+              </Box>
+            )}
+          </>
+        }
+        actions={
+          instruments.length > 1 ? (
             <ToggleButtonGroup
               exclusive
               size="small"
@@ -236,7 +272,7 @@ export function HistoryView({ chart = true }: { chart?: boolean }) {
                 if (v) setPick(v);
               }}
               aria-label="Instrument"
-              sx={{ mb: 1, flexWrap: 'wrap' }}
+              sx={{ flexWrap: 'wrap', my: 0.25 }}
             >
               <ToggleButton value={ALL} sx={{ py: 0.25, fontSize: 11 }}>
                 All
@@ -247,8 +283,25 @@ export function HistoryView({ chart = true }: { chart?: boolean }) {
                 </ToggleButton>
               ))}
             </ToggleButtonGroup>
-          ) : null}
-          <AggRow label="All trades" a={sumRows(rows)} />
+          ) : null
+        }
+        bodySx={{
+          display: 'grid',
+          gridTemplateColumns: showChart
+            ? 'minmax(220px, 300px) minmax(0, 1fr)'
+            : 'minmax(0, 1fr)',
+          // one row as high as the body: the sums scroll inside it and the chart fills it
+          gridTemplateRows: 'minmax(0, 1fr)',
+          gap: 2,
+          minHeight: 0,
+          overflow: 'auto',
+          ...(tradesOpen
+            ? { flex: '0 1 auto', maxHeight: '45%' }
+            : { flex: '1 1 0' }),
+        }}
+      >
+        <Box sx={{ minWidth: 0, minHeight: 0, overflow: 'auto', pr: 0.5 }}>
+          <AggRow label="All trades" a={total} />
           <AggRow
             label="With H4 trend"
             a={sumRows(rows.filter((t) => t.with_trend === true))}
@@ -288,39 +341,76 @@ export function HistoryView({ chart = true }: { chart?: boolean }) {
             </Box>
           ) : null}
         </Box>
-        {chart && curve.length > 1 ? (
-          <Box sx={{ height: 180 }}>
-            <LineChart
-              height={180}
-              margin={{ left: 8, right: 16, top: 12, bottom: 8 }}
-              xAxis={[
-                {
-                  data: curve.map((c) => c.x),
-                  scaleType: 'time',
-                  valueFormatter: (v: Date) =>
-                    v.toLocaleDateString('en-GB', {
-                      day: '2-digit',
-                      month: 'short',
-                    }),
-                },
-              ]}
-              yAxis={[{ width: 56 }]}
-              series={[
-                {
-                  data: curve.map((c) => c.y),
-                  label: 'Cumulative net USD',
-                  showMark: false,
-                  area: true,
-                  color: (curve.at(-1)?.y ?? 0) >= 0 ? '#00c176' : '#ff4d4f',
-                },
-              ]}
-              grid={{ horizontal: true }}
-              hideLegend
-            />
+        {showChart ? (
+          // The chart takes the size of its cell (no height of its own): as high as the sums next
+          // to the table, the whole height when the table is folded. Never under 240 x 180: a
+          // smaller cell scrolls.
+          <Box
+            sx={{
+              position: 'relative',
+              minWidth: 0,
+              minHeight: 180,
+              overflow: 'auto',
+            }}
+          >
+            <Box
+              sx={{
+                position: 'absolute',
+                inset: 0,
+                minWidth: 240,
+                minHeight: 180,
+              }}
+            >
+              <LineChart
+                margin={{ left: 8, right: 16, top: 12, bottom: 8 }}
+                xAxis={[
+                  {
+                    data: curve.map((c) => c.x),
+                    scaleType: 'time',
+                    valueFormatter: (v: Date) =>
+                      v.toLocaleDateString('en-GB', {
+                        day: '2-digit',
+                        month: 'short',
+                      }),
+                  },
+                ]}
+                yAxis={[{ width: 56 }]}
+                series={[
+                  {
+                    data: curve.map((c) => c.y),
+                    label: 'Cumulative net USD',
+                    showMark: false,
+                    area: true,
+                    color: (curve.at(-1)?.y ?? 0) >= 0 ? '#00c176' : '#ff4d4f',
+                  },
+                ]}
+                grid={{ horizontal: true }}
+                hideLegend
+              />
+            </Box>
           </Box>
         ) : null}
-      </Box>
-      <Box sx={{ flex: 1, minHeight: 160 }}>
+      </Fold>
+      <Fold
+        id={`${id}-trades`}
+        title="Trades"
+        open={tradesOpen}
+        onToggle={() => {
+          terminalStore.set((p) => ({ analyticsTrades: !p.analyticsTrades }));
+        }}
+        detail={
+          <Box
+            component="span"
+            className="num"
+            sx={{ fontSize: 11, color: 'text.secondary' }}
+          >
+            {rows.length}
+          </Box>
+        }
+        // hidden, not unmounted: the table keeps the order it was sorted in
+        keepMounted
+        bodySx={{ flex: '1 1 0', minHeight: 120, overflow: 'auto' }}
+      >
         <DataTable
           columns={columns}
           data={rows}
@@ -329,7 +419,7 @@ export function HistoryView({ chart = true }: { chart?: boolean }) {
           empty="No closed trades in this period"
           initialSort={[{ id: 'closed', desc: true }]}
         />
-      </Box>
+      </Fold>
     </Box>
   );
 }

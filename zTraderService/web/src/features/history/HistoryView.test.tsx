@@ -1,7 +1,8 @@
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { HistoryResponse, TradeRow } from '../../api/types';
+import { terminalStore } from '../../shell/terminalStore';
 import { baseRoutes } from '../../test/fixtures';
 import { stubFetch } from '../../test/fetchStub';
 import { renderCard } from '../../test/renderWithProviders';
@@ -78,6 +79,20 @@ function open() {
   return renderCard(<HistoryView chart={false} />);
 }
 
+/** the Net column of the table, top to bottom */
+function nets() {
+  const table = screen.getByRole('table', { name: 'Closed trades' });
+  return within(table)
+    .getAllByRole('row')
+    .slice(1)
+    .map((r) => within(r).getAllByRole('cell')[6]?.textContent);
+}
+
+// what is folded is a saved preference: every test starts unfolded
+afterEach(() => {
+  terminalStore.reset();
+});
+
 describe('trade analytics', () => {
   it('covers every instrument: the sums in total and per instrument, each trade under its own symbol', async () => {
     open();
@@ -117,6 +132,99 @@ describe('trade analytics', () => {
     ).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'All' }));
     expect(table.getAllByText('EURUSD')).toHaveLength(2);
+  });
+
+  it('the summary folds away: its bar keeps the total and the choice of instrument, the table stays', async () => {
+    open();
+    const bar = await screen.findByRole('button', { name: /^Summary/ });
+    expect(bar).toHaveAttribute('aria-expanded', 'true');
+    // unfolded, the total is in the sums alone
+    expect(screen.getAllByText('3 · 67% · -14.03')).toHaveLength(1);
+    await userEvent.click(bar);
+    expect(bar).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText('With H4 trend')).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('region', { name: 'By instrument' }),
+    ).not.toBeInTheDocument();
+    expect(within(bar).getByText('3 · 67% · -14.03')).toBeInTheDocument();
+    expect(nets()).toHaveLength(3);
+    // the instrument can still be picked, for the bar and for the table
+    await userEvent.click(screen.getByRole('button', { name: 'XAUUSD' }));
+    expect(within(bar).getByText('1 · 0% · -25.07')).toBeInTheDocument();
+    expect(nets()).toEqual(['-25.07']);
+    await userEvent.click(bar);
+    expect(screen.getByText('With H4 trend')).toBeInTheDocument();
+    expect(within(bar).queryByText('1 · 0% · -25.07')).not.toBeInTheDocument();
+  });
+
+  it('the table folds on its own and comes back in the order it was sorted in', async () => {
+    open();
+    const bar = await screen.findByRole('button', { name: /^Trades/ });
+    expect(within(bar).getByText('3')).toBeInTheDocument();
+    const byClose = nets();
+    expect(byClose).toEqual(['-25.07', '+9.84', '+1.20']);
+    await userEvent.click(
+      within(screen.getByRole('table', { name: 'Closed trades' })).getByText(
+        'Net',
+      ),
+    );
+    const byNet = nets();
+    expect(byNet).not.toEqual(byClose);
+    await userEvent.click(bar);
+    expect(bar).toHaveAttribute('aria-expanded', 'false');
+    expect(
+      screen.queryByRole('table', { name: 'Closed trades' }),
+    ).not.toBeInTheDocument();
+    // the summary is untouched
+    expect(screen.getByText('3 · 67% · -14.03')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Summary/ })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    );
+    await userEvent.click(bar);
+    expect(nets()).toEqual(byNet);
+  });
+
+  it('what was folded is still folded when the view is opened again', async () => {
+    const first = open();
+    await userEvent.click(
+      await screen.findByRole('button', { name: /^Summary/ }),
+    );
+    await userEvent.click(screen.getByRole('button', { name: /^Trades/ }));
+    first.unmount();
+    open();
+    expect(
+      await screen.findByRole('button', { name: /^Summary/ }),
+    ).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByRole('button', { name: /^Trades/ })).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    );
+    expect(
+      JSON.parse(localStorage.getItem('zt:terminal:v1') ?? '{}'),
+    ).toMatchObject({ analyticsSummary: false, analyticsTrades: false });
+  });
+
+  it('a saved fold is read back when the page loads; anything else saved is unfolded', async () => {
+    localStorage.setItem(
+      'zt:terminal:v1',
+      JSON.stringify({ analyticsTrades: false, analyticsSummary: 'no' }),
+    );
+    vi.resetModules();
+    const fresh = await import('../../shell/terminalStore');
+    expect(fresh.terminalStore.get()).toMatchObject({
+      analyticsSummary: true,
+      analyticsTrades: false,
+    });
+    // preferences saved before the folds existed
+    localStorage.setItem('zt:terminal:v1', JSON.stringify({ chartTf: 'H1' }));
+    vi.resetModules();
+    const older = await import('../../shell/terminalStore');
+    expect(older.terminalStore.get()).toMatchObject({
+      chartTf: 'H1',
+      analyticsSummary: true,
+      analyticsTrades: true,
+    });
   });
 
   it('the sums and the holding time in words', () => {
