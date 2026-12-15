@@ -402,6 +402,23 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
     }
 
     /**
+     * What closed each of these positions, as the ledger read it from the broker's closing order when
+     * the close happened. A position the ledger has no reason for (closed while the service was not
+     * connected, read back from history) is left out.
+     */
+    async closeReasons(positionIds: number[]): Promise<Map<number, CloseReason>> {
+        if (!positionIds.length) return new Map();
+        const rows = await this.trades
+            .find(
+                { positionId: { $in: positionIds }, closeReason: { $exists: true } },
+                { positionId: 1, closeReason: 1 },
+            )
+            .lean()
+            .exec();
+        return new Map(rows.flatMap((r) => (r.closeReason ? [[r.positionId, r.closeReason] as const] : [])));
+    }
+
+    /**
      * Why a position was opened: the order record the bot wrote when it sent the order, read back
      * (the rule and its score, the rule's proposal before the AI, the AI's answer, the sizing, what
      * each guard saw, the settings of that round). `recorded: false` when the bot has no record of it.

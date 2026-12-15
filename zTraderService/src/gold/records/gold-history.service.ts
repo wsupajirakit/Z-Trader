@@ -85,8 +85,16 @@ export class GoldHistoryService {
      * Closed trades of the last `days` days with their sums. `scope` = one instrument (the default
      * is the one selected in the header) or 'all': every instrument the bot has a profile for, each
      * deal under its own instrument, with the sums per instrument next to the totals.
+     *
+     * `closeReasons` = the trade ledger's reading of the broker's closing orders, from a caller that
+     * has the ledger: with it a row says what closed the trade where the price alone cannot (a market
+     * close by hand, a stop that was moved). Without it, or when it fails, such a row says "other".
      */
-    async history(days: number, scope: HistoryScope = this.instruments.active) {
+    async history(
+        days: number,
+        scope: HistoryScope = this.instruments.active,
+        closeReasons?: (positionIds: number[]) => Promise<Map<number, string>>,
+    ) {
         if (!this.ctraderService.isAuthorized) throw new DomainError('cTrader not authorized');
         const all = scope === 'all';
         // a deal names its symbol by the broker's id: every profile's id has to be known first
@@ -127,13 +135,24 @@ export class GoldHistoryService {
             if (o.positionId) orderByPos.set(Number(o.positionId), o);
         }
 
-        // 4) rows and sums
+        // 4) what the ledger read from each closing order
+        let ledger = new Map<number, string>();
+        if (closeReasons) {
+            try {
+                ledger = await closeReasons(posIds);
+            } catch (e) {
+                this.logger.warn(`close reasons of the ledger not read (${errorMessage(e)}): exits by price alone`);
+            }
+        }
+
+        // 5) rows and sums
         const { rows, skipped } = buildRows({
             deals,
             profileOf: (symbolId) => this.instruments.profileBySymbolId(symbolId),
             orderOf: (positionId) => orderByPos.get(positionId),
             trendAt,
             only: all ? null : scope.key,
+            closedBy: (positionId) => ledger.get(positionId),
         });
         return {
             days,

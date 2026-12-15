@@ -1421,3 +1421,55 @@ whole web suite (30 files, 163 tests: the shared table and the Bot page are used
 not as seen. **Not run:** the rest of the e2e suite, `test:instruments`, `test:research`, no replay.
 
 **After this update the loop is as it was**: nothing here starts or stops it.
+
+## 24. Update of 15 Dec 2026 (17:05): what closed a trade, and a breadcrumb that leads back
+
+Two requests of the owner, in this order: the "other" in the Exit column of the analytics says
+nothing ("what does it tell, which reason?"), and every step of the breadcrumb under the top bar
+should lead back to its page. Nothing here changes what the bot trades.
+
+- **Why "other" said nothing.** The analytics compared the closing price with the stop and the
+  target the order was *opened* with. A stop the bot moved afterwards (the lock at +1R, the trail,
+  a trade review) and a market close by hand are at neither, so all of them fell into "other".
+- **The Exit column now reads the trade ledger too.** The ledger keeps what the broker's closing
+  order was (a stop order, a target order or a market close), written when the close happened.
+  `GET /api/dashboard/history` hands those reasons to the rows (`TradesService.closeReasons`), and
+  `exitKind` (`src/gold/records/history-rows.ts`) names:
+  - `MANUAL`: a market close the bot did not ask for (the dashboard, the broker's app, "Close all");
+  - for a stop order that filled away from the first stop, the nearest level on record: `LOCK` (entry
+    +0.1R, the bot's own orders only), `TIGHTENED` (the stop the last applied `TIGHTEN` review left;
+    shown as "REVIEW SL"), else `TRAIL` when it closed at +0.75R or better (the trail never sits
+    nearer), else `MOVED` (shown as "MOVED SL": the records do not say what moved it);
+  - `SL`, `TP`, `TIME`, `REVIEW` as before, the nearest level winning where two are within the
+    tolerance.
+  `other` is left for a trade the ledger has no closing order for (it closed while the service was
+  not connected): nothing is guessed from the price alone. `GET /gold/history` (machines) has no
+  ledger and answers as before.
+- **Every label explains itself.** Pointing at a label of the Exit column says what it means
+  (`web/src/features/history/exitKinds.ts`), "other" included.
+- **Breadcrumb.** Every step before the last is a link: Home to the terminal, the menu entry to its
+  page, and under the archive the mode of a round to the list of that mode's rounds
+  (`/archive?mode=intraday`). The archive list narrowed to a mode shows the mode as its last step, so
+  "Archive" there leads back to every round. The last step is the page itself and is not a link. The
+  logic moved out of the top bar into `web/src/shell/breadcrumb.ts`; a path that only starts like a
+  menu entry is no longer taken for it.
+- Files: `src/gold/records/history-rows.ts`, `src/gold/records/gold-history.service.ts`,
+  `src/trades/trades.service.ts`, `src/dashboard/dashboard.controller.ts`, `docs/api.md`; web:
+  `api/types.ts`, `features/history/exitKinds.ts` (new), `features/history/HistoryView.tsx`,
+  `shell/breadcrumb.ts` (new), `shell/TopBar.tsx`.
+- Tests: `test/trade-history.test.js` (each kind, with and without the ledger, and through the rows),
+  `test/e2e/trades-ledger.e2e.test.mts` (the reasons of a set of positions; none for a close read
+  back from history); web: `features/history/HistoryView.test.tsx` (the labels and what they say),
+  `shell/breadcrumb.test.ts`, `shell/TopBar.test.tsx` (from a round back to its mode, the archive,
+  home).
+
+**Checked** (in a copy of the tree): `nest build`, `npm run typecheck`, eslint on the service and
+the e2e files (no error, the same 189 warnings), `test/trade-history.test.js` (5 tests), the e2e
+files of the ledger and of the dashboard (28 tests), and for the web `tsc -b`, eslint with no
+warning allowed, and the tests of `src/app`, `src/shell` and `src/features/history` (8 files, 46
+tests). **Not checked:** not looked at in a browser, and the rows of the server are not at hand
+here: which of its "other" rows turn into which label depends on what its ledger holds.
+**Not run:** the rest of the e2e suite, the rest of `test:instruments`, the rest of the web suite,
+`test:research`, no replay.
+
+**After this update the loop is as it was**: nothing here starts or stops it.

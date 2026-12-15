@@ -1,6 +1,7 @@
 import Box from '@mui/material/Box';
 import ToggleButton from '@mui/material/ToggleButton';
 import ToggleButtonGroup from '@mui/material/ToggleButtonGroup';
+import Tooltip from '@mui/material/Tooltip';
 import { LineChart } from '@mui/x-charts/LineChart';
 import { useQuery } from '@tanstack/react-query';
 import { useId, useMemo, useState } from 'react';
@@ -22,6 +23,7 @@ import {
   useTerminalPrefs,
 } from '../../shell/terminalStore';
 import { capsLabel } from '../../theme/theme';
+import { EXIT } from './exitKinds';
 import { holdText, sumRows } from './historyRows';
 
 /** every instrument together */
@@ -178,7 +180,19 @@ export function HistoryView({ chart = true }: { chart?: boolean }) {
       {
         id: 'exit',
         header: 'Exit',
-        cell: (t) => t.exit_kind,
+        cell: (t) => {
+          // a kind this page does not know (a newer server) is shown as it came
+          const exit = EXIT[t.exit_kind] as (typeof EXIT)['SL'] | undefined;
+          return exit ? (
+            <Tooltip title={exit.hint}>
+              <Box component="span" sx={{ cursor: 'help' }}>
+                {exit.label}
+              </Box>
+            </Tooltip>
+          ) : (
+            t.exit_kind
+          );
+        },
         sortValue: (t) => t.exit_kind,
       },
       {

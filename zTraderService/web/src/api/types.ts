@@ -755,8 +755,24 @@ export interface TradeRow {
   strategy: string;
   h4_trend: 'UP' | 'DOWN' | 'n/a';
   with_trend: boolean | null;
-  /** TIME and REVIEW = the bot closed it itself (older servers send only SL, TP, other, n/a) */
-  exit_kind: 'SL' | 'TP' | 'TIME' | 'REVIEW' | 'other' | 'n/a';
+  /**
+   * What closed it. TIME and REVIEW = the bot closed it itself. From the trade ledger's reading of
+   * the closing order: MANUAL = a market close by hand; LOCK, TRAIL, TIGHTENED, MOVED = at a stop
+   * that was moved after the entry (the +1R lock, the trail, a trade review, not known by what).
+   * `other` = not known (features/history/exitKinds.ts has the wording shown).
+   */
+  exit_kind:
+    | 'SL'
+    | 'TP'
+    | 'TIME'
+    | 'REVIEW'
+    | 'LOCK'
+    | 'TRAIL'
+    | 'TIGHTENED'
+    | 'MOVED'
+    | 'MANUAL'
+    | 'other'
+    | 'n/a';
   /** minutes from the opening deal to the close; null = the opening is outside the period read */
   hold_min: number | null;
   entry_reason: string | null;

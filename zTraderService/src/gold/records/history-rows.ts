@@ -10,8 +10,28 @@
 import type { InstrumentProfile } from '../domain/instruments';
 
 export type H4Trend = 'UP' | 'DOWN' | 'n/a';
-/** TIME and REVIEW = the bot closed it itself (its order record carries the moment it asked) */
-export type ExitKind = 'SL' | 'TP' | 'TIME' | 'REVIEW' | 'other' | 'n/a';
+/**
+ * What closed a trade.
+ *
+ * SL, TP = at the stop or the target it was opened with. TIME, REVIEW = the bot closed it itself
+ * (its order record carries the moment it asked).
+ *
+ * The rest needs the trade ledger, which read the broker's closing order when the close happened:
+ * MANUAL = a market close the bot did not ask for (the dashboard, the broker's app, "Close all").
+ * A stop order that filled away from the first stop is a stop that was moved after the entry:
+ * LOCK = the lock at entry +0.1R that goes in at +1R, TRAIL = the stop that follows 0.75R behind
+ * the price from +1.5R, TIGHTENED = a stop a trade review moved closer, MOVED = moved by something
+ * the records do not name.
+ *
+ * other = not at a level on record, and the ledger has no closing order for it (the trade closed
+ * while the service was not connected). n/a = no order record of the bot, or one without levels.
+ */
+export type ExitKind =
+    'SL' | 'TP' | 'TIME' | 'REVIEW' | 'LOCK' | 'TRAIL' | 'TIGHTENED' | 'MOVED' | 'MANUAL' | 'other' | 'n/a';
+
+/** the bot's own management of an open position (gold-automate, lockAndTrail), in R of the first stop */
+const LOCK_R = 0.1;
+const TRAIL_BEHIND_R = 0.75;
 
 export interface TradeRow {
     closed_utc: string;
@@ -57,6 +77,17 @@ export interface HistoryOrder {
     configHash?: string | null;
     timeExitAt?: Date | string | null;
     reviewCloseAt?: Date | string | null;
+    /** every trade review of the order (domain/trade-review.ts): an applied TIGHTEN moved the stop */
+    reviews?: Array<Record<string, unknown>> | null;
+}
+
+/** what is known about a close besides the order record */
+export interface CloseContext {
+    /** the position's entry price and side: the lock and the trail are counted from them */
+    entry?: number;
+    side?: 'BUY' | 'SELL';
+    /** the trade ledger's reading of the broker's closing order: SL or TP = that order filled, MANUAL = a market close */
+    ledger?: string | null;
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- broker payloads: numbers may arrive as Long
@@ -87,16 +118,59 @@ export function openedAtByPosition(deals: Deal[]): Map<number, number> {
     return out;
 }
 
-export function exitKind(order: HistoryOrder | undefined, closePx: number, closeTs: number, pip: number): ExitKind {
+/** the stop the last trade review that moved it left behind */
+function reviewStop(reviews: HistoryOrder['reviews']): number | null {
+    for (const r of [...(reviews ?? [])].reverse()) {
+        if (r?.action === 'TIGHTEN' && r.applied === true && typeof r.new_stop === 'number') return r.new_stop;
+    }
+    return null;
+}
+
+export function exitKind(
+    order: HistoryOrder | undefined,
+    closePx: number,
+    closeTs: number,
+    pip: number,
+    ctx: CloseContext = {},
+): ExitKind {
     if (!order) return 'n/a';
     if (followed(order.timeExitAt, closeTs)) return 'TIME';
     if (followed(order.reviewCloseAt, closeTs)) return 'REVIEW';
     if (!order.stopLoss && !order.takeProfit) return 'n/a';
+    if (ctx.ledger === 'MANUAL') return 'MANUAL';
     // spread and slippage: six pips, or 0.04% of the price where that is more (gold: about $1.5)
     const tol = Math.max(pip * 6, closePx * 0.0004);
-    if (order.stopLoss && Math.abs(closePx - order.stopLoss) <= tol) return 'SL';
-    if (order.takeProfit && Math.abs(closePx - order.takeProfit) <= tol) return 'TP';
-    return 'other';
+    const stopFilled = ctx.ledger === 'SL';
+    const dir = ctx.side === 'BUY' ? 1 : ctx.side === 'SELL' ? -1 : 0;
+    const entry = ctx.entry ?? 0;
+    const risk = dir && entry && order.stopLoss ? dir * (entry - order.stopLoss) : 0;
+    // only the bot's own positions get the lock and the trail
+    const managed = order.strategy === 'GOLD_AI' && risk > 0;
+
+    // the levels the close can have happened at: the nearest one within the tolerance is it
+    const levels: Array<[ExitKind, number]> = [];
+    if (order.stopLoss && ctx.ledger !== 'TP') levels.push(['SL', order.stopLoss]);
+    if (order.takeProfit && !stopFilled) levels.push(['TP', order.takeProfit]);
+    if (stopFilled) {
+        // a stop order filled: besides the first stop, it can be one that was moved since
+        const tightened = reviewStop(order.reviews);
+        if (tightened) levels.push(['TIGHTENED', tightened]);
+        if (managed) levels.push(['LOCK', entry + dir * LOCK_R * risk]);
+    }
+    let best: ExitKind | null = null;
+    let bestGap = tol;
+    for (const [kind, level] of levels) {
+        const gap = Math.abs(closePx - level);
+        if (gap <= bestGap) {
+            best = kind;
+            bestGap = gap;
+        }
+    }
+    if (best) return best;
+    if (ctx.ledger === 'TP') return 'TP';
+    if (!stopFilled) return 'other';
+    // a moved stop at none of the levels on record: the trail never sits nearer than 0.75R to the entry
+    return managed && dir * (closePx - entry) >= TRAIL_BEHIND_R * risk - tol ? 'TRAIL' : 'MOVED';
 }
 
 export function buildRows(input: {
@@ -107,6 +181,8 @@ export function buildRows(input: {
     trendAt: (instrument: string, ts: number) => H4Trend;
     /** one instrument's rows only; left out = every instrument with a profile */
     only?: string | null;
+    /** the trade ledger's close reason of a position, where the caller has the ledger */
+    closedBy?: (positionId: number) => string | null | undefined;
 }): { rows: TradeRow[]; skipped: number } {
     const opened = openedAtByPosition(input.deals);
     const rows: TradeRow[] = [];
@@ -142,7 +218,11 @@ export function buildRows(input: {
             strategy: order?.strategy || order?.mode || 'unknown',
             h4_trend: trend,
             with_trend: trend === 'n/a' ? null : (trend === 'UP') === (side === 'BUY'),
-            exit_kind: exitKind(order, closePx, closeTs, p.pip),
+            exit_kind: exitKind(order, closePx, closeTs, p.pip, {
+                entry: num(det.entryPrice),
+                side,
+                ledger: input.closedBy?.(positionId),
+            }),
             hold_min: openTs && closeTs >= openTs ? Math.round((closeTs - openTs) / 60_000) : null,
             entry_reason: order?.reason || order?.message || null,
             playbook: order?.playbookRef || null,

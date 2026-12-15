@@ -222,7 +222,10 @@ export class DashboardController {
     async tradeHistory(@Query() q: HistoryQuery) {
         try {
             // the analytics of the dashboard cover every instrument unless one is named
-            return await this.history.history(q.days, this.history.scopeOf(q.instrument, 'all'));
+            // with the ledger's close reasons: a market close by hand and a moved stop are told apart
+            return await this.history.history(q.days, this.history.scopeOf(q.instrument, 'all'), (ids) =>
+                this.trades.closeReasons(ids),
+            );
         } catch (e) {
             throw toHttpError(e, this.logger, 'GET history');
         }

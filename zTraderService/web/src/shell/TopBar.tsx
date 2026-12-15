@@ -1,13 +1,16 @@
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import Chip from '@mui/material/Chip';
+import MuiLink from '@mui/material/Link';
 import Tooltip from '@mui/material/Tooltip';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useRouterState } from '@tanstack/react-router';
+import { RouterMuiLink } from '../components/RouterMuiLink';
 import { StatusDot } from '../components/StatusDot';
 import { settingsQuery, statusQuery } from '../data/queries';
 import { ColorModeToggle } from '../theme/ColorModeToggle';
 import { capsLabel } from '../theme/theme';
+import { breadcrumb } from './breadcrumb';
 import { BuildStatus } from './BuildStatus';
 import { InstrumentSelect } from './InstrumentSelect';
 import { NAV } from './navConfig';
@@ -17,14 +20,16 @@ import { RiskGuideButton } from '../features/help/RiskGuideButton';
 import { TradeWindowChip } from '../features/schedule/TradeWindowChip';
 
 const QUICK = ['terminal', 'chart', 'bot', 'strategy', 'trades'] as const;
+const CRUMB_LINK = { '&:hover': { color: 'primary.main' } } as const;
 
-/** brand row with quick links, bot instrument, account mode, feed, risk profile, AI mode, the risk guide, theme and user; breadcrumb and the running build below */
+/** brand row with quick links, bot instrument, account mode, feed, risk profile, AI mode, the risk guide, theme and user; the breadcrumb (every step before the last is a link back) and the running build below */
 export function TopBar() {
   const { data: status } = useQuery(statusQuery);
   const { data: settings } = useQuery(settingsQuery);
   const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const search = useRouterState({ select: (s) => s.location.search });
   const live = status?.accountMode === 'LIVE';
-  const crumbs = breadcrumb(pathname);
+  const crumbs = breadcrumb(pathname, search);
   const profile = settings?.risk_profile ?? null;
   const aiMode = settings?.ai_mode_selected ?? settings?.ai_mode;
 
@@ -177,6 +182,7 @@ export function TopBar() {
         }}
       >
         <Box
+          component="nav"
           sx={{
             display: 'flex',
             alignItems: 'center',
@@ -189,19 +195,44 @@ export function TopBar() {
           aria-label="Breadcrumb"
         >
           {crumbs.map((c, i) => (
-            <Box
-              key={c}
-              component="span"
-              sx={{
-                color: i === crumbs.length - 1 ? 'text.primary' : undefined,
-              }}
-            >
+            <Box key={`${i}:${c.label}`} component="span">
               {i ? (
-                <Box component="span" sx={{ mx: 1, color: 'text.disabled' }}>
+                <Box
+                  component="span"
+                  aria-hidden
+                  sx={{ mx: 1, color: 'text.disabled' }}
+                >
                   ›
                 </Box>
               ) : null}
-              {c}
+              {c.to && c.mode ? (
+                <RouterMuiLink
+                  to="/archive"
+                  search={{ mode: c.mode }}
+                  color="inherit"
+                  sx={CRUMB_LINK}
+                >
+                  {c.label}
+                </RouterMuiLink>
+              ) : c.to ? (
+                <MuiLink
+                  component={Link}
+                  to={c.to}
+                  color="inherit"
+                  underline="hover"
+                  sx={CRUMB_LINK}
+                >
+                  {c.label}
+                </MuiLink>
+              ) : (
+                <Box
+                  component="span"
+                  aria-current="page"
+                  sx={{ color: 'text.primary' }}
+                >
+                  {c.label}
+                </Box>
+              )}
             </Box>
           ))}
         </Box>
@@ -213,15 +244,4 @@ export function TopBar() {
       </Box>
     </Box>
   );
-}
-
-function breadcrumb(pathname: string): string[] {
-  if (pathname === '/') return ['Home', 'Terminal'];
-  const hit = [...NAV]
-    .sort((a, b) => b.to.length - a.to.length)
-    .find((n) => n.to !== '/' && pathname.startsWith(n.to));
-  const rest = hit
-    ? pathname.slice(hit.to.length).split('/').filter(Boolean)
-    : pathname.split('/').filter(Boolean);
-  return ['Home', ...(hit ? [hit.label] : []), ...rest.map(decodeURIComponent)];
 }

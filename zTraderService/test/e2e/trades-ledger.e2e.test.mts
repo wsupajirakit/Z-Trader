@@ -217,6 +217,24 @@ describe('trade ledger', () => {
         assert.deepEqual(symbols(capped), ['XAUUSD']);
     });
 
+    it('says what closed each position asked for; one the ledger has no reason for is left out', async () => {
+        const xau = Number(XAU_OPEN.deal.positionId);
+        const eur = Number(EUR_OPEN.deal.positionId);
+        await ledger.onExecution(XAU_OPEN);
+        await ledger.onExecution(XAU_CLOSE_TP);
+        await ledger.onExecution(EUR_OPEN); // still running
+        const known: Map<number, string> = await ledger.closeReasons([xau, eur, 1]);
+        assert.deepEqual([...known], [[xau, 'TP']]);
+        assert.equal((await ledger.closeReasons([])).size, 0);
+
+        // read back from the deal history, where no closing order is known
+        await trades.deleteMany({});
+        ctrader.deals = [XAU_OPEN.deal, XAU_CLOSE_TP.deal];
+        await ledger.reconcile();
+        assert.equal((await trades.findOne({ positionId: xau }).lean()).status, 'CLOSED');
+        assert.equal((await ledger.closeReasons([xau])).size, 0);
+    });
+
     it('a close the bot asked for at its time exit is named TIME, also when read back from history', async () => {
         const orders = conn.model('Order', OrderSchema);
         const closedAt = Number(XAU_CLOSE_TP.deal.executionTimestamp);

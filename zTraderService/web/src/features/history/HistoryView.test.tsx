@@ -331,6 +331,44 @@ describe('trade analytics', () => {
     expect(terminalStore.get().tableRows).toBe(10);
   });
 
+  it('the Exit column names a stop that was moved and a close by hand, and says what each means', async () => {
+    stubFetch({
+      ...baseRoutes(),
+      'GET /api/dashboard/history': {
+        ...HISTORY,
+        trades: [
+          row({ position_id: 601, exit_kind: 'LOCK', net_usd: 0.27 }),
+          row({ position_id: 602, exit_kind: 'TRAIL', net_usd: 15.22 }),
+          row({ position_id: 603, exit_kind: 'TIGHTENED', net_usd: 4.42 }),
+          row({ position_id: 604, exit_kind: 'MOVED', net_usd: -3.1 }),
+          row({ position_id: 605, exit_kind: 'MANUAL', net_usd: 9.36 }),
+          row({ position_id: 606, exit_kind: 'other', net_usd: 1.2 }),
+        ],
+      },
+    });
+    renderCard(<HistoryView chart={false} />);
+    const table = within(
+      await screen.findByRole('table', { name: 'Closed trades' }),
+    );
+    for (const label of ['LOCK', 'TRAIL', 'REVIEW SL', 'MOVED SL', 'MANUAL'])
+      expect(table.getByText(label)).toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.hover(table.getByText('LOCK'));
+    expect(
+      await screen.findByRole('tooltip', {
+        name: /reached \+1R, the stop went to entry \+0\.1R/,
+      }),
+    ).toBeInTheDocument();
+    await user.unhover(table.getByText('LOCK'));
+    // "other" is what is left when nothing on record says what closed it, and says so
+    await user.hover(table.getByText('other'));
+    expect(
+      await screen.findByRole('tooltip', {
+        name: /what closed it is not known/,
+      }),
+    ).toBeInTheDocument();
+  });
+
   it('the sums and the holding time in words', () => {
     expect(sumRows(HISTORY.trades)).toEqual({
       trades: 3,

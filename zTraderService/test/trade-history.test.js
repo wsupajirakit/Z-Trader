@@ -109,6 +109,58 @@ test('what closed it: a review or a time exit of the bot, the stop, the target, 
     assert.equal(exitKind({}, 1.086, T0, 0.0001), 'n/a');
 });
 
+test('with the ledger: a market close is MANUAL, and a stop that was moved is named by what moved it', () => {
+    // EURUSD sell from 1.0747: first stop 20 pips above, target 40 pips under
+    const order = { strategy: 'GOLD_AI', stopLoss: 1.0767, takeProfit: 1.0707 };
+    const at = (px, ledger, o = order) => exitKind(o, px, T0, 0.0001, { entry: 1.0747, side: 'SELL', ledger });
+    // a market close the bot did not ask for, wherever the price was
+    assert.equal(at(1.0741, 'MANUAL'), 'MANUAL');
+    assert.equal(at(1.0707, 'MANUAL'), 'MANUAL', 'by hand at the target is still by hand');
+    // the stop order filled at the first stop, the target order at the target
+    assert.equal(at(1.0767, 'SL'), 'SL');
+    assert.equal(at(1.0707, 'TP'), 'TP');
+    // +1R was reached, the stop went to entry +0.1R (2 pips in profit) and the price came back to it
+    assert.equal(at(1.0745, 'SL'), 'LOCK');
+    // the trail follows 0.75R behind the price from +1.5R: never nearer than 15 pips in profit
+    assert.equal(at(1.0729, 'SL'), 'TRAIL');
+    // a stop a trade review moved closer: the last one that was really applied
+    const reviewed = {
+        ...order,
+        reviews: [
+            { action: 'HOLD', applied: false, new_stop: null },
+            { action: 'TIGHTEN', applied: true, new_stop: 1.0757 },
+            { action: 'TIGHTEN', applied: false, new_stop: 1.0752 }, // advise: nothing was changed
+        ],
+    };
+    assert.equal(at(1.0757, 'SL', reviewed), 'TIGHTENED');
+    // a stop order that filled where nothing on record put it
+    assert.equal(at(1.0757, 'SL'), 'MOVED');
+    // not the bot's management: no lock and no trail to name
+    assert.equal(at(1.0745, 'SL', { ...order, strategy: 'SONIC' }), 'MOVED');
+    assert.equal(at(1.0729, 'SL', { ...order, strategy: 'SONIC' }), 'MOVED');
+    // without the ledger nothing is guessed
+    assert.equal(at(1.0745, undefined), 'other');
+    assert.equal(at(1.0729, null), 'other');
+    assert.equal(at(1.0767, undefined), 'SL', 'the first stop and the target are still read from the price');
+    // the bot's own marks come first
+    assert.equal(at(1.0741, 'REVIEW', { ...order, reviewCloseAt: new Date(T0 - 800) }), 'REVIEW');
+
+    // through the rows: the entry and the side are the deal's, the reason is the ledger's
+    const rows = (closedBy) =>
+        buildRows({
+            deals: [
+                open(601, 1, T0, 2),
+                close(601, 1, T0 + HOUR, 1, { volume: 800000, price: 1.0745, entry: 1.0747, gross: 160 }),
+            ],
+            profileOf,
+            orderOf: () => order,
+            trendAt: () => 'n/a',
+            closedBy,
+        }).rows;
+    assert.equal(rows((id) => (id === 601 ? 'SL' : undefined))[0].exit_kind, 'LOCK');
+    assert.equal(rows(undefined)[0].exit_kind, 'other');
+});
+
 test('the sums: in total, per instrument, per side, with and against the 4h trend', () => {
     const s = summarize(build(null).rows);
     assert.deepEqual(s.summary, { trades: 3, wins: 1, losses: 2, winrate: 33, net_usd: -17.6 });
