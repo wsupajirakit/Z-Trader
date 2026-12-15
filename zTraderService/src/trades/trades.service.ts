@@ -29,6 +29,9 @@ export interface TradeListQuery {
     limit?: number;
     /** openedAt cursor (ms): rows opened strictly before it */
     before?: number;
+    /** a range of opening times (ms): opened at or after `from`, and before `to`; the totals are of the range */
+    from?: number;
+    to?: number;
 }
 
 /**
@@ -327,7 +330,15 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
         const filter: Record<string, unknown> = {};
         if (q.status === 'open') filter.status = 'OPEN';
         if (q.status === 'closed') filter.status = 'CLOSED';
-        if (q.before) filter.openedAt = { $lt: new Date(q.before) };
+        // the range the caller asked for: it holds for the rows and for the totals
+        const range: Record<string, Date> = {};
+        if (q.from) range.$gte = new Date(q.from);
+        if (q.to) range.$lt = new Date(q.to);
+        // the page cursor is "opened before" as well: the earlier of it and the end of the range
+        const opened = { ...range };
+        if (q.before) opened.$lt = new Date(Math.min(q.before, q.to || q.before));
+        if (Object.keys(opened).length) filter.openedAt = opened;
+        const inRange = Object.keys(range).length ? [{ $match: { openedAt: range } }] : [];
         const limit = Math.max(1, Math.min(500, q.limit ?? 200));
         const [rows, totals] = await Promise.all([
             this.trades
@@ -338,6 +349,7 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
                 .exec(),
             this.trades
                 .aggregate<{ _id: null; closed: number; wins: number; net: number; gross: number; open: number }>([
+                    ...inRange,
                     {
                         $group: {
                             _id: null,

@@ -1,4 +1,4 @@
-import { screen, within } from '@testing-library/react';
+import { fireEvent, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { HistoryResponse, TradeRow } from '../../api/types';
@@ -224,7 +224,111 @@ describe('trade analytics', () => {
       chartTf: 'H1',
       analyticsSummary: true,
       analyticsTrades: true,
+      tableRows: 25,
+      minimized: [],
     });
+    // rows a page that are not on offer, and a list of minimized panels that is not a list of names
+    localStorage.setItem(
+      'zt:terminal:v1',
+      JSON.stringify({ tableRows: 7, minimized: ['a.b', 3, null] }),
+    );
+    vi.resetModules();
+    const odd = await import('../../shell/terminalStore');
+    expect(odd.terminalStore.get()).toMatchObject({
+      tableRows: 25,
+      minimized: ['a.b'],
+    });
+    localStorage.setItem(
+      'zt:terminal:v1',
+      JSON.stringify({ tableRows: 50, minimized: 'all' }),
+    );
+    vi.resetModules();
+    const kept = await import('../../shell/terminalStore');
+    expect(kept.terminalStore.get()).toMatchObject({
+      tableRows: 50,
+      minimized: [],
+    });
+  });
+
+  it('a range of closing days narrows everything at once: the sums, the per-instrument lines and the table', async () => {
+    open();
+    await screen.findByText('All instruments · last 30 days · DEMO');
+    // from the 14th on: the gold loss of the 15th and the EURUSD win of the 14th
+    fireEvent.change(screen.getByLabelText('Closed (UTC) from'), {
+      target: { value: '2026-12-14' },
+    });
+    expect(
+      screen.getByText('All instruments · 2026-12-14 to today · DEMO'),
+    ).toBeInTheDocument();
+    expect(screen.getByText('2 · 50% · -15.23')).toBeInTheDocument();
+    const by = within(screen.getByRole('region', { name: 'By instrument' }));
+    expect(by.getByText('1 · 100% · +9.84')).toBeInTheDocument();
+    expect(nets()).toEqual(['-25.07', '+9.84']);
+    // the 14th alone (both ends count)
+    fireEvent.change(screen.getByLabelText('Closed (UTC) to'), {
+      target: { value: '2026-12-14' },
+    });
+    expect(
+      screen.getByText('All instruments · 2026-12-14 to 2026-12-14 · DEMO'),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText('1 · 100% · +9.84').length).toBeGreaterThan(0);
+    expect(by.getByText('0 · 0% · +0.00')).toBeInTheDocument();
+    expect(nets()).toEqual(['+9.84']);
+    // together with one instrument: gold did not close that day
+    await userEvent.click(screen.getByRole('button', { name: 'XAUUSD' }));
+    expect(
+      screen.getByText('No closed trades in this period'),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText('0 · 0% · +0.00').length).toBeGreaterThan(0);
+    await userEvent.click(
+      screen.getByRole('button', { name: 'Clear the Closed (UTC) days' }),
+    );
+    expect(
+      screen.getByText('XAUUSD · last 30 days · DEMO'),
+    ).toBeInTheDocument();
+    expect(nets()).toEqual(['-25.07']);
+  });
+
+  it('the table of trades comes in pages, with a pager above and under it; the sums stay those of every trade', async () => {
+    const many: HistoryResponse = {
+      ...HISTORY,
+      trades: Array.from({ length: 12 }, (_, i) =>
+        row({
+          position_id: 600 + i,
+          net_usd: i + 1,
+          closed_utc: `2026-12-${String(i + 1).padStart(2, '0')}T10:00:00.000Z`,
+        }),
+      ),
+    };
+    stubFetch({ ...baseRoutes(), 'GET /api/dashboard/history': many });
+    renderCard(<HistoryView chart={false} />);
+    const top = within(
+      await screen.findByRole('navigation', {
+        name: 'Closed trades pages, top',
+      }),
+    );
+    const bottom = within(
+      screen.getByRole('navigation', { name: 'Closed trades pages, bottom' }),
+    );
+    // 25 a page by default: all twelve
+    expect(nets()).toHaveLength(12);
+    await userEvent.selectOptions(
+      top.getByRole('combobox', { name: 'Rows a page' }),
+      '10',
+    );
+    expect(nets()).toHaveLength(10);
+    expect(bottom.getByText('1–10 of 12')).toBeInTheDocument();
+    // newest first
+    expect(nets()[0]).toBe('+12.00');
+    await userEvent.click(
+      bottom.getByRole('button', { name: 'Go to next page' }),
+    );
+    expect(nets()).toEqual(['+2.00', '+1.00']);
+    expect(top.getByText('11–12 of 12')).toBeInTheDocument();
+    // the summary counts all twelve, whatever page is shown
+    expect(screen.getAllByText('12 · 100% · +78.00').length).toBeGreaterThan(0);
+    // the choice is one for every paged table, and remembered
+    expect(terminalStore.get().tableRows).toBe(10);
   });
 
   it('the sums and the holding time in words', () => {

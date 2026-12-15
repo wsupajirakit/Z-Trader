@@ -92,3 +92,47 @@ export function Fold({
     </>
   );
 }
+
+/**
+ * The button alone, for a part that folds away somewhere else on the screen (a line of totals
+ * above a table, switched from the table's toolbar). The caller renders or leaves out the part.
+ */
+export function FoldButton({
+  label,
+  open,
+  onToggle,
+  controls,
+}: {
+  label: string;
+  open: boolean;
+  onToggle: () => void;
+  /** id of the part it folds, when that part is on screen */
+  controls?: string;
+}) {
+  return (
+    <ButtonBase
+      aria-expanded={open}
+      aria-controls={open ? controls : undefined}
+      onClick={onToggle}
+      sx={{
+        minHeight: 26,
+        columnGap: 0.5,
+        pr: 1,
+        fontFamily: 'inherit',
+        '&:hover, &.Mui-focusVisible': { bgcolor: 'action.hover' },
+      }}
+    >
+      <ExpandMore
+        fontSize="small"
+        sx={{
+          color: 'text.secondary',
+          transform: open ? 'none' : 'rotate(-90deg)',
+          transition: 'transform 150ms',
+        }}
+      />
+      <Box component="span" sx={{ ...capsLabel, fontSize: 10.5 }}>
+        {label}
+      </Box>
+    </ButtonBase>
+  );
+}

@@ -189,6 +189,34 @@ describe('trade ledger', () => {
         assert.deepEqual(out.summary, { open: 1, closed: 1, wins: 1, net_usd: 9.6, gross_usd: 10.08 });
     });
 
+    it('a range of opening times lists the trades opened in it, with the totals of that range alone', async () => {
+        await ledger.onExecution(XAU_OPEN);
+        await ledger.onExecution(XAU_CLOSE_TP);
+        await ledger.onExecution(EUR_OPEN);
+        const xauOpened = Number(XAU_OPEN.deal.executionTimestamp);
+        const eurOpened = Number(EUR_OPEN.deal.executionTimestamp);
+        const symbols = (out: unknown) => (out as { trades: { symbol: string }[] }).trades.map((t) => t.symbol);
+        // up to the fill of the EUR position, not with it: the gold trade alone, and its money alone
+        const early = await ledger.list({ status: 'all', from: xauOpened, to: eurOpened });
+        assert.deepEqual(symbols(early), ['XAUUSD']);
+        assert.deepEqual(early.summary, { open: 0, closed: 1, wins: 1, net_usd: 9.6, gross_usd: 10.08 });
+        // from that fill on (the start counts): the running EUR position alone
+        const late = await ledger.list({ status: 'all', from: eurOpened });
+        assert.deepEqual(symbols(late), ['EURUSD']);
+        assert.deepEqual(late.summary, { open: 1, closed: 0, wins: 0, net_usd: 0, gross_usd: 0 });
+        // a range with nothing in it
+        const none = await ledger.list({ status: 'all', to: xauOpened });
+        assert.deepEqual(symbols(none), []);
+        assert.deepEqual(none.summary, { open: 0, closed: 0, wins: 0, net_usd: 0, gross_usd: 0 });
+        // a page inside a range: the cursor cuts the rows, the totals stay those of the range
+        const paged = await ledger.list({ status: 'all', from: xauOpened, before: eurOpened });
+        assert.deepEqual(symbols(paged), ['XAUUSD']);
+        assert.deepEqual(paged.summary, { open: 1, closed: 1, wins: 1, net_usd: 9.6, gross_usd: 10.08 });
+        // a cursor later than the end of the range does not widen it
+        const capped = await ledger.list({ status: 'all', to: eurOpened, before: eurOpened + 1000 });
+        assert.deepEqual(symbols(capped), ['XAUUSD']);
+    });
+
     it('a close the bot asked for at its time exit is named TIME, also when read back from history', async () => {
         const orders = conn.model('Order', OrderSchema);
         const closedAt = Number(XAU_CLOSE_TP.deal.executionTimestamp);

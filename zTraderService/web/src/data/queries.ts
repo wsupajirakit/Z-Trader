@@ -53,12 +53,20 @@ export const positionsQuery = queryOptions({
   refetchInterval: POLL_MS.positions,
 });
 
-/** the trade ledger, first page; older pages load on demand */
-export const tradesQuery = (status: 'open' | 'closed' | 'all') =>
+/**
+ * The trade ledger, first page; older pages load on demand. With a range of opening times the rows
+ * and the totals are of that range; while another range loads, the last one stays on screen.
+ */
+export const tradesQuery = (
+  status: 'open' | 'closed' | 'all',
+  range: { from?: number; to?: number } = {},
+) =>
   queryOptions({
-    queryKey: qk.dashboard.trades(status),
-    queryFn: ({ signal }) => dashboardApi.trades({ status }, signal),
+    queryKey: qk.dashboard.trades(status, range.from, range.to),
+    queryFn: ({ signal }) =>
+      dashboardApi.trades({ status, from: range.from, to: range.to }, signal),
     refetchInterval: POLL_MS.trades,
+    placeholderData: keepPreviousData,
   });
 
 export const accountQuery = queryOptions({

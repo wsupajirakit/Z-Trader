@@ -2,18 +2,27 @@ import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
 import Tooltip from '@mui/material/Tooltip';
 import { useQuery } from '@tanstack/react-query';
-import { useMemo, useState } from 'react';
+import { useCallback, useId, useMemo, useRef, useState } from 'react';
+import { describeError } from '../../api/client';
 import { dashboardApi } from '../../api/dashboard';
 import type { LedgerTrade } from '../../api/types';
 import { DataTable, type Column } from '../../components/DataTable';
+import { DateRange } from '../../components/DateRange';
+import { FoldButton } from '../../components/Fold';
 import {
   ErrorState,
   LoadingState,
   RefreshFailed,
 } from '../../components/States';
 import { tradesQuery } from '../../data/queries';
+import { NO_RANGE, localDayRange, type DayRange } from '../../lib/dayRange';
 import { fmtP } from '../../lib/format';
 import { fmtRunning, fmtUsd } from '../../lib/pnl';
+import {
+  toggleMinimized,
+  useTableRows,
+  useTerminalPrefs,
+} from '../../shell/terminalStore';
 import { capsLabel } from '../../theme/theme';
 import { TradeWhyDialog } from './TradeWhyDialog';
 import { reviewHint, whyLine } from './tradeWhyText';
@@ -41,37 +50,76 @@ const REASON: Record<string, { label: string; color: string; hint: string }> = {
 const when = (iso?: string) =>
   iso ? new Date(iso).toLocaleString('en-GB', { hour12: false }) : '—';
 
+/** the line of totals above the table: folded away it is in the list of what is minimized */
+const TOTALS = 'trades.log.totals';
+
 /**
  * Every position of every instrument the account ever had since the ledger started (and the
  * history imported on its first run), newest first: running ones and closed ones with the broker's
- * own figures. Older pages load on demand; the first page refreshes every 30 s.
+ * own figures. The rows come a page at a time; the server sends 200 and the next 200 are asked for
+ * when a page reaches past them. The first 200 refresh every 30 s.
+ *
+ * A range of opening days (the viewer's clock) narrows the list at the server, so the totals and
+ * the number of pages are those of the range. The line of totals folds away on its own.
  */
 export function TradeLog() {
-  const q = useQuery(tradesQuery('all'));
-  const [older, setOlder] = useState<LedgerTrade[]>([]);
-  const [cursor, setCursor] = useState<number | null | undefined>(undefined);
+  const [days, setDays] = useState<DayRange>(NO_RANGE);
+  const range = useMemo(() => localDayRange(days), [days]);
+  const rangeKey = `${String(range.from)}-${String(range.to)}`;
+  const q = useQuery(tradesQuery('all', range));
+  /** the pages after the first, of one range */
+  const [older, setOlder] = useState<{
+    key: string;
+    trades: LedgerTrade[];
+    cursor: number | null;
+  } | null>(null);
   const [loading, setLoading] = useState(false);
+  const busy = useRef(false);
+  const [failed, setFailed] = useState<string | null>(null);
   /** the trade whose reasons are shown */
   const [why, setWhy] = useState<LedgerTrade | null>(null);
-  const next = cursor === undefined ? (q.data?.next_before ?? null) : cursor;
+  const paging = useTableRows();
+  const totalsOpen = !useTerminalPrefs().minimized.includes(TOTALS);
+  const totalsId = useId();
+  // while another range loads, the rows on screen are still those of the last one
+  const settled = !q.isPlaceholderData;
+  const mine = older?.key === rangeKey ? older : null;
+  const next = mine ? mine.cursor : (q.data?.next_before ?? null);
 
   const rows = useMemo(() => {
     const first = q.data?.trades ?? [];
     const seen = new Set(first.map((t) => t.positionId));
-    return [...first, ...older.filter((t) => !seen.has(t.positionId))];
-  }, [q.data?.trades, older]);
+    return [
+      ...first,
+      ...(mine?.trades ?? []).filter((t) => !seen.has(t.positionId)),
+    ];
+  }, [q.data?.trades, mine]);
 
-  const loadOlder = async () => {
-    if (next == null) return;
+  const loadOlder = useCallback(() => {
+    if (next == null || busy.current) return;
+    busy.current = true;
     setLoading(true);
-    try {
-      const page = await dashboardApi.trades({ status: 'all', before: next });
-      setOlder((o) => [...o, ...page.trades]);
-      setCursor(page.next_before);
-    } finally {
-      setLoading(false);
-    }
-  };
+    setFailed(null);
+    dashboardApi
+      .trades({ status: 'all', before: next, from: range.from, to: range.to })
+      .then(
+        (page) => {
+          // under the key of the range it was asked for: a range picked since does not get its rows
+          setOlder((o) => ({
+            key: rangeKey,
+            trades: [...(o?.key === rangeKey ? o.trades : []), ...page.trades],
+            cursor: page.next_before,
+          }));
+        },
+        (e: unknown) => {
+          setFailed(describeError(e));
+        },
+      )
+      .finally(() => {
+        busy.current = false;
+        setLoading(false);
+      });
+  }, [next, range.from, range.to, rangeKey]);
 
   const columns = useMemo<Column<LedgerTrade>[]>(
     () => [
@@ -294,60 +342,113 @@ export function TradeLog() {
           onRetry={() => void q.refetch()}
         />
       ) : null}
-      <Box
-        aria-label="Trade log summary"
-        sx={{
-          ...capsLabel,
-          fontSize: 10,
-          display: 'flex',
-          gap: 2,
-          px: 1.5,
-          py: 0.75,
-          borderBottom: 1,
-          borderColor: 'divider',
-        }}
-      >
-        <span>{s.open} running</span>
-        <span>
-          {s.closed} closed · {s.wins} won
-          {s.closed ? ` (${Math.round((s.wins / s.closed) * 100)}%)` : ''}
-        </span>
-        <Box sx={{ flex: 1 }} />
-        <span>
-          Net{' '}
-          <Box
-            component="span"
-            className="num"
-            sx={{
-              color: s.net_usd >= 0 ? 'terminal.up' : 'terminal.down',
-              fontSize: 13,
-              fontWeight: 700,
+      {totalsOpen ? (
+        <Box
+          id={totalsId}
+          aria-label="Trade log summary"
+          sx={{
+            ...capsLabel,
+            fontSize: 10,
+            display: 'flex',
+            flexWrap: 'wrap',
+            columnGap: 2,
+            px: 1.5,
+            py: 0.75,
+            borderBottom: 1,
+            borderColor: 'divider',
+            flexShrink: 0,
+          }}
+        >
+          <span>{s.open} running</span>
+          <span>
+            {s.closed} closed · {s.wins} won
+            {s.closed ? ` (${Math.round((s.wins / s.closed) * 100)}%)` : ''}
+          </span>
+          <Box sx={{ flex: 1 }} />
+          <span>
+            Net{' '}
+            <Box
+              component="span"
+              className="num"
+              sx={{
+                color: s.net_usd >= 0 ? 'terminal.up' : 'terminal.down',
+                fontSize: 13,
+                fontWeight: 700,
+              }}
+            >
+              {fmtUsd(s.net_usd)}
+            </Box>
+          </span>
+        </Box>
+      ) : null}
+      {failed ? (
+        <Box
+          role="alert"
+          sx={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 1,
+            px: 1.5,
+            py: 0.5,
+            fontSize: 12,
+            color: 'warning.main',
+            borderBottom: 1,
+            borderColor: 'divider',
+            flexShrink: 0,
+          }}
+        >
+          Older trades could not be loaded: {failed}
+          <Button
+            size="small"
+            onClick={() => {
+              setFailed(null);
             }}
           >
-            {fmtUsd(s.net_usd)}
-          </Box>
-        </span>
-      </Box>
-      <Box sx={{ flex: 1, minHeight: 0 }}>
+            Try again
+          </Button>
+        </Box>
+      ) : null}
+      <Box sx={{ flex: 1, minHeight: 0, overflow: 'auto' }}>
         <DataTable
           columns={columns}
           data={rows}
           getRowId={(t) => String(t.positionId)}
           caption="Trade log"
-          empty="No trades yet"
+          empty={
+            days.from || days.to
+              ? 'No trade was opened in these days'
+              : 'No trades yet'
+          }
+          pagination={{
+            ...paging,
+            // every trade of the range, loaded or not
+            total: s.open + s.closed,
+            // not after a failure (the line above asks again), not for a range still on its way
+            onNeedMore: failed || !settled ? undefined : loadOlder,
+            loading: loading || !settled,
+          }}
+          toolbar={
+            <Box
+              sx={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                columnGap: 1.5,
+              }}
+            >
+              <FoldButton
+                label="Totals"
+                open={totalsOpen}
+                onToggle={() => {
+                  toggleMinimized(TOTALS);
+                }}
+                controls={totalsId}
+              />
+              <DateRange label="Opened" value={days} onChange={setDays} />
+            </Box>
+          }
         />
       </Box>
-      {next != null ? (
-        <Box sx={{ p: 1, textAlign: 'center' }}>
-          <Button
-            size="small"
-            disabled={loading}
-            onClick={() => void loadOlder()}
-          >
-            Load older trades
-          </Button>
-        </Box>
-      ) : null}
       {why ? (
         <TradeWhyDialog
           trade={why}

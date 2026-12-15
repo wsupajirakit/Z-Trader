@@ -1,9 +1,11 @@
 import Box from '@mui/material/Box';
+import LinearProgress from '@mui/material/LinearProgress';
 import Table from '@mui/material/Table';
 import TableBody from '@mui/material/TableBody';
 import TableCell from '@mui/material/TableCell';
 import TableContainer from '@mui/material/TableContainer';
 import TableHead from '@mui/material/TableHead';
+import TablePagination from '@mui/material/TablePagination';
 import TableRow from '@mui/material/TableRow';
 import TableSortLabel from '@mui/material/TableSortLabel';
 import {
@@ -16,7 +18,8 @@ import {
   type RowData,
   type SortingState,
 } from '@tanstack/react-table';
-import { useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { PAGE_SIZES } from '../lib/paging';
 import { EmptyState } from './States';
 
 const features = tableFeatures({
@@ -37,9 +40,36 @@ export interface Column<T> {
   muted?: boolean;
 }
 
+/** pages for a table: the caller keeps the rows-a-page choice, the table keeps the page it is on */
+export interface TablePaging {
+  pageSize: number;
+  onPageSizeChange: (n: number) => void;
+  /**
+   * How many rows there are in all, when `data` holds only the first of them. A page that reaches
+   * past `data` asks for more with `onNeedMore` (not while `loading`); the caller adds them to `data`.
+   */
+  total?: number;
+  /** keep its identity between renders (useCallback): a new one asks again */
+  onNeedMore?: () => void;
+  loading?: boolean;
+}
+
+const pagerSx = {
+  '& .MuiTablePagination-toolbar': { minHeight: 30, pl: 1, pr: 0.5 },
+  '& .MuiTablePagination-selectLabel, & .MuiTablePagination-displayedRows': {
+    m: 0,
+    fontSize: 11,
+  },
+  '& .MuiTablePagination-input': { fontSize: 11, mr: 2, ml: 0.5 },
+  '& .MuiTablePagination-actions': { ml: 1, flexShrink: 0 },
+  '& .MuiTablePagination-actions .MuiIconButton-root': { p: 0.25 },
+} as const;
+
 /**
  * TanStack Table (row model + sorting) rendered with MUI's table: sticky header, compact rows,
- * click a sortable header to sort.
+ * click a sortable header to sort. With `pagination` the rows come a page at a time, with the same
+ * pager above and under the table (`toolbar` sits at the left of the one above); sorting or another
+ * rows-a-page choice goes back to where the first row shown is.
  */
 export function DataTable<T extends RowData>({
   columns,
@@ -50,6 +80,8 @@ export function DataTable<T extends RowData>({
   maxHeight,
   initialSort,
   rowSx,
+  pagination,
+  toolbar,
 }: {
   columns: readonly Column<T>[];
   data: readonly T[];
@@ -59,8 +91,12 @@ export function DataTable<T extends RowData>({
   maxHeight?: number | string;
   initialSort?: SortingState;
   rowSx?: (row: T) => object | undefined;
+  pagination?: TablePaging;
+  /** shown left of the pager above the table (with `pagination` only), also when there is no row */
+  toolbar?: ReactNode;
 }) {
   const [sorting, setSorting] = useState<SortingState>(initialSort ?? []);
+  const [pageIndex, setPageIndex] = useState(0);
   const defs = useMemo(() => {
     const helper = createColumnHelper<typeof features, T>();
     return helper.columns(
@@ -83,13 +119,100 @@ export function DataTable<T extends RowData>({
     data: data,
     getRowId,
     state: { sorting },
-    onSortingChange: setSorting,
+    onSortingChange: (next) => {
+      setSorting(next);
+      // another order: back to its first rows
+      setPageIndex(0);
+    },
   });
 
-  if (!data.length) return <EmptyState>{empty}</EmptyState>;
+  const sorted = table.getRowModel().rows;
+  const size = pagination?.pageSize ?? Math.max(1, sorted.length);
+  const count = pagination
+    ? Math.max(pagination.total ?? 0, data.length)
+    : data.length;
+  // rows went away (another filter, a shorter list): the last page there is
+  const page = Math.min(pageIndex, Math.max(0, Math.ceil(count / size) - 1));
+  const first = page * size;
+  const shown = pagination ? sorted.slice(first, first + size) : sorted;
+  // the page reaches past the rows that are here
+  const short =
+    !!pagination && data.length < count && first + size > data.length;
+  const loading = pagination?.loading ?? false;
+  const needMore = pagination?.onNeedMore;
+  useEffect(() => {
+    if (short && !loading) needMore?.();
+  }, [short, loading, needMore, data.length]);
 
-  return (
-    <TableContainer sx={{ maxHeight, height: maxHeight ? undefined : '100%' }}>
+  const pager = (where: 'top' | 'bottom') =>
+    pagination ? (
+      <Box
+        component="nav"
+        aria-label={`${caption ?? 'Table'} pages, ${where}`}
+        sx={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          flexShrink: 0,
+          minWidth: 0,
+          borderColor: 'divider',
+          ...(where === 'top' ? { borderBottom: 1 } : { borderTop: 1 }),
+        }}
+      >
+        {where === 'top' && toolbar ? (
+          <Box sx={{ minWidth: 0, pl: 1 }}>{toolbar}</Box>
+        ) : null}
+        <TablePagination
+          component="div"
+          count={count}
+          page={page}
+          rowsPerPage={size}
+          rowsPerPageOptions={[...PAGE_SIZES]}
+          labelRowsPerPage="Rows"
+          showFirstButton
+          showLastButton
+          onPageChange={(_e, next) => {
+            setPageIndex(next);
+          }}
+          onRowsPerPageChange={(e) => {
+            const next = Number(e.target.value);
+            pagination.onPageSizeChange(next);
+            // stay where the first row shown is
+            setPageIndex(Math.floor(first / next));
+          }}
+          slotProps={{
+            select: {
+              native: true,
+              inputProps: { 'aria-label': 'Rows a page' },
+            },
+          }}
+          // next to the toolbar while there is room for it, under it when there is not
+          sx={[pagerSx, { flex: '1 1 320px', minWidth: 0 }]}
+        />
+      </Box>
+    ) : null;
+
+  if (!data.length)
+    return pagination && toolbar ? (
+      // nothing to page, but what the toolbar switches has to stay within reach
+      <Box>
+        <Box sx={{ pl: 1, borderBottom: 1, borderColor: 'divider' }}>
+          {toolbar}
+        </Box>
+        <EmptyState>{empty}</EmptyState>
+      </Box>
+    ) : (
+      <EmptyState>{empty}</EmptyState>
+    );
+
+  const body = (
+    <TableContainer
+      sx={
+        pagination
+          ? { flex: '1 1 auto', minHeight: 0, maxHeight }
+          : { maxHeight, height: maxHeight ? undefined : '100%' }
+      }
+    >
       <Table stickyHeader size="small" aria-label={caption}>
         <TableHead>
           {table.getHeaderGroups().map((group) => (
@@ -122,7 +245,7 @@ export function DataTable<T extends RowData>({
           ))}
         </TableHead>
         <TableBody>
-          {table.getRowModel().rows.map((row) => (
+          {shown.map((row) => (
             <TableRow key={row.id} hover sx={rowSx?.(row.original)}>
               {row.getAllCells().map((cell) => {
                 const col = byId.get(cell.column.id);
@@ -142,5 +265,23 @@ export function DataTable<T extends RowData>({
       </Table>
       <Box sx={{ height: 2 }} />
     </TableContainer>
+  );
+  if (!pagination) return body;
+  return (
+    <Box
+      sx={{
+        display: 'flex',
+        flexDirection: 'column',
+        height: maxHeight ? undefined : '100%',
+        minHeight: 0,
+      }}
+    >
+      {pager('top')}
+      {loading ? (
+        <LinearProgress aria-label="Loading more rows" sx={{ height: 2 }} />
+      ) : null}
+      {body}
+      {pager('bottom')}
+    </Box>
   );
 }

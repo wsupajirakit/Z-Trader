@@ -6,6 +6,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useId, useMemo, useState } from 'react';
 import type { TradeAgg, TradeRow } from '../../api/types';
 import { DataTable, type Column } from '../../components/DataTable';
+import { DateRange } from '../../components/DateRange';
 import { Fold } from '../../components/Fold';
 import { RouterMuiLink } from '../../components/RouterMuiLink';
 import { archiveParams } from '../archive/archiveSearch';
@@ -13,8 +14,13 @@ import { Stat } from '../../components/Panel';
 import { ErrorState, LoadingState } from '../../components/States';
 import { historyQuery } from '../../data/queries';
 import { useInstruments } from '../../data/useInstruments';
+import { NO_RANGE, inDayRange, type DayRange } from '../../lib/dayRange';
 import { closedShort, fmtP, money } from '../../lib/format';
-import { terminalStore, useTerminalPrefs } from '../../shell/terminalStore';
+import {
+  terminalStore,
+  useTableRows,
+  useTerminalPrefs,
+} from '../../shell/terminalStore';
 import { capsLabel } from '../../theme/theme';
 import { holdText, sumRows } from './historyRows';
 
@@ -43,11 +49,16 @@ function AggRow({ label, a }: { label: string; a: TradeAgg }) {
  * of what was folded: the table alone fills the view, the summary alone gives the height to the
  * chart. Next to each other the summary keeps to 45% of the view at most. Every part scrolls on its
  * own, so a view too small for it never cuts anything off. What is folded is remembered.
+ *
+ * A range of closing days (UTC, as the table's column) narrows the trades inside the period that
+ * was loaded; the sums, the chart and the table are then of those days. The table comes in pages.
  */
 export function HistoryView({ chart = true }: { chart?: boolean }) {
   const { active, digitsFor } = useInstruments();
   const q = useQuery(historyQuery());
   const [pick, setPick] = useState<string>(ALL);
+  const [days, setDays] = useState<DayRange>(NO_RANGE);
+  const paging = useTableRows();
   const { analyticsSummary: summaryOpen, analyticsTrades: tradesOpen } =
     useTerminalPrefs();
   const id = useId();
@@ -74,8 +85,9 @@ export function HistoryView({ chart = true }: { chart?: boolean }) {
     () =>
       all
         .filter((t) => shown === ALL || t.instrument === shown)
+        .filter((t) => inDayRange(t.closed_utc, days))
         .sort((a, b) => a.closed_utc.localeCompare(b.closed_utc)),
-    [all, shown],
+    [all, shown, days],
   );
   const curve = useMemo(
     () =>
@@ -219,6 +231,11 @@ export function HistoryView({ chart = true }: { chart?: boolean }) {
   const d = q.data;
   const total = sumRows(rows);
   const showChart = chart && curve.length > 1;
+  // the days that were loaded (counted from when they were read): nothing outside them can be picked
+  const today = new Date(q.dataUpdatedAt).toISOString().slice(0, 10);
+  const firstDay = new Date(q.dataUpdatedAt - d.days * 86_400_000)
+    .toISOString()
+    .slice(0, 10);
   return (
     <Box
       sx={{
@@ -243,8 +260,11 @@ export function HistoryView({ chart = true }: { chart?: boolean }) {
               component="span"
               sx={{ ...capsLabel, fontSize: 10, color: 'text.secondary' }}
             >
-              {shown === ALL ? 'All instruments' : shown} · last {d.days} days ·{' '}
-              {d.account_mode}
+              {shown === ALL ? 'All instruments' : shown} ·{' '}
+              {days.from || days.to
+                ? `${days.from || 'start'} to ${days.to || 'today'}`
+                : `last ${String(d.days)} days`}{' '}
+              · {d.account_mode}
             </Box>
             {summaryOpen ? null : (
               // folded, the bar still says the total
@@ -263,27 +283,40 @@ export function HistoryView({ chart = true }: { chart?: boolean }) {
           </>
         }
         actions={
-          instruments.length > 1 ? (
-            <ToggleButtonGroup
-              exclusive
-              size="small"
-              value={shown}
-              onChange={(_, v: string | null) => {
-                if (v) setPick(v);
-              }}
-              aria-label="Instrument"
-              sx={{ flexWrap: 'wrap', my: 0.25 }}
-            >
-              <ToggleButton value={ALL} sx={{ py: 0.25, fontSize: 11 }}>
-                All
-              </ToggleButton>
-              {instruments.map((k) => (
-                <ToggleButton key={k} value={k} sx={{ py: 0.25, fontSize: 11 }}>
-                  {k}
+          <>
+            <DateRange
+              label="Closed (UTC)"
+              value={days}
+              onChange={setDays}
+              min={firstDay}
+              max={today}
+            />
+            {instruments.length > 1 ? (
+              <ToggleButtonGroup
+                exclusive
+                size="small"
+                value={shown}
+                onChange={(_, v: string | null) => {
+                  if (v) setPick(v);
+                }}
+                aria-label="Instrument"
+                sx={{ flexWrap: 'wrap', my: 0.25 }}
+              >
+                <ToggleButton value={ALL} sx={{ py: 0.25, fontSize: 11 }}>
+                  All
                 </ToggleButton>
-              ))}
-            </ToggleButtonGroup>
-          ) : null
+                {instruments.map((k) => (
+                  <ToggleButton
+                    key={k}
+                    value={k}
+                    sx={{ py: 0.25, fontSize: 11 }}
+                  >
+                    {k}
+                  </ToggleButton>
+                ))}
+              </ToggleButtonGroup>
+            ) : null}
+          </>
         }
         bodySx={{
           display: 'grid',
@@ -409,7 +442,7 @@ export function HistoryView({ chart = true }: { chart?: boolean }) {
         }
         // hidden, not unmounted: the table keeps the order it was sorted in
         keepMounted
-        bodySx={{ flex: '1 1 0', minHeight: 120, overflow: 'auto' }}
+        bodySx={{ flex: '1 1 0', minHeight: 180, overflow: 'auto' }}
       >
         <DataTable
           columns={columns}
@@ -418,6 +451,7 @@ export function HistoryView({ chart = true }: { chart?: boolean }) {
           caption="Closed trades"
           empty="No closed trades in this period"
           initialSort={[{ id: 'closed', desc: true }]}
+          pagination={paging}
         />
       </Fold>
     </Box>

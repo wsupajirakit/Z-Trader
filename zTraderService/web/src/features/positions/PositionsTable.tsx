@@ -1,9 +1,10 @@
 import Box from '@mui/material/Box';
 import Tooltip from '@mui/material/Tooltip';
 import { useQuery } from '@tanstack/react-query';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import type { InstrumentListItem, Position, Quote } from '../../api/types';
 import { DataTable, type Column } from '../../components/DataTable';
+import { FoldButton } from '../../components/Fold';
 import {
   ErrorState,
   LoadingState,
@@ -16,6 +17,11 @@ import {
 } from '../../data/queries';
 import { fmtP } from '../../lib/format';
 import { fmtRunning, fmtUsd, livePnl, type Pnl } from '../../lib/pnl';
+import {
+  toggleMinimized,
+  useTableRows,
+  useTerminalPrefs,
+} from '../../shell/terminalStore';
 import { capsLabel } from '../../theme/theme';
 import { useQuotes } from './useQuotes';
 
@@ -74,8 +80,16 @@ function StateCell({ r, now }: { r: Row; now: number }) {
  * live profit worked out from a light price stream (one connection, only while positions run);
  * WAITING rows show how far the price still is from filling them.
  */
+/** the line of totals above the table: folded away it is in the list of what is minimized */
+const TOTALS = 'trades.positions.totals';
+
 export function PositionsTable({ compact = false }: { compact?: boolean }) {
   const q = useQuery(positionsQuery);
+  const paging = useTableRows();
+  const { minimized } = useTerminalPrefs();
+  // the compact copy (context rail) has no pager and so nothing to fold its totals with
+  const totalsOpen = compact || !minimized.includes(TOTALS);
+  const totalsId = useId();
   const { data: status } = useQuery(statusQuery);
   const { data: instruments } = useQuery(instrumentsQuery);
   const positions = useMemo(() => q.data ?? [], [q.data]);
@@ -276,8 +290,9 @@ export function PositionsTable({ compact = false }: { compact?: boolean }) {
           onRetry={() => void q.refetch()}
         />
       ) : null}
-      {rows.length ? (
+      {rows.length && totalsOpen ? (
         <Box
+          id={totalsId}
           aria-label="Open P&L"
           sx={{
             ...capsLabel,
@@ -320,13 +335,26 @@ export function PositionsTable({ compact = false }: { compact?: boolean }) {
           ) : null}
         </Box>
       ) : null}
-      <Box sx={{ flex: 1, minHeight: 0 }}>
+      <Box sx={{ flex: 1, minHeight: 0, overflow: 'auto' }}>
         <DataTable
           columns={columns}
           data={rows}
           getRowId={(r) => `${r.state}-${r.positionId}`}
           caption="Open positions"
           empty="No open positions"
+          pagination={compact ? undefined : paging}
+          toolbar={
+            rows.length ? (
+              <FoldButton
+                label="Totals"
+                open={totalsOpen}
+                onToggle={() => {
+                  toggleMinimized(TOTALS);
+                }}
+                controls={totalsId}
+              />
+            ) : undefined
+          }
         />
       </Box>
     </Box>

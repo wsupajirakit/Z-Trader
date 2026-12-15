@@ -554,5 +554,10 @@ describe('strategy tests and the reasons of a trade', () => {
         // the trade list carries the short reason field for every row
         const list = (await op.agent.get('/api/dashboard/trades').expect(200)).body;
         for (const row of list.trades) assert.ok('why' in row);
+        // a range of opening times is two numbers of milliseconds; the totals are of the range
+        const none = (await op.agent.get('/api/dashboard/trades?from=1&to=2').expect(200)).body;
+        assert.deepEqual(none.trades, []);
+        assert.deepEqual(none.summary, { open: 0, closed: 0, wins: 0, net_usd: 0, gross_usd: 0 });
+        await op.agent.get('/api/dashboard/trades?from=yesterday').expect(400);
     });
 });

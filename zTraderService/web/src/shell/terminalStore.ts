@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import type { ChartTimeframe } from '../api/types';
+import { DEFAULT_PAGE_SIZE, pageSizeOr } from '../lib/paging';
 
 export type WorkspaceId = 'trader' | 'ai' | 'risk' | 'ops';
 
@@ -27,6 +28,10 @@ export interface TerminalPrefs {
   analyticsSummary: boolean;
   /** trade analytics: the table of trades is unfolded */
   analyticsTrades: boolean;
+  /** rows a page of the paged tables: one choice for all of them */
+  tableRows: number;
+  /** ids of the panels that are minimized (Bot page); a minimized panel is never gone, only docked */
+  minimized: string[];
 }
 
 const STORAGE_KEY = 'zt:terminal:v1';
@@ -52,6 +57,8 @@ export const DEFAULT_PREFS: TerminalPrefs = {
   layouts: {},
   analyticsSummary: true,
   analyticsTrades: true,
+  tableRows: DEFAULT_PAGE_SIZE,
+  minimized: [],
 };
 
 function load(): TerminalPrefs {
@@ -71,6 +78,10 @@ function load(): TerminalPrefs {
       // anything but a saved "folded" is unfolded
       analyticsSummary: p.analyticsSummary !== false,
       analyticsTrades: p.analyticsTrades !== false,
+      tableRows: pageSizeOr(p.tableRows),
+      minimized: Array.isArray(p.minimized)
+        ? p.minimized.filter((x): x is string => typeof x === 'string')
+        : [],
     };
   } catch {
     return DEFAULT_PREFS;
@@ -88,7 +99,7 @@ function subscribe(l: () => void) {
   };
 }
 
-/** UI preferences of the terminal (rail, workspace, chart symbol/source/timeframe, layouts, what is folded), kept in localStorage */
+/** UI preferences of the terminal (rail, workspace, chart symbol/source/timeframe, layouts, what is folded or minimized, rows a page), kept in localStorage */
 export const terminalStore = {
   get: () => state,
   set(
@@ -120,6 +131,28 @@ export const terminalStore = {
 
 export function useTerminalPrefs(): TerminalPrefs {
   return useSyncExternalStore(subscribe, terminalStore.get, terminalStore.get);
+}
+
+const setTableRows = (n: number) => {
+  terminalStore.set({ tableRows: n });
+};
+
+/** the rows-a-page choice of the paged tables, as DataTable's `pagination` takes it */
+export function useTableRows(): {
+  pageSize: number;
+  onPageSizeChange: (n: number) => void;
+} {
+  const { tableRows } = useTerminalPrefs();
+  return { pageSize: tableRows, onPageSizeChange: setTableRows };
+}
+
+/** minimize a panel, or bring a minimized one back */
+export function toggleMinimized(id: string) {
+  terminalStore.set((p) => ({
+    minimized: p.minimized.includes(id)
+      ? p.minimized.filter((x) => x !== id)
+      : [...p.minimized, id],
+  }));
 }
 
 export { TIMEFRAMES };

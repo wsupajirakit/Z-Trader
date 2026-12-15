@@ -74,7 +74,15 @@ export const dashboardApi = {
   positions: (signal?: AbortSignal) =>
     api.get<Position[]>(`${base}/positions`, { signal }),
   trades: (
-    q: { status?: 'open' | 'closed' | 'all'; limit?: number; before?: number },
+    q: {
+      status?: 'open' | 'closed' | 'all';
+      limit?: number;
+      before?: number;
+      /** opened at or after it (ms) */
+      from?: number;
+      /** opened before it (ms) */
+      to?: number;
+    },
     signal?: AbortSignal,
   ) => api.get<LedgerResponse>(`${base}/trades`, { query: { ...q }, signal }),
   /** why a position was opened: what the bot stored when it sent the order */

@@ -1364,3 +1364,60 @@ in a browser, so the heights are as written, not as seen. **Not run:** the rest 
 the service's tests, no replay.
 
 **After this update the loop is as it was**: nothing here starts or stops it.
+
+## 23. Update of 15 Dec 2026 (15:40): pages, date ranges, and panels that minimize
+
+The owner's requests, one after the other while the work was going on: pages for the trade log,
+the analytics and the open positions, with the pager above and under the table; the line of totals
+of the trade log folding away on its own; a date filter with every figure following it; and on the
+Bot page every panel of every tab minimizing (never closing) with the others taking its room.
+Nothing here changes what the bot trades.
+
+- **Pages (`DataTable`, `pagination`).** Open positions (the page and the Launchpad panel, not the
+  compact copy in the context rail), "Trade log (all)" and the analytics table show 10, 25, 50 or 100
+  rows a page, 25 unless chosen otherwise; the choice is one for all three and remembered
+  (`tableRows`). The same pager is above and under the table: rows a page, "1–25 of 71", first,
+  previous, next, last. Sorting goes back to the first page; another rows-a-page choice stays where
+  the first row shown is.
+- **The trade log loads on demand.** The server still sends 200 rows at a time. The pager counts
+  every trade (`summary.open + summary.closed`), and the next 200 are asked for when a page reaches
+  past the rows that are here. The "Load older trades" button is gone. A load that fails says so in
+  a line with "Try again" and is not repeated by itself.
+- **Totals fold on their own.** "Totals" at the left of the pager above folds the line "running ·
+  closed · won · net" of the trade log away, and the "Open P&L" line of the open positions; each
+  on its own, remembered.
+- **Date range, trade log.** "Opened from … to …" (days of the viewer's clock, both ends counted) is
+  applied by the server: `GET /api/dashboard/trades` takes `from` and `to` (ms), and the rows, the
+  totals and so the number of pages are of that range. Without a range nothing changed.
+- **Date range, analytics.** "Closed (UTC) from … to …" narrows the trades of the 30 days that were
+  loaded, in the browser: the sums, the lines per instrument, the chart and the table follow, also
+  together with one instrument. It cannot reach further back than the 30 days.
+- **Bot page: panels that minimize.** Every panel of Trader, AI, Risk and System has a "minimize"
+  button in its title bar. A minimized panel is not closed: it sits as a button in a bar above the
+  panels of its tab, and one click there brings it back. What stays open takes the room: the open
+  panels of a row share its width (one alone has all of it: with "Analysis rounds" minimized,
+  "Execution control" is as wide as the page), a row with none open takes no height, and the two
+  logs grow into the height the window has left (320 and 360 px are now their least). What is
+  minimized is remembered (`minimized`); "Reset" on the Settings page brings everything back. The
+  panels' contents scroll sideways when the panel is narrower than they are, instead of being cut.
+- Files: `src/trades/trades.service.ts`, `src/trades/dto/trades.dto.ts`, `docs/api.md`; web:
+  `components/DataTable.tsx`, `components/DateRange.tsx` (new), `components/PanelDeck.tsx` (new),
+  `components/deckLayout.ts` (new), `components/Fold.tsx` (`FoldButton`), `lib/paging.ts` (new),
+  `lib/dayRange.ts` (new), `shell/terminalStore.ts`,
+  `features/positions/TradeLog.tsx`, `features/positions/PositionsTable.tsx`,
+  `features/history/HistoryView.tsx`, `pages/BotPage.tsx`, `api/dashboard.ts`, `api/queryKeys.ts`,
+  `data/queries.ts`.
+- Tests: `test/e2e/trades-ledger.e2e.test.mts` (a range: rows and totals, with the page cursor),
+  `test/e2e/terminal.e2e.test.mts` (the range through the endpoint; a range that is not a number is
+  refused); web: `components/DataTable.test.tsx`, `components/PanelDeck.test.tsx`,
+  `pages/BotPage.test.tsx`, `features/positions/PositionsTable.test.tsx`,
+  `features/history/HistoryView.test.tsx`.
+
+**Checked** (in a copy of the tree): `nest build`, `npm run typecheck`, eslint on the service and
+the e2e files (no error, the 189 warnings there were before), the e2e files of the ledger and of the
+terminal endpoints (31 tests), and for the web `tsc -b`, eslint with no warning allowed, and the
+whole web suite (30 files, 163 tests: the shared table and the Bot page are used all over).
+**Not checked:** none of it was looked at in a browser, so the widths and heights are as written,
+not as seen. **Not run:** the rest of the e2e suite, `test:instruments`, `test:research`, no replay.
+
+**After this update the loop is as it was**: nothing here starts or stops it.
