@@ -267,6 +267,8 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
     private reviewDropped: Map<string, { side: 'BUY' | 'SELL'; entry: number; why: string }> | undefined;
     /** the daily bars the day-trend rule read last, per instrument (`n` = how many were asked for) */
     private dayBars: Map<string, { bars: { ts: number; close: number }[]; at: number; n: number }> | undefined;
+    /** the GOLD_DAY_TREND value that could not be read and was reported, so that it is reported once */
+    private dayTrendUnread: string | undefined;
     /** a review is waiting for its answer: the passes in between move the stops and leave the asking to it */
     private reviewing: boolean | undefined;
     /** triggers whose one question came back without a usable answer: asked once more, then left */
@@ -1238,6 +1240,8 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             trade_review: this.reviewState(),
             // day trend: instruments whose intraday breaks are traded on the side of the daily trend only ("off" = none)
             day_trend: formatDayTrend(this.dayTrendRule()),
+            // what applies when nothing is set (GOLD_DAY_TREND absent, blank or unreadable)
+            day_trend_default: RULE_DEFAULTS.day_trend,
             ai_gate: this.aiGate(), // near_miss | always | setup_only
             ai_max_calls_per_day: this.aiCaps().day,
             ai_max_calls_per_month: this.aiCaps().month,
@@ -2710,9 +2714,22 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
         await this.recordReview(p, mode, w.clientOrderId || null, review, label);
     }
 
-    /** the day-trend rule in force: instrument -> lookback in days. A value that cannot be read is the default (off). */
+    /**
+     * The day-trend rule in force: instrument -> lookback in days. Nothing set, a blank line and a
+     * value that cannot be read are all the built-in default (RULE_DEFAULTS.day_trend); only "off"
+     * switches the rule off. An unreadable value is reported once.
+     */
     private dayTrendRule(): DayTrendRule {
-        return parseDayTrend(this.cfgOr('GOLD_DAY_TREND', RULE_DEFAULTS.day_trend)) ?? {};
+        const text = this.cfgOr('GOLD_DAY_TREND', RULE_DEFAULTS.day_trend);
+        const rule = parseDayTrend(text);
+        if (rule) return rule;
+        if (this.dayTrendUnread !== text) {
+            this.dayTrendUnread = text;
+            this.logger.warn(
+                `GOLD_DAY_TREND="${text}" cannot be read: the default applies (${RULE_DEFAULTS.day_trend})`,
+            );
+        }
+        return parseDayTrend(RULE_DEFAULTS.day_trend) ?? {};
     }
 
     /**

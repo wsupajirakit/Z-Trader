@@ -424,6 +424,8 @@ export interface BotSettings {
    * trend only, each with its lookback in days ("XAUUSD=60"). Absent on an older service.
    */
   day_trend?: string;
+  /** what the bot uses when nothing is set: the built-in default, in the same form */
+  day_trend_default?: string;
   ai_max_calls_per_day: number;
   ai_max_calls_per_month?: number;
   ai_calls: AiCallUsage;

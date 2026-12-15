@@ -43,7 +43,10 @@
  *                                           day-flat (current, and an intraday position is flat at 16:50 New York)
  *   --cancel-target-first swing             in these modes a waiting LIMIT order goes when the market reaches its
  *                                           target before it fills, and that setup is not sent again
- *   --day-trend XAUUSD=60                   as GOLD_DAY_TREND (addendum S; the bot's own rule, domain/day-trend.ts): on
+ *   --day-trend XAUUSD=60                   as GOLD_DAY_TREND (addendum S; the bot's own rule, domain/day-trend.ts).
+ *                                           The replay has it only when it is given: the bot's default since 15 Dec
+ *                                           2026 is XAUUSD=60, so pass that to replay intraday gold as the bot
+ *                                           trades it, and leave it out to repeat an earlier run. On
  *                                           that instrument an intraday trade is taken only on the side of the change of
  *                                           the daily close over that many finished daily bars (<SYMBOL>_D1; a bar is
  *                                           finished 24 hours after its open). The other side, and a round with no such

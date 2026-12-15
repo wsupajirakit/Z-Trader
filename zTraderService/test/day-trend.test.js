@@ -1,12 +1,14 @@
 /**
  * The day-trend rule (addendum S of tools/research/plan.md, 15 Dec 2026): with it on for an
  * instrument, an intraday proposal is traded only on the side its daily close has moved over the
- * lookback. Off by default: on gold it beat the rule in training and validation and made 3.3R less
- * on 2025-2026, the last condition registered for it.
+ * lookback. On for gold at 60 days by default, the owner's choice of 15 Dec 2026: on gold it beat
+ * the rule in training and validation and made 3.3R less on 2025-2026, the last condition
+ * registered for it.
  *
  *  - domain/day-trend.ts: the setting as text, and the side of the trend from daily bars
- *  - GoldAutomateService: the guard of the round (off by default, intraday only, a trend that
- *    cannot be read is not traded), the daily bars it keeps, and the setting
+ *  - GoldAutomateService: the guard of the round (gold at 60 days unless a setting says otherwise,
+ *    intraday only, a trend that cannot be read is not traded), the daily bars it keeps, and the
+ *    setting
  *
  * Uses dist/ (no broker, no network): npm run build:api && node --test test/day-trend.test.js
  */
@@ -32,7 +34,8 @@ const trendBars = (n, from, to, lastOpen, running = from) => daily([...Array(n).
 
 // ---- the setting as text ----
 test('the setting: "off" or instruments with a lookback; anything else cannot be read', () => {
-    assert.equal(RULE_DEFAULTS.day_trend, 'off', 'off by default');
+    assert.equal(RULE_DEFAULTS.day_trend, 'XAUUSD=60', 'gold at 60 days by default');
+    assert.deepEqual(D.parseDayTrend(RULE_DEFAULTS.day_trend), { XAUUSD: 60 }, 'the default is a value the bot reads');
     for (const none of ['off', 'OFF', '', '  ', undefined, null]) assert.deepEqual(D.parseDayTrend(none), {});
     assert.deepEqual(D.parseDayTrend('XAUUSD=60'), { XAUUSD: 60 });
     assert.deepEqual(D.parseDayTrend(' eurusd = 90 , XAUUSD=60 '), { EURUSD: 90, XAUUSD: 60 });
@@ -115,19 +118,55 @@ const lastOpen = () => Date.now() - 2 * HOUR;
 const up60 = () => trendBars(60, 4000, 4300, lastOpen()).map((b) => ({ ...b, open: b.close, high: b.close, low: b.close, volume: 1 }));
 const down60 = () => trendBars(60, 4300, 4000, lastOpen());
 
-test('off by default: every proposal goes on as it is and the broker is not asked', async () => {
-    for (const setting of [undefined, 'off', '']) {
+test('nothing set: gold trades on the side of its 60-day trend, the other instruments on both sides', async () => {
+    // no setting at all, and a blank one saved from the dashboard: the built-in default
+    for (const setting of [undefined, '', '   ']) {
         const { o, calls } = bot(setting, { bars: down60() });
+        assert.deepEqual(o.dayTrendRule(), { XAUUSD: 60 }, JSON.stringify(setting));
+        const trace = { guards: {} };
+        const against = await o.dropIfAgainstDayTrend('intraday', XAU, ta(), trace);
+        assert.equal(against.order_type, 'NO_TRADE', 'a buy against a falling daily close');
+        assert.match(against.reason, /the BUY setup is against the daily trend .* over 60 days\).*only SELL setups are traded/);
+        assert.equal(trace.guards.day_trend, '60 days: down');
+        const withIt = sell();
+        assert.equal(await o.dropIfAgainstDayTrend('intraday', XAU, withIt, { guards: {} }), withIt, 'a sell with it');
+        assert.deepEqual(calls.daily, [{ key: 'XAUUSD', n: 70 }]);
+        // a pair is not in the default
+        const eur = ta({ entry: 1.16, sl: 1.158, tp1: 1.163 });
+        assert.equal(await o.dropIfAgainstDayTrend('intraday', EUR, eur, { guards: {} }), eur);
+        assert.equal(calls.daily.length, 1, 'the broker is not asked for a pair');
+    }
+});
+
+test('"off" switches it off: every proposal goes on as it is and the broker is not asked', async () => {
+    for (const setting of ['off', 'OFF', ' off ']) {
+        const { o, calls } = bot(setting, { bars: down60() });
+        assert.deepEqual(o.dayTrendRule(), {}, setting);
         const d = ta();
         assert.equal(await o.dropIfAgainstDayTrend('intraday', XAU, d, { guards: {} }), d);
         assert.equal(calls.daily.length, 0);
     }
-    // a value in the environment that cannot be read is the default, not a rule nobody chose
+    // written in the environment it is off as well
     const { o, calls } = bot(undefined, { bars: down60() });
-    o.configService = { get: (k, d) => (k === 'GOLD_DAY_TREND' ? 'XAUUSD=sixty' : d) };
-    assert.deepEqual(o.dayTrendRule(), {});
+    o.configService = { get: (k, d) => (k === 'GOLD_DAY_TREND' ? 'off' : d) };
     assert.equal((await o.dropIfAgainstDayTrend('intraday', XAU, ta())).order_type, 'BUY_STOP');
     assert.equal(calls.daily.length, 0);
+});
+
+test('a value in the environment that cannot be read is the default, said once in the log', async () => {
+    const { o, calls } = bot(undefined, { bars: down60() });
+    o.configService = { get: (k, d) => (k === 'GOLD_DAY_TREND' ? 'XAUUSD=sixty' : d) };
+    assert.deepEqual(o.dayTrendRule(), { XAUUSD: 60 });
+    assert.deepEqual(o.dayTrendRule(), { XAUUSD: 60 });
+    assert.deepEqual(calls.warned, ['GOLD_DAY_TREND="XAUUSD=sixty" cannot be read: the default applies (XAUUSD=60)']);
+    assert.equal((await o.dropIfAgainstDayTrend('intraday', XAU, ta())).order_type, 'NO_TRADE', 'the default rule decides');
+    assert.equal((await o.dropIfAgainstDayTrend('intraday', XAU, sell())).order_type, 'SELL_STOP');
+    // another unreadable value is said as well; a readable one is not
+    o.configService = { get: (k, d) => (k === 'GOLD_DAY_TREND' ? 'on' : d) };
+    assert.deepEqual(o.dayTrendRule(), { XAUUSD: 60 });
+    o.configService = { get: (k, d) => (k === 'GOLD_DAY_TREND' ? 'XAUUSD=90' : d) };
+    assert.deepEqual(o.dayTrendRule(), { XAUUSD: 90 });
+    assert.equal(calls.warned.length, 2);
 });
 
 test('on: a proposal with the daily trend is traded, one against it is a round without a proposal', async () => {
@@ -265,7 +304,7 @@ function settingsBot() {
 
 test('the setting is changed from the dashboard; a value the bot cannot read is refused and nothing changes', () => {
     const o = settingsBot();
-    assert.deepEqual(o.dayTrendRule(), {});
+    assert.deepEqual(o.dayTrendRule(), { XAUUSD: 60 }, 'the default until something is saved');
     assert.equal(o.setSettings({ day_trend: 'eurusd=90, XAUUSD=60' }).day_trend, 'XAUUSD=60,EURUSD=90');
     assert.deepEqual(o.dayTrendRule(), { XAUUSD: 60, EURUSD: 90 });
     assert.equal(o.overrides.get('GOLD_DAY_TREND'), 'XAUUSD=60,EURUSD=90');
@@ -277,13 +316,20 @@ test('the setting is changed from the dashboard; a value the bot cannot read is 
     assert.deepEqual(o.dayTrendRule(), { XAUUSD: 60, EURUSD: 90 }, 'one bad field: nothing applied');
     assert.equal(o.persisted, 1);
     assert.equal(o.setSettings({ day_trend: 'off' }).day_trend, 'off');
-    assert.deepEqual(o.dayTrendRule(), {});
+    assert.deepEqual(o.dayTrendRule(), {}, 'Off saved from the dashboard stays off: it is not "nothing set"');
+    assert.equal(o.overrides.get('GOLD_DAY_TREND'), 'off');
+    assert.equal(o.persisted, 2);
 });
 
-test('a blank line in the environment is the default (off); a rule written there is read', () => {
+test('a blank line in the environment is the default (gold at 60 days); a rule written there is read', () => {
     const o = settingsBot();
     o.configService = { get: (k, d) => (k === 'GOLD_DAY_TREND' ? '' : d) };
-    assert.deepEqual(o.dayTrendRule(), {});
-    o.configService = { get: (k, d) => (k === 'GOLD_DAY_TREND' ? 'XAUUSD=60' : d) };
     assert.deepEqual(o.dayTrendRule(), { XAUUSD: 60 });
+    o.configService = { get: (k, d) => (k === 'GOLD_DAY_TREND' ? 'XAUUSD=120,GBPUSD=60' : d) };
+    assert.deepEqual(o.dayTrendRule(), { XAUUSD: 120, GBPUSD: 60 });
+    o.configService = { get: (k, d) => (k === 'GOLD_DAY_TREND' ? 'off' : d) };
+    assert.deepEqual(o.dayTrendRule(), {});
+    // the dashboard's choice comes before the environment
+    o.setSettings({ day_trend: 'XAUUSD=40' });
+    assert.deepEqual(o.dayTrendRule(), { XAUUSD: 40 });
 });

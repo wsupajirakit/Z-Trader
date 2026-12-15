@@ -12,15 +12,23 @@ const pressed = (group: HTMLElement, name: string) =>
   within(group).getByRole('button', { name }).getAttribute('aria-pressed');
 
 describe('day trend', () => {
-  it('is off for every instrument until it is switched on, with what the replay said in view', async () => {
-    stubFetch(baseRoutes());
+  it('shows the default the bot ships with: gold at 60 days, a pair off, with what the replay said in view', async () => {
+    stubFetch({
+      ...baseRoutes(),
+      'GET /api/dashboard/settings': settings({ day_trend: 'XAUUSD=60' }),
+    });
     renderCard(<DayTrend instruments={['XAUUSD', 'EURUSD']} />);
     const gold = await screen.findByRole('group', { name: 'Day trend XAUUSD' });
-    expect(pressed(gold, 'Off')).toBe('true');
-    expect(pressed(gold, '60 days')).toBe('false');
+    expect(pressed(gold, '60 days')).toBe('true');
+    expect(pressed(gold, 'Off')).toBe('false');
     expect(
       pressed(screen.getByRole('group', { name: 'Day trend EURUSD' }), 'Off'),
     ).toBe('true');
+    expect(
+      screen.getByText(
+        /With nothing saved the bot uses XAUUSD 60 days, the owner's choice\./,
+      ),
+    ).toBeInTheDocument();
     expect(
       screen.getByText('+70.9R 2018–2022 · +18.4R 2023–2024 · −3.3R 2025–2026'),
     ).toBeInTheDocument();
@@ -28,6 +36,17 @@ describe('day trend', () => {
       screen.getByText(/made 3\.3R less in 2025–2026/),
     ).toBeInTheDocument();
     expect(screen.getByText(/it is not an\s+edge/)).toBeInTheDocument();
+  });
+
+  it('Off saved for gold is shown as off, and the default is still named', async () => {
+    stubFetch(baseRoutes());
+    renderCard(<DayTrend instruments={['XAUUSD']} />);
+    const gold = await screen.findByRole('group', { name: 'Day trend XAUUSD' });
+    expect(pressed(gold, 'Off')).toBe('true');
+    expect(pressed(gold, '60 days')).toBe('false');
+    expect(
+      screen.getByText(/With nothing saved the bot uses XAUUSD 60 days/),
+    ).toBeInTheDocument();
   });
 
   it('an operator switches one instrument on or off; the others keep what they had', async () => {

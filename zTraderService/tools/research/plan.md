@@ -1376,3 +1376,26 @@ untuned-g0, untuned-trend-60), the same analysis (`gold_why.py`, sections S2a an
   check runs after the filter in the bot and is not in the replay.
 - **No new comparison was run for this.** The count of registered comparisons stays as it was after
   S2.
+
+### Addendum S — the default (15 Dec 2026 13:58 +07, system clock)
+- **Not a registered comparison and not a result.** After reading the results the owner asked for a
+  default for the day-trend setting, and for the best value. The verdict of S1 stands: the filter
+  failed its last condition (2025-2026: 3.3R less than the rule on gold) and by the plan no default
+  changed. The default below is the owner's choice, recorded here so that nobody reads it later as
+  a pass.
+- **What changed.** `RULE_DEFAULTS.day_trend` is `XAUUSD=60` (was `off`). No `GOLD_DAY_TREND`, a
+  blank one and one that cannot be read are that default; only `off` switches the rule off, and
+  what the Bot page saves comes before the environment. The settings report it as
+  `day_trend_default`.
+- **Why 60 days, from the runs of S1 and S2 only (no new run).** The lookback fixed before S1; the
+  highest of the six in training (+70.9R; 90 days +63.0R, 120 days +55.2R, 40 days +53.6R, 250 days
+  +47.5R, 20 days +41.2R) and higher than the rule in validation (+18.4R). Training and validation
+  together: 60 days +89.3R, 120 days +88.6R, 90 days +84.3R. Those three cannot be told apart, and
+  taking 120 days for its validation figure (+33.4R) would be a choice made on validation. 60 days
+  is the only lookback that had a run on 2025-2026.
+- **The pairs are not in the default.** S2 read them as a check of the gold result (pooled not
+  lower in either period: held); nothing was registered to decide for them, and USDJPY alone was
+  lower in validation (-14.4R).
+- **The replay.** `ta_replay.js` applies the rule only with `--day-trend`; from now on a replay of
+  intraday gold "as the bot trades" needs `--day-trend XAUUSD=60`, and the earlier runs are
+  repeated without it. The count of registered comparisons stays as it was after S2.

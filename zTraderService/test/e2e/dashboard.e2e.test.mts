@@ -85,6 +85,32 @@ describe('POST /api/dashboard/settings', () => {
         const op = await operator();
         await op.agent.post('/api/dashboard/settings').set('x-csrf-token', op.csrf).send([1, 2]).expect(400);
     });
+
+    it('day trend: gold at 60 days with nothing set; what the dashboard saves replaces it, Off included', async () => {
+        const op = await operator();
+        const read = async () => (await op.agent.get('/api/dashboard/settings').expect(200)).body;
+        const save = (day_trend: unknown) =>
+            op.agent.post('/api/dashboard/settings').set('x-csrf-token', op.csrf).send({ day_trend });
+        let s = await read();
+        assert.equal(s.day_trend, 'XAUUSD=60', 'the built-in default: no GOLD_DAY_TREND in the test environment');
+        assert.equal(s.day_trend_default, 'XAUUSD=60');
+        assert.ok(!s.overridden.includes('GOLD_DAY_TREND'));
+
+        await save('off').expect(201);
+        s = await read();
+        assert.equal(s.day_trend, 'off', 'Off is a choice, not "nothing set"');
+        assert.equal(s.day_trend_default, 'XAUUSD=60');
+
+        await save('XAUUSD=120,GBPUSD=60').expect(201);
+        assert.equal((await read()).day_trend, 'XAUUSD=120,GBPUSD=60');
+        const bad = await save('XAUUSD=sixty').expect(400);
+        assert.match(String(bad.body.message), /day_trend must be "off" or a list like XAUUSD=60/);
+        assert.equal((await read()).day_trend, 'XAUUSD=120,GBPUSD=60', 'a refused value changes nothing');
+
+        // leave the shared service as the other suites expect it
+        automate().overrides.clear();
+        assert.equal((await read()).day_trend, 'XAUUSD=60');
+    });
 });
 
 describe('action error mapping', () => {

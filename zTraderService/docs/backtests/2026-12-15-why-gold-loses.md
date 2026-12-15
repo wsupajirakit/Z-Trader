@@ -30,8 +30,10 @@ among the others is in [`docs/strategy-research.md`](../strategy-research.md).
 - **The follow-up check supported it, so it was built as a setting that is off.** Four other
   lookbacks (40, 90, 120 and 250 days) were higher than the rule in both periods, and so were the
   three traded pairs with 60 days. By the rule fixed before that check, the filter is in the bot as
-  `GOLD_DAY_TREND` (Bot page, "Day trend"), **off by default**: the owner's choice. Until it is
-  switched on, gold trades exactly as before.
+  `GOLD_DAY_TREND` (Bot page, "Day trend"), **off by default**: the owner's choice.
+- **Later the same day the owner made that choice: it is the default for gold, at 60 days.** That
+  is a decision of the owner, not a pass: the fail above stands. Section "The default" below says
+  why 60 days and what switches it off.
 
 ## What was asked (15 Dec 2026)
 
@@ -227,11 +229,48 @@ is left of gold makes about zero, not a profit.
   the same function the replay ran (`src/gold/domain/day-trend.ts`): the replay with it reproduces
   the research run of the whole history line for line (1,222 orders). Whether to switch it on is
   the owner's choice, with the two paragraphs above as the case for and against.
+- **Since 13:58 +07 of the same day the setting is on for gold by default** (next section).
 - **Nothing was done about the size of a gold loss**, because nothing can be at the smallest lot:
   a gold trade is one full budget. The choice there is the owner's as well: trade gold at that
   size, or leave gold out of the instruments of a small account.
 - **Not measured:** the AI check and the trade review on gold (the replay has neither), and the
   companion filter (dollar index, yields, VIX), which the replay cannot rebuild.
+
+## The default (15 Dec 2026, 13:58 +07)
+
+After reading the above the owner asked for a default, and for the best value. What changed:
+
+- **The built-in value of `GOLD_DAY_TREND` is `XAUUSD=60`.** With no such line in the environment,
+  a blank one, or one the bot cannot read (said once in the log), intraday gold is traded only on
+  the side of its 60-day trend. Only `off` switches the rule off: written in the environment, or
+  chosen on the Bot page, whose saved value comes before the environment. The settings report the
+  default as `day_trend_default`.
+- **Why 60 days.** It was the lookback fixed before the runs. Of the six lookbacks it is the
+  highest in training, the period a value is chosen on, and it is still higher than the rule in
+  validation:
+
+  | Lookback | Training | Validation | Together |
+  |---|---|---|---|
+  | 40 days | +53.6R | +5.4R | +59.0R |
+  | **60 days** | **+70.9R** | **+18.4R** | **+89.3R** |
+  | 90 days | +63.0R | +21.3R | +84.3R |
+  | 120 days | +55.2R | +33.4R | +88.6R |
+  | 250 days | +47.5R | +13.0R | +60.5R |
+
+  60, 90 and 120 days cannot be told apart: a few R over seven years. Taking 120 days for its
+  validation figure would be choosing with the answer in view, the thing validation is there to
+  prevent. 60 days is also the only one with a run on 2025-2026.
+- **The pairs are not in the default.** EURUSD (+50.0R, +3.7R) and GBPUSD (+34.7R, +23.8R) were
+  higher in both periods and USDJPY (+12.2R, -14.4R) was not; the check on the pairs was registered
+  to test the gold result, not to decide anything for them. They can be switched on per instrument
+  on the Bot page.
+- **What to expect.** About four intraday gold trades in ten are no longer taken. In the two periods
+  it was judged on, what is left made about zero (+0.028R and +0.006R a trade) where the rule
+  without it lost (-0.048R and -0.037R). In 2025-2026 it made 3.3R less than the rule without it.
+  It is a way to lose less on gold, not a way to win on it, and it changes nothing about the size
+  of one gold loss at the smallest lot.
+- **No replay was run for this.** The figures are those of sections 5 and 6. The replay has the rule
+  only when `--day-trend XAUUSD=60` is given; the commands below repeat the research as it was run.
 
 ## To repeat it
 

@@ -1291,3 +1291,47 @@ web suite, `test:research`.
 
 **After this update the loop is as it was**: nothing here starts or stops it, and no profile, mode,
 instrument or default changed.
+
+## 21. Update of 15 Dec 2026 (13:58): "Day trend" is on for gold by default
+
+**Asked:** a default for the day-trend setting, for when no `GOLD_DAY_TREND` is set or its value is
+not found, and the best value for it.
+
+**This is the owner's choice, not a result.** The research verdict of section 20 stands: on gold the
+filter beat the rule in training (+70.9R) and validation (+18.4R) and failed its last registered
+condition (2025-2026: 3.3R less). What is left of gold with it makes about zero.
+
+- **The default.** `RULE_DEFAULTS.day_trend` is `XAUUSD=60` (was `off`). No `GOLD_DAY_TREND`, a
+  blank one, and one that cannot be read (said once in the log) all mean that default. Only `off`
+  switches the rule off, in the environment or saved on the Bot page; what the Bot page saves comes
+  before the environment. `GET /api/dashboard/settings` reports the default as `day_trend_default`,
+  and the Bot page says it under the control.
+- **Why 60 days.** The lookback fixed before the runs; the highest of the six in training and still
+  higher in validation. Training and validation together: 60 days +89.3R, 120 days +88.6R, 90 days
+  +84.3R, which cannot be told apart. Choosing 120 for its validation figure would be choosing on
+  validation. No new replay was run.
+- **The pairs are not in the default** (USDJPY was lower in validation, and nothing was registered
+  to decide for them). They can be switched on per instrument on the Bot page.
+- **What it does to a running bot.** After a deploy, a bot that has nothing saved for the setting
+  starts leaving out intraday gold setups against the 60-day trend (about four in ten), and a round
+  in which the daily bars cannot be read is not traded for gold. A bot on which Off was saved stays
+  off. Scalp, swing and position trades and the other instruments are untouched.
+- **The replay** applies the rule only with `--day-trend XAUUSD=60`: pass it to replay intraday gold
+  as the bot now trades it; the earlier runs are repeated without it.
+- Files: `src/gold/domain/rule-defaults.ts`, `src/gold/domain/day-trend.ts` (comment),
+  `src/gold/gold-automate.service.ts` (`dayTrendRule`, `day_trend_default`),
+  `web/src/features/bot/DayTrend.tsx`, `.env.example`, `README.md`, `docs/api.md`,
+  `docs/strategy-research.md`, `docs/backtests/2026-12-15-why-gold-loses.md` (section "The
+  default"), `tools/research/plan.md` (addendum S, "the default").
+- Tests: `test/day-trend.test.js` (nothing set, blank, unreadable, `off`, the Bot page's choice
+  before the environment), `test/e2e/dashboard.e2e.test.mts` (the default through the settings
+  endpoint), `web/src/features/bot/DayTrend.test.tsx`.
+
+**Checked** (in a copy of the tree): `nest build`, `npm run typecheck`, eslint on the service and
+the e2e files (no error), `npm run test:instruments`, the e2e files that run rounds or read the
+settings (dashboard, day-state, machine, terminal, trades-ledger), and for the web `tsc -b`, eslint,
+prettier on the touched files and the tests of the bot feature. **Not run:** the rest of the e2e
+suite, the full web suite, `test:research`, and no replay.
+
+**After this update the loop is as it was**: nothing here starts or stops it. One default changed:
+the day trend, as above.

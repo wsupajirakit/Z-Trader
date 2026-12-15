@@ -74,9 +74,10 @@ read. It records the method, the results and how to re-run every number.
   the smallest lot that is the whole amount at risk. Eight changes were replayed on gold; seven
   failed. Trading gold only on the side of its 60-day trend beat the rule by 70.9R in training
   (p 0.003) and 18.4R in validation, then made 3.3R less on 2025-2026, the last condition set for
-  it: **a fail, and no default changed.** A follow-up check (four other lookbacks, the three traded
-  pairs) pointed the same way, so the filter exists as a setting that is off ("Day trend"). What it
-  leaves makes about zero.
+  it: **a fail, and by the research no default changed.** A follow-up check (four other lookbacks,
+  the three traded pairs) pointed the same way, so the filter was built as a setting that was off
+  ("Day trend"). The same day the owner asked for it as the default: it is on for gold at 60 days
+  since then, as the owner's choice and not as a pass. What it leaves makes about zero.
 - **Per-instrument tuning is not supported.** No instrument has t >= 2 in both the training and the
   validation years for any current setup. Fitting parameters per instrument on rules without an edge
   only fits noise.
@@ -108,6 +109,22 @@ read. It records the method, the results and how to re-run every number.
   switches it on. For it: training, validation, four other lookbacks, the three traded pairs.
   Against it: 3.3R less than the rule on 2025-2026 (a higher mean on a third fewer trades), the
   last condition registered for it. Either way what is left of gold makes about zero.
+- **15 Dec 2026 (13:58): "Day trend" is on for gold by default, the owner's choice.** The owner
+  asked for a default and for the best value. The built-in value is now `XAUUSD=60`
+  (`RULE_DEFAULTS.day_trend`): with no `GOLD_DAY_TREND`, a blank one or one that cannot be read,
+  intraday gold is traded only on the side of its 60-day trend, and about four gold trades in ten
+  are not taken. `off` (in the environment or saved on the Bot page) switches it off, and what the
+  Bot page saves comes before the environment. **This is not a result of the research:** the
+  verdict above stands (it failed its last condition by 3.3R), and what is left of gold makes about
+  zero. **Why 60 days:** it is the lookback fixed before the runs, the highest of the six in
+  training (+70.9R; 90 days +63.0R, 120 days +55.2R) and still higher in validation (+18.4R; 90
+  days +21.3R, 120 days +33.4R). Training and validation together: 60 days +89.3R, 120 days
+  +88.6R, 90 days +84.3R, which no test can tell apart; picking 120 for its validation figure
+  would be choosing with the answer in view. 60 is also the only lookback with a run on 2025-2026.
+  **The pairs stay off:** together the three were not lower in either period, but USDJPY was
+  (-14.4R in validation) and none of them had the decision registered. No new replay was run for
+  this. The replay applies the rule only with `--day-trend XAUUSD=60`: pass it to replay intraday
+  gold as the bot now trades it.
 - **15 Dec 2026 (afternoon): what a trade review said is shown and logged.** "Why this trade" lists
   every review of the trade (the trigger that fired, why it was asked, the levels then, the AI's
   answer and reason, what was done); the trade journal and the activity log carry the trigger and
@@ -917,8 +934,9 @@ training, +5.4R to +33.4R in validation). The three traded pairs with 60 days, p
 (t +2.09, p 0.018) and +13.1R (p 0.351), a trade making +0.039R instead of -0.006R and +0.084R
 instead of +0.037R (USDJPY alone -14.4R in validation). On seven untuned pairs the total rises
 (+76.5R, +106.0R) while the mean of a trade does not: there the filter only takes trades away from
-a rule that loses. Both conditions of S2 held, so the filter was built as a setting that is off
-("What changed on the bot"). It removes a loss; it is not an edge.
+a rule that loses. Both conditions of S2 held, so the filter was built as a setting that was off;
+later that day it became the default for gold at the owner's request ("What changed on the bot").
+It removes a loss; it is not an edge.
 
 **Not measured.** The AI check, the trade review and the companion filter are not in the replay.
 

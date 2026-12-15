@@ -52,9 +52,13 @@ export const RULE_DEFAULTS: {
     trade_review_max_per_day: 8,
     /**
      * The side of the daily trend (domain/day-trend.ts): "off", or instruments with a lookback in
-     * days ("XAUUSD=60") whose intraday breaks are then traded on that side only. Off: on gold it
-     * beat the rule in training and validation and made 3.3R less on 2025-2026, the last condition
-     * registered for it (addendum S). The owner's choice; not part of a risk profile.
+     * days ("XAUUSD=60") whose intraday breaks are then traded on that side only. On for gold
+     * because the owner asked for it (15 Dec 2026), against the registered verdict: on gold it beat
+     * the rule in training and validation and made 3.3R less on 2025-2026, the last condition set
+     * for it (addendum S). 60 days: the lookback fixed before the runs and the highest of the six
+     * in training (+70.9R), still higher in validation (+18.4R); 90 and 120 days sum to the same
+     * within a few R. The pairs are left out: together they were not lower, but USDJPY was (-14.4R
+     * in validation). Not part of a risk profile. Must be a value parseDayTrend reads.
      */
-    day_trend: 'off',
+    day_trend: 'XAUUSD=60',
 };

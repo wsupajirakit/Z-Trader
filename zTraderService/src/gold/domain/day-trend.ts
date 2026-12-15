@@ -6,12 +6,13 @@
  * only if the last finished daily close is above the close n bars earlier, a break down only if it
  * is below. The other side is a round without a proposal.
  *
- * Off by default, and the owner's choice. What nine years of gold say (full replays, both intraday
- * sessions, 60 days): against the rule as it trades +70.9R in 2018-2022 (p 0.003) and +18.4R in
- * 2023-2024, with four trades in ten left out; four other lookbacks (40 to 250 days) and the three
- * traded pairs point the same way. Its last registered condition failed: on 2025-2026 it made 3.3R
- * less than the rule on gold (a higher mean on a third fewer trades). What is left makes about zero
- * on gold: it removes a loss, it is not an edge.
+ * On for gold at 60 days unless a setting says otherwise (RULE_DEFAULTS.day_trend), and that is the
+ * owner's choice of 15 Dec 2026, not a pass. What nine years of gold say (full replays, both
+ * intraday sessions, 60 days): against the rule as it trades +70.9R in 2018-2022 (p 0.003) and
+ * +18.4R in 2023-2024, with four trades in ten left out; four other lookbacks (40 to 250 days) and
+ * the three traded pairs point the same way. Its last registered condition failed: on 2025-2026 it
+ * made 3.3R less than the rule on gold (a higher mean on a third fewer trades). What is left makes
+ * about zero on gold: it removes a loss, it is not an edge.
  */
 import { INSTRUMENT_KEYS } from './instruments';
 

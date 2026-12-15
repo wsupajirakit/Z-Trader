@@ -222,9 +222,11 @@ ledger, and the journal's `CLOSED` line quotes the trigger and the AI's reason (
 on with their lookback in days (`"XAUUSD=60,EURUSD=90"`). With it on for an instrument, an intraday proposal is
 traded only on the side the daily close has moved over that many finished daily bars; the other side is a round
 without a proposal, and so is a round in which the daily bars cannot be read (`src/gold/domain/day-trend.ts`).
-The round's trace carries what was read (`guards.day_trend`: `"60 days: up"`). It is off by default and not part
-of a profile: applying a profile leaves it as it is. What the replay says for and against it:
-[strategy-research.md](strategy-research.md), addendum S.
+The round's trace carries what was read (`guards.day_trend`: `"60 days: up"`). With nothing set it is
+`XAUUSD=60`, reported as `day_trend_default`: a missing, blank or unreadable `GOLD_DAY_TREND` is that default
+(an unreadable one is said once in the log), and only `off` switches the rule off. What is saved here comes
+before the environment, `off` included. It is not part of a profile: applying a profile leaves it as it is.
+What the replay says for and against it: [strategy-research.md](strategy-research.md), addendum S.
 
 | Field | Value | Meaning |
 |---|---|---|
