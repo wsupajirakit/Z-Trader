@@ -351,6 +351,50 @@ describe('why a trade was opened', () => {
     ).toBeInTheDocument();
   });
 
+  it('a review the measured record answered says so, and names no AI', async () => {
+    open({
+      ...WHY,
+      reviews: [
+        {
+          at: '2026-12-16T08:02:00.000Z',
+          kind: 'order',
+          trigger: 'out_of_reach',
+          why: 'the price is 1.39 stop distances from the entry, 6 hours after the setup was found',
+          mode: 'act',
+          price: 1.07352,
+          open_r: null,
+          best_r: null,
+          stop: 1.0915,
+          target: 1.0606,
+          action: 'CANCEL',
+          new_stop: null,
+          confidence: null,
+          reason:
+            'out of reach: the price is 1.39 times the stop distance from the entry (limit 1).',
+          by: 'record',
+          applied: true,
+          note: null,
+        },
+      ],
+    });
+    const block = within(
+      await screen.findByRole('region', {
+        name: 'Trade review 1 of 1 (while the order waited)',
+      }),
+    );
+    expect(
+      block.getByText('The price left the order out of reach'),
+    ).toBeInTheDocument();
+    expect(block.getByText('The answer of the record')).toBeInTheDocument();
+    expect(block.getByText('CANCEL')).toBeInTheDocument();
+    expect(block.getByText('The measured reason')).toBeInTheDocument();
+    expect(block.queryByText("The AI's answer")).not.toBeInTheDocument();
+    expect(block.queryByText("The AI's reason")).not.toBeInTheDocument();
+    expect(
+      block.getByText('Done: the bot cancelled the waiting order'),
+    ).toBeInTheDocument();
+  });
+
   it('the hint of a trade a review closed, for the trade list', () => {
     const brief = {
       confidence: 7,

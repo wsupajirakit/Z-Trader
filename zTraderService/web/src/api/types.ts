@@ -649,6 +649,8 @@ export interface TradeWhyReview {
   new_stop: number | null;
   confidence: number | null;
   reason: string | null;
+  /** 'record' = the measured record answered and the AI was not asked */
+  by?: 'record';
   applied: boolean;
   note: string | null;
 }

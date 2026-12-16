@@ -1,9 +1,9 @@
 import Box from '@mui/material/Box';
-import Chip from '@mui/material/Chip';
 import Tooltip from '@mui/material/Tooltip';
 import { noop, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import type { WhyMode, WhySummary } from '../../api/types';
+import { DayPicker } from '../../components/DayPicker';
 import {
   EmptyState,
   ErrorState,
@@ -126,9 +126,10 @@ function DayAnswer({ s }: { s: WhySummary }) {
  * was allowed to trade, and what stopped the rest, most frequent first. Days are UTC days (07:00
  * to 07:00 in Bangkok), the day the daily stop and the once-a-day break rule count by.
  *
- * The row of days never leaves the screen: it comes from today's answer, which stays loaded
- * whichever day is shown. The days that are over are read once in the background, so a click on
- * one shows it without a request. A refresh that fails leaves the last answer in place.
+ * The day is chosen with a date picker that offers the days with a record and no other. It never
+ * leaves the screen: its days come from today's answer, which stays loaded whichever day is shown.
+ * The days that are over are read once in the background, so choosing one shows it without a
+ * request. A refresh that fails leaves the last answer in place.
  */
 export function WhyNoTrade() {
   const [day, setDay] = useState<string | undefined>(undefined);
@@ -138,12 +139,13 @@ export function WhyNoTrade() {
 
   const today = live.data?.today;
   const days = live.data
-    ? [...new Set([...live.data.days, live.data.today])]
-        .sort()
-        .reverse()
-        .slice(0, 14)
+    ? [...new Set([...live.data.days, live.data.today])].sort()
     : [];
-  const past = days.filter((d) => d !== today).join(',');
+  // the server keeps two weeks; read ahead no more than that
+  const past = days
+    .filter((d) => d !== today)
+    .slice(-14)
+    .join(',');
   useEffect(() => {
     for (const d of past ? past.split(',') : [])
       void qc.query(whyQuery(d)).catch(noop);
@@ -159,19 +161,16 @@ export function WhyNoTrade() {
   const s = q.data;
   return (
     <Box>
-      <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap', mb: 2 }}>
-        {days.map((d) => (
-          <Chip
-            key={d}
-            label={d === today ? `${d} · today` : d}
-            color={d === shown ? 'primary' : 'default'}
-            variant={d === shown ? 'filled' : 'outlined'}
-            aria-pressed={d === shown}
-            onClick={() => {
-              setDay(d === today ? undefined : d);
-            }}
-          />
-        ))}
+      <Box sx={{ mb: 2 }}>
+        <DayPicker
+          label="Day (UTC)"
+          value={shown}
+          days={days}
+          today={live.data.today}
+          onChange={(d) => {
+            setDay(d === live.data.today ? undefined : d);
+          }}
+        />
       </Box>
       {s ? (
         <>

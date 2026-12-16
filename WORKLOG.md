@@ -1496,3 +1496,62 @@ two files. **Not checked:** not looked at in a browser. **Not run:** the rest of
 production build of the web, anything of the service.
 
 **After this update the loop is as it was**: nothing here starts or stops it.
+
+---
+
+## 26. Update of 16 Dec 2026 (16:49): a waiting order out of reach, and a date picker
+
+**The owner's question**, with the open-positions table: a waiting EURUSD SELL LIMIT, six hours
+old, 104.5 pips from the market (1.39 times its stop distance). Why was it not reviewed, is it too
+far to fill, has its reason changed, how do others handle this, "research for real, no guessing".
+
+**What the research found** (addendum T of the plan; `zTraderService/docs/strategy-research.md`,
+"A waiting order far from the price"; the day's report is
+`zTraderService/docs/backtests/2026-12-16-a-waiting-order-far-from-the-price.md`):
+
+- Such an order almost never fills: of the swing limit setups of 2018-2024 seen a full stop
+  distance or more from their entry at a whole hour, 3 of 491 filled later; none of 176 beyond 1.5.
+- Six hours of waiting is the usual case (63% still wait then; about one setup in ten ever fills).
+- A rule that drops such setups changes 3 to 5 fills in seven years and no total (full replays,
+  `ta_replay.js --drop-far swing=<X>`, a research option): it does not pass.
+- It had not been reviewed for being far because distance was not a moment of the trade review.
+
+**What the owner then asked for:** waiting for the 12-hour cap is too long; an order without a
+chance has to be taken off by the review, with a real reason. Built as the owner's choice, not as
+a pass:
+
+- **"Out of reach"**, a fourth moment for a waiting limit order (`out_of_reach`,
+  `zTraderService/src/gold/domain/trade-review.ts`): the price is 1.0 stop distances or more from
+  the entry, an hour or more after the setup was found. Swing only; nothing else was measured.
+- **The record answers, not the AI.** Measured first at the pace the review looks (part 3 of the
+  addendum, 5-minute closes): 560 of 2,092 setups reach that distance, 4 of them filled later and
+  those lost 2.97R together. So the answer is CANCEL with those figures as the reason: no AI call,
+  no wait for a free question, no room needed under the day's eight reviews. Under `advise` it is
+  recorded only; under `off` nothing happens. A cancel the broker refuses is tried once more.
+- **After the cancel** the setup is not sent again while the rule keeps proposing it, as after
+  every review cancel. The activity log, Telegram and "Why this trade" name the record as the one
+  that answered.
+- **What it is not:** a gain. It ends a wait seven to nine hours before the cap would, on about 80
+  orders a year.
+
+**The date picker.** The owner asked for a proper date picker on Trades, "Why no trade", in place
+of the row of day buttons. `zTraderService/web/src/components/DayPicker.tsx`: a date field with a
+calendar (MUI X Date Pickers 9.18.0, the version of the charts package already in use, with
+dayjs), an arrow to the day before and to the day after, and "Today". Only days with a record can
+be picked; the others are greyed and the arrows step over them. The days stay UTC days by name:
+nothing converts a clock. The picker is loaded with the Trades page only (its part of the bundle
+goes from 20 kB to 188 kB, 58 kB compressed).
+
+**Checked:** `test/trade-review.test.js` and `test/trade-why.test.js` on a build of a copy (65
+tests), the service's typecheck, eslint on the three changed source files (no error);
+`WhyNoTrade.test.tsx` and `TradeWhyDialog.test.tsx` (15 tests), the web's `tsc -b`, eslint with no
+warning allowed and prettier on the changed web files, the production build of the web in the
+copy, `npm ci --dry-run` against the new lock file; the replay tool without the new option
+reproduced the saved swing replay order for order. **Not checked:** not looked at in a browser;
+the new moment has met a stub of the broker only. **Not run:** the rest of the service's tests,
+the end-to-end tests, the rest of the web suite, any replay beyond the three of addendum T,
+2025-2026.
+
+**After this update the loop is as it was**: nothing here starts or stops it. A deploy restarts the
+service on the server; the loop is off after a restart unless the server is set to resume it.
+

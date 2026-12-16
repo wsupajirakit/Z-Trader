@@ -145,12 +145,17 @@ function Body({ trade, why }: { trade: LedgerTrade; why: TradeWhy }) {
             ['Stop then', px(v.stop)],
             ['Target then', px(v.target)],
             [
-              "The AI's answer",
+              v.by === 'record'
+                ? 'The answer of the record'
+                : "The AI's answer",
               v.action
                 ? `${v.action}${v.action === 'TIGHTEN' && v.new_stop != null ? ` the stop to ${fmtP(v.new_stop, trade.digits)}` : ''}${v.confidence == null ? '' : ` (its confidence ${String(v.confidence)} of 10)`}`
                 : null,
             ],
-            ["The AI's reason", v.reason],
+            [
+              v.by === 'record' ? 'The measured reason' : "The AI's reason",
+              v.reason,
+            ],
             ['What was done', reviewOutcome(v)],
           ]}
         />

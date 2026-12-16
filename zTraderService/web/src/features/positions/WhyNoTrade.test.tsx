@@ -1,6 +1,6 @@
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { qk } from '../../api/queryKeys';
 import { baseRoutes } from '../../test/fixtures';
 import { json, stubFetch, type Recorded } from '../../test/fetchStub';
@@ -69,6 +69,18 @@ const byDay =
   (req: Recorded) =>
     others[req.url]?.() ?? json(day());
 
+// a desktop with a mouse, as the picker asks the browser: the calendar opens next to the field
+const media = window.matchMedia.bind(window);
+beforeEach(() => {
+  window.matchMedia = (query: string): MediaQueryList =>
+    Object.assign(media(query), { matches: query.includes('pointer: fine') });
+});
+afterEach(() => {
+  window.matchMedia = media;
+});
+
+const button = (name: string | RegExp) => screen.getByRole('button', { name });
+
 describe('why no trade', () => {
   it('says in one sentence why there was no order, then lists what stopped the rounds', async () => {
     stubFetch({ ...baseRoutes(), 'GET /api/dashboard/why': day() });
@@ -86,10 +98,45 @@ describe('why no trade', () => {
         'the stop is too wide for the risk budget, even at the smallest lot',
       ),
     ).toBeInTheDocument();
-    expect(screen.getByText('2026-12-08 · today')).toBeInTheDocument();
+    // the day shown is today's, in a date field
+    expect(screen.getByRole('group', { name: 'Day (UTC)' })).toBeVisible();
+    expect(screen.getByDisplayValue('08 Dec 2026')).toBeInTheDocument();
+    expect(button('Today')).toHaveAttribute('aria-pressed', 'true');
   });
 
-  it('a day that is over is read ahead once: a click shows it with no new request', async () => {
+  it('the calendar offers the days that have a record and no other', async () => {
+    stubFetch({
+      ...baseRoutes(),
+      'GET /api/dashboard/why': byDay({ [YESTERDAY]: () => json(yesterday) }),
+    });
+    renderCard(<WhyNoTrade />, 'viewer');
+    await screen.findByText(/No order on 2026-12-08 \(UTC\)/);
+    // today is the last day there is: no day after it
+    expect(button('The day after')).toBeDisabled();
+    expect(button('The day before')).toBeEnabled();
+
+    await userEvent.click(button(/choose date/i));
+    const cell = (d: string) => screen.getByRole('gridcell', { name: d });
+    expect(await screen.findByRole('grid')).toBeVisible();
+    expect(cell('8')).toHaveAttribute('aria-selected', 'true');
+    expect(cell('7')).toBeEnabled();
+    expect(cell('6')).toBeDisabled(); // before the first record
+    expect(cell('9')).toBeDisabled(); // after today
+    await userEvent.click(cell('7'));
+    expect(
+      await screen.findByText(/One order on 2026-12-07 \(UTC\)/),
+    ).toBeInTheDocument();
+    expect(screen.getByDisplayValue('07 Dec 2026')).toBeInTheDocument();
+    expect(button('Today')).toHaveAttribute('aria-pressed', 'false');
+    // the first day there is: no day before it
+    expect(button('The day before')).toBeDisabled();
+    await userEvent.click(button('The day after'));
+    expect(
+      await screen.findByText(/No order on 2026-12-08 \(UTC\)/),
+    ).toBeInTheDocument();
+  });
+
+  it('a day that is over is read ahead once: choosing it shows it with no new request', async () => {
     const calls = stubFetch({
       ...baseRoutes(),
       'GET /api/dashboard/why': byDay({ [YESTERDAY]: () => json(yesterday) }),
@@ -101,23 +148,19 @@ describe('why no trade', () => {
       expect(asked()).toBe(1);
     });
 
-    await userEvent.click(screen.getByRole('button', { name: '2026-12-07' }));
+    await userEvent.click(button('The day before'));
     expect(
       await screen.findByText(/One order on 2026-12-07 \(UTC\)/),
     ).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '2026-12-07' })).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    );
+    expect(screen.getByDisplayValue('07 Dec 2026')).toBeInTheDocument();
     // back to today and to the day again: still the one request
-    await userEvent.click(
-      screen.getByRole('button', { name: '2026-12-08 · today' }),
-    );
-    await userEvent.click(screen.getByRole('button', { name: '2026-12-07' }));
+    await userEvent.click(button('Today'));
+    expect(screen.getByDisplayValue('08 Dec 2026')).toBeInTheDocument();
+    await userEvent.click(button('The day before'));
     expect(asked()).toBe(1);
   });
 
-  it('the days stay on screen while a day loads: another day can be chosen', async () => {
+  it('the picker stays on screen while a day loads: another day can be chosen', async () => {
     stubFetch({
       ...baseRoutes(),
       // this day never answers
@@ -127,22 +170,20 @@ describe('why no trade', () => {
     });
     renderCard(<WhyNoTrade />, 'viewer');
     await userEvent.click(
-      await screen.findByRole('button', { name: '2026-12-07' }),
+      await screen.findByRole('button', { name: 'The day before' }),
     );
     expect(await screen.findByText('Loading 2026-12-07…')).toBeInTheDocument();
     expect(
       screen.queryByText(/No order on 2026-12-08 \(UTC\)/),
     ).not.toBeInTheDocument();
 
-    await userEvent.click(
-      screen.getByRole('button', { name: '2026-12-08 · today' }),
-    );
+    await userEvent.click(button('Today'));
     expect(
       screen.getByText(/No order on 2026-12-08 \(UTC\)/),
     ).toBeInTheDocument();
   });
 
-  it('a day that cannot be loaded says so under the days, which stay', async () => {
+  it('a day that cannot be loaded says so under the picker, which stays', async () => {
     stubFetch({
       ...baseRoutes(),
       'GET /api/dashboard/why': byDay({
@@ -152,12 +193,11 @@ describe('why no trade', () => {
     });
     renderCard(<WhyNoTrade />, 'viewer');
     await userEvent.click(
-      await screen.findByRole('button', { name: '2026-12-07' }),
+      await screen.findByRole('button', { name: 'The day before' }),
     );
     expect(await screen.findByText('no such day')).toBeInTheDocument();
-    expect(
-      screen.getByRole('button', { name: '2026-12-08 · today' }),
-    ).toBeInTheDocument();
+    expect(screen.getByDisplayValue('07 Dec 2026')).toBeInTheDocument();
+    expect(button('Today')).toBeEnabled();
   });
 
   it('a refresh that fails keeps the answer on screen and says from when', async () => {

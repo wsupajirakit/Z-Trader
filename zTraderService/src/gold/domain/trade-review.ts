@@ -18,6 +18,13 @@
  * shows now still support this trade, or is this the moment to keep what it has made?", and that
  * is what is asked.
  *
+ * One moment is not asked: a waiting order the price has left behind ("out of reach"). There the
+ * record answers by itself. Of 560 swing limit setups of 2018-2024 that were a full stop distance
+ * or more from their entry an hour or more after they were found, 4 filled later, and those four
+ * lost 2.97R together (docs/strategy-research.md, addendum T). Cancelling them changes no total;
+ * it ends, with a reason that was measured, a wait that almost never ends in a fill. No AI call
+ * is spent on it and it does not wait for a free question.
+ *
  * What a reviewer may do: take risk off, never add it. A position may be left alone, have its stop
  * moved closer to the price, or be closed. A waiting order may be kept or cancelled. No stop is
  * widened, no target moved, nothing opened.
@@ -69,6 +76,15 @@ export const REVIEW_LIMITS = {
     aboutToFillShare: 0.25,
     /** ... and only when its setup is at least this old: a fresh order was looked at when it was sent */
     aboutToFillMinAgeMs: HOUR,
+    /**
+     * A waiting limit order is out of reach when the price is this many of its stop distances from
+     * the entry, per mode. Swing only: no other mode was measured (addendum T).
+     */
+    outOfReach: { swing: 1 } as Readonly<Record<string, number>>,
+    /** ... from this long after the setup was found: the record starts at the first whole hour */
+    outOfReachMinAgeMs: HOUR,
+    /** the record behind it, as it is written into the review: setups that far away, and how many filled later */
+    outOfReachRecord: { setups: 560, filledLater: 4, sumR: -2.97, years: '2018-2024' },
     /** a tightened stop must stay at least this far (in R) from the price, or it is a close in disguise */
     minStopGapR: 0.25,
     /** reviews one trade may have */
@@ -85,7 +101,7 @@ export const POSITION_TRIGGERS = [
     'stalled',
     'opposite_signal',
 ] as const;
-export const ORDER_TRIGGERS = ['target_first', 'about_to_fill', 'session_change'] as const;
+export const ORDER_TRIGGERS = ['out_of_reach', 'target_first', 'about_to_fill', 'session_change'] as const;
 export type ReviewTrigger = (typeof POSITION_TRIGGERS)[number] | (typeof ORDER_TRIGGERS)[number];
 
 /** a trigger that fired: `key` is what is remembered so that it is not asked twice */
@@ -93,6 +109,8 @@ export interface Fired {
     trigger: ReviewTrigger;
     key: string;
     why: string;
+    /** set when the measured record answers and no question is asked: the action and its reason */
+    verdict?: { action: OrderAction; reason: string };
 }
 
 export interface PositionView {
@@ -219,6 +237,26 @@ export function orderTrigger(v: OrderView, now: number, done: ReadonlySet<string
     if (v.kind !== 'LIMIT') return null; // a stop order enters with the move and lives two hours
     const L = REVIEW_LIMITS;
     const out: Fired[] = [];
+    const reach = L.outOfReach[v.mode];
+    const risk = v.stop != null ? Math.abs(v.entry - v.stop) : 0;
+    // how far the price is from the entry on the side a limit order waits on, in stop distances
+    const away = risk > 0 ? (v.dir * (v.price - v.entry)) / risk : 0;
+    // first: it needs no question, so it does not wait behind one
+    if (reach && now - v.since >= L.outOfReachMinAgeMs && away >= reach) {
+        const rec = L.outOfReachRecord;
+        out.push({
+            trigger: 'out_of_reach',
+            key: 'out_of_reach',
+            why: `the price is ${away.toFixed(2)} stop distances from the entry, ${Math.round((now - v.since) / HOUR)} hours after the setup was found`,
+            verdict: {
+                action: 'CANCEL',
+                reason:
+                    `out of reach: the price is ${away.toFixed(2)} times the stop distance from the entry (limit ${reach}). ` +
+                    `On the bars of ${rec.years}, of ${rec.setups} ${v.mode} limit setups that far from their entry ` +
+                    `${rec.filledLater} filled later, and those lost ${Math.abs(rec.sumR).toFixed(2)}R together`,
+            },
+        });
+    }
     if (v.target != null && v.dir * (v.target - v.entry) > 0 && v.dir * (v.price - v.target) >= 0) {
         out.push({
             trigger: 'target_first',
@@ -319,6 +357,8 @@ export interface TradeReview {
     new_stop: number | null;
     confidence: number | null;
     reason: string;
+    /** set when the measured record answered and no question was asked; without it the AI answered */
+    by?: 'record';
     /** true when the broker was told to do it and did */
     applied: boolean;
     /** why an answer was not followed, or what went wrong */

@@ -65,6 +65,7 @@ const TRIGGER_LABEL: Record<string, string> = {
   profit_1r: 'First time at +1R',
   stalled: 'No progress since the fill',
   opposite_signal: 'The rule proposed the other side',
+  out_of_reach: 'The price left the order out of reach',
   target_first: 'The market reached the target before the order filled',
   about_to_fill: 'About to fill, long after the setup was found',
   session_change: 'The session changed while the order waited',

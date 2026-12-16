@@ -7,6 +7,11 @@
  * those moments were replayed on 2018-2024 first and none beat the existing management
  * (docs/strategy-research.md, addendum R), so the question is asked case by case instead.
  *
+ * 16 Dec 2026: a swing order 104 pips from the market (1.39 times its stop distance) waited six
+ * hours with only the 12-hour cap to end it. Measured on 2018-2024 (addendum T): of 560 setups a
+ * full stop distance or more from their entry, 4 filled later. That moment ("out of reach") is
+ * answered by the record, not by the AI: cancelled without a question.
+ *
  *  - domain/trade-review.ts: which moment fires, what an answer may do
  *  - GoldGeminiService.review: the question and the reading of the answer
  *  - GoldAutomateService: stops first, then at most one question per pass; act / advise / off
@@ -225,6 +230,39 @@ test('the target first: the market reached the order\'s target without filling i
     assert.equal(R.orderTrigger(order({ price: 1.0788 }), NOW, none), null);
     const buy = order({ dir: 1, entry: 1.08, stop: 1.072, target: 1.0982, price: 1.0983 });
     assert.equal(R.orderTrigger(buy, NOW, none).trigger, 'target_first');
+});
+
+test('out of reach: a swing limit order a full stop distance from the price, an hour after its setup; the record answers', () => {
+    // the stop is 80 pips: at 1.08891 the price is exactly one stop distance below the SELL entry
+    const far = order({ price: 1.08891, since: NOW - HOUR });
+    const f = R.orderTrigger(far, NOW, none);
+    assert.equal(f.trigger, 'out_of_reach');
+    assert.equal(f.key, 'out_of_reach');
+    assert.match(f.why, /the price is 1\.00 stop distances from the entry, 1 hours after the setup was found/);
+    // no question: the answer and its measured reason come with the moment
+    assert.equal(f.verdict.action, 'CANCEL');
+    assert.match(f.verdict.reason, /^out of reach: the price is 1\.00 times the stop distance from the entry \(limit 1\)\./);
+    assert.match(f.verdict.reason, /On the bars of 2018-2024, of 560 swing limit setups that far from their entry 4 filled later, and those lost 2\.97R together/);
+    // the owner's order of 16 Dec: SELL 1.08397, stop 1.09150, the market at 1.07352 six hours on
+    const owner = order({ entry: 1.08397, stop: 1.0915, target: 1.0606, price: 1.07352, since: NOW - 6 * HOUR });
+    assert.match(R.orderTrigger(owner, NOW, none).why, /1\.39 stop distances from the entry, 6 hours after/);
+    // nearer than that, or younger than an hour: not this moment
+    assert.equal(R.orderTrigger({ ...far, price: 1.08901 }, NOW, none), null);
+    assert.equal(R.orderTrigger({ ...far, since: NOW - 59 * 60_000 }, NOW, none), null);
+    // a buy waits below the market
+    const buy = order({ dir: 1, entry: 1.08, stop: 1.072, target: 1.0982, price: 1.0881, since: NOW - HOUR });
+    assert.equal(R.orderTrigger(buy, NOW, none).trigger, 'out_of_reach');
+    assert.equal(R.orderTrigger({ ...buy, price: 1.0879 }, NOW, none), null);
+    // only where it was measured: swing. No stop on record: no distance to measure
+    assert.equal(R.orderTrigger({ ...far, mode: 'position' }, NOW, none), null);
+    assert.equal(R.orderTrigger({ ...far, mode: 'intraday' }, NOW, none), null);
+    assert.equal(R.orderTrigger({ ...far, stop: null }, NOW, none), null);
+    assert.deepEqual(R.REVIEW_LIMITS.outOfReach, { swing: 1 });
+    // it comes before the moments that need a question, and once decided the next one is found
+    const both = order({ price: 1.0787, since: NOW - HOUR });
+    assert.equal(R.orderTrigger(both, NOW, none).trigger, 'out_of_reach');
+    assert.equal(R.orderTrigger(both, NOW, new Set(['out_of_reach'])).trigger, 'target_first');
+    assert.equal(R.orderTrigger(order({ price: 1.0787 }), NOW, none).verdict, undefined, 'a moment that is asked carries no answer');
 });
 
 test('a stop order is never reviewed: it enters with the move and lives two hours', () => {
@@ -886,6 +924,122 @@ test('a round that was already running sent the cancelled setup again: the next 
     assert.deepEqual(calls.cancelled, [11, 14], 'the buy at another level is not that setup');
     assert.equal(calls.asked.length, 1, 'no second question');
     assert.match(calls.status[1].details.cancelReason, /a trade review cancelled this setup \(the 4h trend has turned up\)/);
+});
+
+test('out of reach: the order is cancelled on the measured record, without a question, a free review or an AI key', async (t) => {
+    // 1.0885: 84 pips below the SELL entry, the stop is 80. No key, the month's calls used up, one review a day
+    const { o, calls, run } = bot(t, {
+        waiting: [waiting(11, SWING)],
+        docs: { [SWING]: DOC },
+        price: 1.0885,
+        key: '',
+        quota: false,
+        settings: { GOLD_TRADE_REVIEW_MAX_PER_DAY: '1' },
+    });
+    setup(o, NOW - 2 * HOUR); // 05:00 New York: the same London session, so no other moment holds
+    await run();
+    assert.equal(calls.asked.length, 0, 'the AI is not asked');
+    assert.equal(o.reviewState().used_today, 0, 'and none of the day\'s reviews is spent');
+    assert.deepEqual(calls.cancelled, [11]);
+    const reason = 'out of reach: the price is 1.05 times the stop distance from the entry (limit 1). On the bars of 2018-2024, of 560 swing limit setups that far from their entry 4 filled later, and those lost 2.97R together';
+    assert.deepEqual(calls.status[0], {
+        uuid: SWING,
+        status: 'CANCELLED',
+        details: { cancelReason: `a trade review cancelled it (out_of_reach): ${reason}` },
+    });
+    const r = calls.reviews[0];
+    assert.equal(r.uuid, SWING);
+    assert.equal(r.kind, 'order');
+    assert.equal(r.trigger, 'out_of_reach');
+    assert.equal(r.action, 'CANCEL');
+    assert.equal(r.by, 'record');
+    assert.equal(r.confidence, null);
+    assert.equal(r.reason, reason);
+    assert.equal(r.applied, true);
+    assert.equal(r.price, 1.0885);
+    assert.equal(r.stop, 1.10491);
+    // said where the other reviews are said, as the record's answer and not the AI's
+    const line = calls.said.find((x) => /trade review of the waiting SELL order at 1\.09691/.test(x.message));
+    assert.equal(line.level, 'ok');
+    assert.match(line.message, /\(out_of_reach: the price is 1\.05 stop distances from the entry, 2 hours after the setup was found\): CANCEL \(done\) — the record: out of reach/);
+    assert.match(calls.told[0], /trade review of the waiting SELL order at 1\.09691: CANCEL \(done\)\ntrigger: .*\nthe record: out of reach/);
+    assert.doesNotMatch(calls.told[0], /AI/);
+    // the rule proposes the same setup at its next round: not sent again
+    const blocked = o.dropIfReviewCancelled('swing', EUR, { ...SELL_RULE });
+    assert.equal(blocked.order_type, 'NO_TRADE');
+    assert.match(blocked.reason, /was cancelled by a trade review \(out of reach: the price is 1\.05 times the stop distance/);
+    // another level is another setup
+    assert.equal(o.dropIfReviewCancelled('swing', EUR, { ...SELL_RULE, entry: 1.099 }).order_type, 'SELL_LIMIT');
+});
+
+test('out of reach is decided while a question about a position is out; an order within reach is left to the other moments', async (t) => {
+    // one price for the whole test, 1.10153: the position is at +1R, so its question goes out in this
+    // pass, and a SELL order at 1.2000 with a 100-pip stop is far out of reach
+    const { o, calls, run } = bot(t, {
+        positions: [pos()],
+        orders: [ord()],
+        waiting: [waiting(11, SWING, { limitPrice: 1.2 })],
+        docs: { [SWING]: { ...DOC, stopLoss: 1.21, takeProfit: 1.18 } },
+        price: at(1.02),
+        reply: hold,
+    });
+    o.setups.set(o.sk('swing', EUR), { side: 'SELL', entry: 1.2, since: NOW - 2 * HOUR });
+    await run();
+    assert.equal(calls.asked.length, 1, 'the one question of the pass is the position\'s');
+    assert.equal(calls.asked[0].kind, 'position');
+    assert.deepEqual(calls.cancelled, [11], 'the order needed no question');
+    assert.equal(calls.reviews.find((r) => r.kind === 'order').trigger, 'out_of_reach');
+
+    // within reach (69 pips against a stop of 80), two hours old, the same session: nothing to do
+    const near = bot(t, { waiting: [waiting(11, SWING)], docs: { [SWING]: DOC }, price: 1.09, reply: cancel });
+    setup(near.o, NOW - 2 * HOUR);
+    await near.run();
+    assert.equal(near.calls.asked.length, 0);
+    assert.deepEqual(near.calls.cancelled, []);
+    assert.deepEqual(near.calls.reviews, []);
+});
+
+test('out of reach under advise and off; a broker that refuses is tried once more; a position order is not touched', async (t) => {
+    const advise = bot(t, { waiting: [waiting(11, SWING)], docs: { [SWING]: DOC }, price: 1.0885, settings: { GOLD_TRADE_REVIEW: 'advise' } });
+    setup(advise.o, NOW - 2 * HOUR);
+    await advise.run();
+    await advise.run({ now: NOW + 60_000 });
+    assert.deepEqual(advise.calls.cancelled, []);
+    assert.equal(advise.calls.reviews.length, 1, 'recorded once');
+    assert.equal(advise.calls.reviews[0].action, 'CANCEL');
+    assert.equal(advise.calls.reviews[0].applied, false);
+    assert.match(advise.calls.told[0], /CANCEL \(advise: nothing was changed\)/);
+    assert.equal(advise.o.dropIfReviewCancelled('swing', EUR, { ...SELL_RULE }).order_type, 'SELL_LIMIT');
+
+    const off = bot(t, { waiting: [waiting(11, SWING)], docs: { [SWING]: DOC }, price: 1.0885, settings: { GOLD_TRADE_REVIEW: 'off' } });
+    setup(off.o, NOW - 2 * HOUR);
+    await off.run();
+    assert.deepEqual(off.calls.cancelled, []);
+    assert.deepEqual(off.calls.reviews, []);
+
+    const refused = bot(t, { waiting: [waiting(11, SWING)], docs: { [SWING]: DOC }, price: 1.0885 });
+    setup(refused.o, NOW - 2 * HOUR);
+    const cancelOrder = refused.o.ctraderService.cancelOrder;
+    let fail = true;
+    refused.o.ctraderService.cancelOrder = async (id) => {
+        if (fail) throw new Error('REQUEST_TIMEOUT');
+        return cancelOrder(id);
+    };
+    await refused.run();
+    assert.deepEqual(refused.calls.cancelled, []);
+    assert.match(refused.calls.reviews[0].note, /the broker refused: REQUEST_TIMEOUT/);
+    fail = false;
+    await refused.run({ now: NOW + 60_000 });
+    assert.deepEqual(refused.calls.cancelled, [11], 'the next look tries again');
+    assert.equal(refused.calls.reviews[1].applied, true);
+
+    // a position order lives five days on a wider stop: not measured, so not decided this way
+    const POSITION = 'gold-position-aaa';
+    const position = bot(t, { waiting: [waiting(11, POSITION)], docs: { [POSITION]: DOC }, price: 1.0885, reply: keep });
+    position.o.setups.set(position.o.sk('position', EUR), { side: 'SELL', entry: 1.09691, since: NOW - 2 * HOUR });
+    await position.run();
+    assert.deepEqual(position.calls.cancelled, []);
+    assert.deepEqual(position.calls.reviews, []);
 });
 
 test('advise: a CANCEL answer is recorded and the order stays', async (t) => {

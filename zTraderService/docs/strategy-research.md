@@ -78,6 +78,15 @@ read. It records the method, the results and how to re-run every number.
   the three traded pairs) pointed the same way, so the filter was built as a setting that was off
   ("Day trend"). The same day the owner asked for it as the default: it is on for gold at 60 days
   since then, as the owner's choice and not as a pass. What it leaves makes about zero.
+- **A waiting order far from the price gains nothing as a rule; it is taken off all the same, as
+  the owner's choice (addendum T, 16 Dec).** A swing limit order more than one stop distance from
+  the market fills about once in a hundred of the hours it still waits (3 setups of 491 in seven
+  years; none of 176 beyond 1.5). Dropping such setups changes 3 to 5 fills in seven years and no
+  total. With the stale cancel (H), the time cap (J) and the target-first cancel (R2) that is four
+  ways to handle a waiting order, none of which raises the result. The owner then asked for such
+  an order to be taken off by the trade review "with a real reason" instead of waiting for the
+  12-hour cap: built as the moment "out of reach", answered by the record and not by the AI. It is
+  housekeeping with a measured reason, not a gain.
 - **Per-instrument tuning is not supported.** No instrument has t >= 2 in both the training and the
   validation years for any current setup. Fitting parameters per instrument on rules without an edge
   only fits noise.
@@ -125,6 +134,17 @@ read. It records the method, the results and how to re-run every number.
   (-14.4R in validation) and none of them had the decision registered. No new replay was run for
   this. The replay applies the rule only with `--day-trend XAUUSD=60`: pass it to replay intraday
   gold as the bot now trades it.
+- **16 Dec 2026: a waiting order out of reach is taken off by the trade review, at the owner's
+  request** (addendum T, part 3). A swing limit order whose entry the price has left a full stop
+  distance or more behind, an hour or more after its setup was found, is cancelled and the setup is
+  not sent again while the rule keeps proposing it. The measured record answers, not the AI: of
+  560 such setups on the bars of 2018-2024 four filled later, and those four lost 2.97R together.
+  So it costs no AI call, does not wait for a free question and is not held up by the day's cap of
+  reviews; it follows `GOLD_TRADE_REVIEW` (off: nothing, advise: recorded only, act: cancelled).
+  Swing only: no other mode was measured. The review is stored on the order with "the record" as
+  the one that answered, and shown that way in "Why this trade". **Not a gain:** by the full
+  replays cancelling such orders changes no total; it ends a wait that almost never ends in a
+  fill, seven to nine hours before the wait cap would.
 - **15 Dec 2026 (afternoon): what a trade review said is shown and logged.** "Why this trade" lists
   every review of the trade (the trigger that fired, why it was asked, the levels then, the AI's
   answer and reason, what was done); the trade journal and the activity log carry the trigger and
@@ -940,6 +960,99 @@ It removes a loss; it is not an edge.
 
 **Not measured.** The AI check, the trade review and the companion filter are not in the replay.
 
+### A waiting order far from the price (addendum T, 16 Dec)
+
+The owner showed a waiting EURUSD SELL LIMIT six hours old, 104.5 pips from the market (1.39 times
+its stop distance of 75.3 pips), and asked why it had not been reviewed, whether an order that far
+is hard to fill, whether its reason had changed, and which way of handling such an order is best,
+"research for real, no guessing". Registered before any number (plan, addendum T); the swing rule
+as it trades live (`--max-open 4 --cancel-stale swing,position --max-wait swing=720`), EURUSD,
+GBPUSD and USDJPY, training 2018-2022, validation 2023-2024.
+
+**What the code does with it.** It is a swing order (a LIMIT at a pullback level, sent two minutes
+after an hourly round). Every hour the rule looks again and the order goes when the rule proposes
+nothing or the other side (addendum H); after 12 hours from the setup's first proposal it goes in
+any case, and that moment is also its expiry at the broker (addendum J). A trade review of a
+waiting order had three triggers then: the market reached its target first, the price is within a
+quarter of the stop distance of the entry, or the session changed. How far the market is from the
+entry was not one of them; the session change is the only one this order met.
+
+**How often such an order fills (T1, a description).** A setup = the LIMIT orders of one symbol
+with the same first proposal, side and entry: 1,445 in training and 647 in validation, of which
+11% and 9% filled. 63% are still waiting after six hours in both periods, so six hours is the
+usual case, not a long one; of the setups that do fill, about 70% have filled by then. The share
+of waiting setup-hours whose setup fills later, by the distance of the market from the entry in
+the order's own stop distances (both periods together):
+
+| Hours since the first proposal | under 0.25 | 0.25-0.5 | 0.5-1 | 1-1.5 | 1.5 and more |
+|---|---|---|---|---|---|
+| 1-2 | 18% | 13% | 5% | 1% | 0% |
+| 3-5 | 18% | 13% | 4% | 1% | 0% |
+| 6-8 | 22% | 9% | 2% | 1% | 0% |
+| 9-11 | 18% | 3% | 0% | 0% | 0% |
+
+The owner's order is in the row 6-8, column 1-1.5: 3 of 344 setup-hours in training and 1 of 154
+in validation belonged to a setup that filled later. Counted by setup, 3 of the 491 setups seen at
+least 1.0 stop distances away at a whole hour filled later, and none of the 176 seen 1.5 or more
+away. The fills by the largest distance seen before them do not differ from zero in any class
+(0.5-1: -0.078R, n 40 / +0.095R, n 16; beyond 1: three fills in seven years).
+
+**A distance rule (T2, full replays).** `--drop-far swing=<X>`: at a round, a setup whose LIMIT
+entry is more than X stop distances from the last close is dropped and not sent again for as long
+as the rule proposes it.
+
+| Rule | Fills, training / validation | Sum | Against the live rule: total (p) |
+|---|---|---|---|
+| live | 818 / 316 | +37.4R / -24.0R | |
+| drop beyond 1.0 (275 waiting orders cancelled) | 817 / 314 | +35.2R / -22.0R | -2.1R (0.80) / +2.0R (0.08) |
+| drop beyond 1.5 (66 cancelled) | 817 / 316 | +35.2R / -24.0R | -2.1R (0.84) / 0.0R |
+
+Neither passes: the days that differ are 3 and 2 (X = 1.0), 1 and 0 (X = 1.5). An order this far
+away almost never fills, so taking it away changes nothing that can be measured.
+
+**Taken off by the trade review all the same (part 3, the owner's choice).** On reading this the
+owner answered that waiting for the 12-hour cap is too long: an order without a chance has to be
+part of the review and be taken off with a real reason. The plan had left that to the owner, so it
+was built, as a choice and not as a pass. Because the review looks every minute while T1 looked at
+whole hours and T2 at the hourly rounds, the reach of the built rule was measured first (T3,
+registered before the run): the first 5-minute close, an hour or more after the first proposal
+and while the setup still waits, at which the market is 1.0 stop distances or more from the entry.
+
+| | Training | Validation | Together |
+|---|---|---|---|
+| Setups that reach it | 372 of 1,445 | 188 of 647 | 560 of 2,092 (27%) |
+| Of those, filled later | 1 | 3 | 4 (0.7%) |
+| Result of those fills | -1.02R | -1.02R, -1.02R, +0.08R | -2.97R |
+| Median hours from the first proposal | 1.2 | 2.0 | |
+| Median hours it would still have waited | 8.8 | 7.1 | |
+
+So the moment "out of reach" (`out_of_reach`, `src/gold/domain/trade-review.ts`) is answered by
+this record and not by a question to the AI: CANCEL, with the figures as the reason. It needs no
+AI call, no free question and no room under the day's cap; under `advise` it is only recorded.
+The setup is not sent again while the rule keeps proposing it, as after every review cancel. Swing
+only, since nothing else was measured. It takes away about 80 waiting orders a year on the three
+pairs, an hour or two after they were found; four of them in seven years would have filled, three
+at a full loss. (At 1.5 stop distances: 192 setups, one fill later, -1.02R.)
+
+**What the literature and practice say.** Fill time is "very sensitive to limit price" and not to
+size (Lo, MacKinlay and Zhang, 2002, JFE 65, stocks); the share filled and the speed fall with the
+distance from the quotes (Hollifield, Miller and Sandas). A resting order has two risks:
+non-execution, when the market leaves, and the free option, when it fills after the news changed
+its value and nobody was watching (Liu, 2009, JFM 12; Parlour and Seppi, 2008); the remedy named
+there is monitoring and cancelling. Practitioner sources give a time limit in bars or "cancel when
+the setup no longer qualifies"; none found gives a measured distance rule. The bot already has
+both remedies (the hourly look and the 12-hour cap), and the same paper warns that fills simulated
+from prices are poor proxies of real ones, which is a limit of every replay here.
+
+**Verdict.** No rule for a waiting order raises the result, and the one change made is the
+owner's choice above. For a waiting order four rules have now been measured: a
+cancel when the rule no longer proposes it (H: 11% fewer fills, same mean), a time cap (J: 4%
+fewer fills, same result), a cancel when the target is reached first (R2: changes no fill), and a
+distance rule (T: changes 3 to 5 fills in seven years). None raises the result; the first is the
+only one with a reason of its own, because it is the rule looking again. Not measured: what a
+waiting order costs in a profile with a cap on open trades, where it holds a slot. Day's report:
+[`docs/backtests/2026-12-16-a-waiting-order-far-from-the-price.md`](backtests/2026-12-16-a-waiting-order-far-from-the-price.md).
+
 ### A day without a trade (addendum L, 8 Dec)
 
 On 7 Dec the loop ran on the server for a day with "Port $50 · high risk", sent no order, and the
@@ -1418,6 +1531,11 @@ python3 -I tools/replay/review_rules.py $R
 # (the London-open file is the K0 replay of addendum K; the New York open one is block A09 of addendum P:
 #  --tune intradayRangeClock=ny,intradayRangeEndMin=540,intradayRangeHours=6 --intraday-window 550-720)
 python3 -I tools/replay/gold_by_session.py "London open=/tmp/k/traded-150-420.jsonl" "New York open=/tmp/p/traded-A09.jsonl"
+# addendum T: a waiting swing order by its distance from the price, and the distance rule
+#   S="--modes swing --symbols EURUSD,GBPUSD,USDJPY --max-open 4 --cancel-stale swing,position --max-wait swing=720 --to 2024-12-31"
+#   node tools/replay/ta_replay.js data/research-history $S --out <dir>/swing-live.jsonl --quiet
+#   node tools/replay/ta_replay.js data/research-history $S --drop-far swing=1.0 --out <dir>/swing-far-1.0.jsonl   (and 1.5)
+#   python3 -I tools/replay/far_orders.py <dir> data/research-history     (T1, T2 and T3: the record behind "out of reach")
 # addendum S: gold at both sessions; --day-trend is the bot's GOLD_DAY_TREND, --only-side is research only.
 # The full list (the pairs of S2 as well) is in docs/backtests/2026-12-15-why-gold-loses.md
 G="--modes intraday --symbols XAUUSD --max-open 4 --sessions london,new-york-open"

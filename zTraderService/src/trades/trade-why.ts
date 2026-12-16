@@ -41,8 +41,10 @@ export interface TradeWhyReview {
     action: string | null;
     new_stop: number | null;
     confidence: number | null;
-    /** the AI's reason, in its words */
+    /** the AI's reason, in its words; of a review the measured record answered, the measured figures */
     reason: string | null;
+    /** 'record' = the measured record answered and the AI was not asked; absent = the AI answered */
+    by?: 'record';
     /** true = the broker was told to do it and did */
     applied: boolean;
     /** why an answer was not followed, or what went wrong */
@@ -208,6 +210,7 @@ export function tradeReviews(order: unknown): TradeWhyReview[] {
             new_stop: numOrNull(r.new_stop),
             confidence: numOrNull(r.confidence),
             reason: str(r.reason),
+            ...(r.by === 'record' ? { by: 'record' as const } : {}),
             applied: r.applied === true,
             note: str(r.note),
         }));

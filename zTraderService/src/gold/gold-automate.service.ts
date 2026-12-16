@@ -2385,9 +2385,11 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                 ? ' (advise: nothing was changed)'
                 : ` (not done: ${review.note ?? 'unknown'})`;
         // the trigger by name and in words, the answer, what was done, and the AI's reason in its words
+        const who =
+            review.by === 'record' ? 'the record' : `AI${review.confidence == null ? '' : ` ${review.confidence}/10`}`;
         const line =
             `trade review of ${id} (${review.trigger}: ${review.why}): ${what}${outcome} — ` +
-            `AI${review.confidence == null ? '' : ` ${review.confidence}/10`}: ${review.reason}`;
+            `${who}: ${review.reason}`;
         this.logger.log(`[${p.key}/${mode}] ${line}`);
         this.activity?.push(acted ? 'ok' : 'info', line, `${p.key}/${mode}`);
         if (uuid) {
@@ -2399,7 +2401,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             await this.telegramService
                 .notifyInfo(
                     `🔎 [${p.key}] trade review of ${this.esc(id)}: ${this.esc(what)}${this.esc(outcome)}\n` +
-                        `trigger: ${this.esc(review.why)}\nAI (${review.confidence ?? '-'}/10): ${this.esc(review.reason)}`,
+                        `trigger: ${this.esc(review.why)}\n${review.by === 'record' ? 'the record' : `AI (${review.confidence ?? '-'}/10)`}: ${this.esc(review.reason)}`,
                 )
                 .catch((e) => this.logger.warn(`could not send the trade review notice: ${errorMessage(e)}`));
         }
@@ -2535,7 +2537,8 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
      * Trade review of the waiting entry orders this bot placed. The loop replaces a waiting order
      * with a new one, under a new id, at every round that still proposes it, so what is remembered
      * belongs to the setup (instrument, mode, side, level), not to one order. `mayAsk` false = a
-     * question is already out in this pass: only the bookkeeping is done.
+     * question is already out in this pass: no second one is asked. A moment the measured record
+     * answers by itself (out of reach) is decided all the same: it asks nothing.
      */
     private async reviewWaitingOrders(
         rec: ReconcileLike | null,
@@ -2574,7 +2577,6 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                     const since = same ? setup.since : doc?.createdAt ? new Date(doc.createdAt).getTime() : now;
                     const id = `ord:${p.key}:${mode}:${w.side}:${since}`;
                     seen.add(id);
-                    if (!mayAsk) continue;
                     if (!marketStatus(new Date(now), p.hours).open || inRollover(new Date(now))) continue;
                     const done = this.reviewedKeys(id, doc?.reviews);
                     if (done.size >= REVIEW_LIMITS.maxPerTrade) continue;
@@ -2594,31 +2596,43 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                     };
                     const fired = orderTrigger(view, now, done);
                     if (!fired) continue;
-                    const { asked, answer } = await this.askReview(p, mode, {
-                        kind: 'order',
-                        mode,
-                        side: w.side,
-                        lots: null,
-                        entry: view.entry,
-                        firstStop: view.stop,
-                        stop: view.stop,
-                        target: view.target,
-                        price,
-                        openR: null,
-                        bestR: null,
-                        ageMin: (now - since) / 60_000,
-                        playbook: doc?.playbookRef ?? null,
-                        entryReason: doc?.reason ?? null,
-                        trigger: fired.trigger,
-                        why: fired.why,
-                        others: this.exposureLines(rec, null).filter(
-                            (l) => l !== `${p.key} ${w.side} waiting at ${fmtPrice(p, w.price)}`,
-                        ),
-                    });
-                    if (!asked) continue;
-                    mayAsk = false;
-                    this.markAsked(id, done, fired.key, !!answer);
-                    const checked = answer ? checkOrderAnswer(answer) : { action: 'KEEP' as const, refused: null };
+                    // the measured record answers some moments by itself (out of reach): no question, so
+                    // no AI call, no waiting for a free question and no cap of the day
+                    const verdict = fired.verdict ?? null;
+                    let answer: ReviewAnswer | null = null;
+                    if (!verdict) {
+                        if (!mayAsk) continue;
+                        const reply = await this.askReview(p, mode, {
+                            kind: 'order',
+                            mode,
+                            side: w.side,
+                            lots: null,
+                            entry: view.entry,
+                            firstStop: view.stop,
+                            stop: view.stop,
+                            target: view.target,
+                            price,
+                            openR: null,
+                            bestR: null,
+                            ageMin: (now - since) / 60_000,
+                            playbook: doc?.playbookRef ?? null,
+                            entryReason: doc?.reason ?? null,
+                            trigger: fired.trigger,
+                            why: fired.why,
+                            others: this.exposureLines(rec, null).filter(
+                                (l) => l !== `${p.key} ${w.side} waiting at ${fmtPrice(p, w.price)}`,
+                            ),
+                        });
+                        if (!reply.asked) continue;
+                        mayAsk = false;
+                        this.markAsked(id, done, fired.key, !!reply.answer);
+                        answer = reply.answer;
+                    }
+                    const checked = verdict
+                        ? { action: verdict.action, refused: null }
+                        : answer
+                          ? checkOrderAnswer(answer)
+                          : { action: 'KEEP' as const, refused: null };
                     const review: TradeReview = {
                         at: new Date(now).toISOString(),
                         kind: 'order',
@@ -2634,7 +2648,11 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                         action: checked.action,
                         new_stop: null,
                         confidence: answer?.confidence ?? null,
-                        reason: answer?.reason ?? 'no usable answer from the AI: the order is left as it is',
+                        reason:
+                            verdict?.reason ??
+                            answer?.reason ??
+                            'no usable answer from the AI: the order is left as it is',
+                        ...(verdict ? { by: 'record' as const } : {}),
                         applied: false,
                         note: checked.refused,
                     };
@@ -2648,6 +2666,10 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                         label,
                         setting === 'act' && checked.action === 'CANCEL',
                     );
+                    // a cancel the broker refused is tried once more at the next look, then left
+                    if (verdict) {
+                        this.markAsked(id, done, fired.key, !review.note?.startsWith('the broker refused'));
+                    }
                 }
             }
         }

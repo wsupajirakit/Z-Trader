@@ -43,6 +43,10 @@
  *                                           day-flat (current, and an intraday position is flat at 16:50 New York)
  *   --cancel-target-first swing             in these modes a waiting LIMIT order goes when the market reaches its
  *                                           target before it fills, and that setup is not sent again
+ *   --drop-far swing=1.5                    research (addendum T): at a round, a setup whose LIMIT entry is more than
+ *                                           that many stop distances (the rule's entry to its stop) from the last
+ *                                           close is dropped: its order goes and it is not sent again for as long as
+ *                                           the rule keeps proposing that setup
  *   --day-trend XAUUSD=60                   as GOLD_DAY_TREND (addendum S; the bot's own rule, domain/day-trend.ts).
  *                                           The replay has it only when it is given: the bot's default since 15 Dec
  *                                           2026 is XAUUSD=60, so pass that to replay intraday gold as the bot
@@ -151,6 +155,16 @@ const RATCHET_FROM = MANAGE === 'ratchet50' ? 1 : MANAGE === 'ratchet50-early' ?
 const STALL_MS = MANAGE === 'stall-6h' ? 6 * 3_600_000 : null;
 const DAY_FLAT = MANAGE === 'day-flat' ? parseFlatTime('16:50') : null;
 const TARGET_FIRST = new Set((opt('cancel-target-first', '') || '').split(',').filter(Boolean));
+const DROP_FAR = Object.fromEntries(
+    (opt('drop-far', '') || '')
+        .split(',')
+        .filter(Boolean)
+        .map((kv) => kv.split('='))
+        .map(([k, v]) => [k, Number(v)]),
+);
+for (const [k, v] of Object.entries(DROP_FAR)) {
+    if (!(v > 0)) throw new Error(`--drop-far ${k}=${v}: expected a number of stop distances above 0`);
+}
 const DAY_TREND = Object.fromEntries(
     (opt('day-trend', '') || '')
         .split(',')
@@ -504,7 +518,7 @@ function* run(symbol, mode, data, ctx = {}) {
     const sets = spec.sets.filter((s) => s.symbol === p.key);
     const m5 = data[BASE];
     const period = PERIOD_MIN[mode] * 60_000;
-    const stats = { rounds: 0, gated: 0, reasons: new Map(), signals: 0, lowConf: 0, busy: 0, cooldown: 0, laterBreak: 0, filtered: 0, chased: 0, duplicate: 0, cancelled: 0, waited: 0, targetFirst: 0, slots: 0, floor: 0, dailyStop: 0, budget: 0 };
+    const stats = { rounds: 0, gated: 0, reasons: new Map(), signals: 0, lowConf: 0, busy: 0, cooldown: 0, laterBreak: 0, filtered: 0, chased: 0, duplicate: 0, cancelled: 0, waited: 0, far: 0, targetFirst: 0, slots: 0, floor: 0, dailyStop: 0, budget: 0 };
     // the setup the rule is proposing now: side, level and the first round of the unbroken run (live: setupAge())
     let setup = null;
     // the rule ran and does not propose the working order's trade any more: the order goes (live: cancelStale())
@@ -650,6 +664,19 @@ function* run(symbol, mode, data, ctx = {}) {
                 order = null;
             }
             continue;
+        }
+        // --drop-far: the market is further from this setup's limit entry than the given number of stop distances
+        if (DROP_FAR[mode] && d.order_type.endsWith('LIMIT')) {
+            const away = dir > 0 ? bar.close + SPREAD[symbol] - d.entry : d.entry - bar.close;
+            if (away > DROP_FAR[mode] * Math.abs(d.entry - d.sl)) setup.far = true;
+            if (setup.far) {
+                if (order) {
+                    trades.push({ ...order, outcome: 'far', r: 0, exitTs: t });
+                    order = null;
+                }
+                stats.far++;
+                continue;
+            }
         }
         const waitCap = MAX_WAIT[mode];
         if (waitCap && t - setup.since >= waitCap) {
@@ -929,7 +956,7 @@ const all = [];
 for (const mode of MODES) {
     const perMode = [];
     const reasons = new Map();
-    const agg = { rounds: 0, gated: 0, signals: 0, lowConf: 0, busy: 0, cooldown: 0, laterBreak: 0, filtered: 0, chased: 0, duplicate: 0, cancelled: 0, waited: 0 };
+    const agg = { rounds: 0, gated: 0, signals: 0, lowConf: 0, busy: 0, cooldown: 0, laterBreak: 0, filtered: 0, chased: 0, duplicate: 0, cancelled: 0, waited: 0, far: 0 };
     let weeks = 0;
     for (const symbol of SYMBOLS) {
         const p = INSTRUMENTS[symbol];
@@ -954,7 +981,8 @@ for (const mode of MODES) {
         console.log(
             `   rounds ${agg.rounds} (gated out ${agg.gated}) · TA signals ${agg.signals} · below min confidence ${agg.lowConf}` +
                 (agg.filtered ? ` · left out by --day-trend / --only-side ${agg.filtered}` : '') +
-                ` · later break same side ${agg.laterBreak} · not chased ${agg.chased} · position open ${agg.busy} · cooldown ${agg.cooldown} · duplicate ${agg.duplicate} · cancelled stale ${agg.cancelled} · waited too long ${agg.waited}`,
+                ` · later break same side ${agg.laterBreak} · not chased ${agg.chased} · position open ${agg.busy} · cooldown ${agg.cooldown} · duplicate ${agg.duplicate} · cancelled stale ${agg.cancelled} · waited too long ${agg.waited}` +
+                (agg.far ? ` · too far from the price ${agg.far}` : ''),
         );
         const noTrade = [...reasons.values()].reduce((a, b) => a + b, 0);
         for (const [r, n] of [...reasons].sort((a, b) => b[1] - a[1]).slice(0, N_REASONS)) {
