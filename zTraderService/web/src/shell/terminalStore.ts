@@ -32,6 +32,8 @@ export interface TerminalPrefs {
   tableRows: number;
   /** ids of the panels that are minimized (Bot page); a minimized panel is never gone, only docked */
   minimized: string[];
+  /** ids of what is folded: a group inside a panel, a panel of a workspace. Anything not listed is open */
+  folded: string[];
 }
 
 const STORAGE_KEY = 'zt:terminal:v1';
@@ -59,6 +61,7 @@ export const DEFAULT_PREFS: TerminalPrefs = {
   analyticsTrades: true,
   tableRows: DEFAULT_PAGE_SIZE,
   minimized: [],
+  folded: [],
 };
 
 function load(): TerminalPrefs {
@@ -81,6 +84,9 @@ function load(): TerminalPrefs {
       tableRows: pageSizeOr(p.tableRows),
       minimized: Array.isArray(p.minimized)
         ? p.minimized.filter((x): x is string => typeof x === 'string')
+        : [],
+      folded: Array.isArray(p.folded)
+        ? p.folded.filter((x): x is string => typeof x === 'string')
         : [],
     };
   } catch {
@@ -131,6 +137,26 @@ export const terminalStore = {
 
 export function useTerminalPrefs(): TerminalPrefs {
   return useSyncExternalStore(subscribe, terminalStore.get, terminalStore.get);
+}
+
+/** fold or unfold what is remembered under this id */
+export function toggleFold(id: string) {
+  terminalStore.set((p) => ({
+    folded: p.folded.includes(id)
+      ? p.folded.filter((x) => x !== id)
+      : [...p.folded, id],
+  }));
+}
+
+/** whether the group or panel remembered under this id is open, and the switch for it */
+export function useFold(id: string): [open: boolean, toggle: () => void] {
+  const { folded } = useTerminalPrefs();
+  return [
+    !folded.includes(id),
+    () => {
+      toggleFold(id);
+    },
+  ];
 }
 
 const setTableRows = (n: number) => {

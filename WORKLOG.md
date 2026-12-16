@@ -1555,3 +1555,89 @@ the end-to-end tests, the rest of the web suite, any replay beyond the three of 
 **After this update the loop is as it was**: nothing here starts or stops it. A deploy restarts the
 service on the server; the loop is off after a restart unless the server is set to resume it.
 
+
+---
+
+## 27. Update of 16 Dec 2026 (17:42): the review is enabled or disabled and runs with or without the AI; cancelled waiting orders in the trade log; every panel folds
+
+**What the owner asked for** that evening, in four messages: the review is enabled or disabled as a
+choice of its own, and once enabled a second setting, "AI review mode", says whether it uses the
+AI, without the AI by default, and nothing may break; the log says which review setting is in force
+and whether the AI is used; a waiting order that was closed before it became a position shows in
+the history with why; every card and group folds, on every page.
+
+**The trade review: two settings** (the AI panel; `GOLD_TRADE_REVIEW`, `GOLD_TRADE_REVIEW_AI`):
+
+- **Trade review: Disabled or Enabled.** Disabled is `off`: nothing is reviewed. Enabled keeps the
+  choice of what an answer does, Act (applied, the default) or Advise (recorded, nothing changed).
+- **AI review mode: Without AI (the default) or With AI.** Shown only while the review is enabled.
+  - *Without AI* no AI call is made. Only the one moment a measured record can answer is reviewed:
+    a waiting swing limit order out of reach (1.0 stop distances or more from the price, an hour
+    or more after the setup was found), answered CANCEL by the record of addendum T (560 such
+    setups, 4 filled later, those lost 2.97R together). Open positions are not reviewed, nor the
+    three other moments of a waiting order: those need someone to read the chart.
+  - *With AI* every moment is put to the AI with the bars, as before. "Out of reach" goes to the
+    AI as well, with the record in the question; when the AI cannot be asked (no key, the day's or
+    the month's cap) or gives nothing usable, the record answers that one moment. Every other
+    moment waits for the AI.
+- **What this changes on a bot that had the review on.** Until this update an enabled review asked
+  the AI at every moment. With nothing set it now runs without the AI: reviews of open positions
+  stop until "AI review mode" is set to With AI (or `GOLD_TRADE_REVIEW_AI=true`). The stop lock at
+  +1R and every other rule that never asked the AI are untouched.
+- **Unmeasured, the owner's choice**, like the review itself (addendum R): nothing here was
+  replayed, and no number of a traded rule changed. The saved setting survives a restart with the
+  other dashboard settings.
+
+**The log says it.** At the start of the service and whenever a review setting is changed, one
+line goes to the service log and the System log, for example
+`trade review: enabled, act (answers are applied) · AI: not used (a waiting order out of reach is answered by the measured record; the moments only an AI can answer are not reviewed; no AI call)`.
+Every review line ends with the mode and who answered: `· review mode act, AI asked`,
+`AI not used (answered by the measured record)` or
+`the AI gave no answer (answered by the measured record)`.
+
+**Cancelled waiting orders in the trade log.** They were missing because the trade log lists the
+ledger of positions, and an order cancelled before it filled never became one.
+
+- The service: `GET /api/dashboard/trades?cancelled=1` adds the orders the bot cancelled itself
+  (record `CANCELLED`, no position) to the list in time order, with their count in the summary;
+  without the parameter the answer is what it was. `GET /api/dashboard/orders/:uuid/why` gives why
+  the order was sent. The time of a cancel is kept from now on (`cancelledAt` on the order
+  record); for an older record the last change of the record stands in.
+- The page (Trades, "Trade log (all)"): the row reads "Cancelled · Review" when a review took it
+  off and "Cancelled · not filled" for another rule of the bot (the wait cap, a stale setup, the
+  loop switched off), with the waiting price, the time it waited and the reason in the bot's
+  words; its dialog shows why it was sent and why it was cancelled, and that nothing was won or
+  lost. The summary counts them ("N cancelled before filling").
+- **Not listed:** an order a later round of the same setup replaced (its record keeps no cancel),
+  and an order that ended at the broker without the bot (expired, or cancelled by hand).
+
+**Folding.** Every panel has a button in its title bar that folds it down to that bar and back:
+the four workspaces of the Terminal (the panels below move up), Chart, Strategy, Trades, News,
+Settings, My account, Archive, the two Admin pages and the three panels of the context rail; a
+folded panel hands its room to its neighbours where the page has any to give. Every group of the
+AI panel folds as well. The Bot page keeps its Minimize, which docks a panel above the rows. What
+is folded is remembered in the browser with the other preferences of the terminal.
+
+**Files.** Service: `src/gold/domain/trade-review.ts`, `src/gold/domain/rule-defaults.ts`,
+`src/gold/gold-automate.service.ts`, `src/gold/ai/gold-gemini.service.ts`,
+`src/trades/trades.service.ts`, `src/trades/dto/trades.dto.ts`,
+`src/dashboard/dashboard.controller.ts`, `src/orders/schemas/order.schema.ts`, `.env.example`.
+Web: `features/ai/AiSettings.tsx`, `features/ai/aiOptions.ts`, `features/positions/TradeLog.tsx`,
+`features/positions/TradeWhyDialog.tsx`, `features/positions/tradeWhyText.ts`,
+`components/Panel.tsx`, `components/FoldGroup.tsx`, `workspace/Launchpad.tsx`,
+`shell/terminalStore.ts` and the pages. Tests: `test/trade-review.test.js`,
+`test/stale-orders.test.js`, `test/e2e/trades-ledger.e2e.test.mts`,
+`test/e2e/terminal.e2e.test.mts`; `AiSettings.test.tsx`, `TradeLogCancelled.test.tsx`,
+`TradeWhyDialog.test.tsx`, `Launchpad.test.tsx`, `PanelFold.test.tsx`.
+
+**Checked**, on a build of a copy of this tree: the service's build and typecheck, eslint on the
+source and the end-to-end tests (no error), prettier, `npm run test:instruments` (369 tests in its
+node runs, none failed), `npm run test:e2e` (175 of 175); the web's `tsc -b`, eslint with no
+warning allowed, the whole web suite (36 files, 210 tests) and the production build of the web.
+Prettier on the web names one file this update did not touch (`features/help/riskGuide.ts`).
+**Not checked:** not looked at in a browser: the folding, the new settings and the new rows are
+checked through the page's elements only, so how they look is unseen; nothing was sent to the
+real broker, the cancels met a stub. **Not run:** any replay (no number of a traded rule changed).
+
+**After this update the loop is as it was**: nothing here starts or stops it. A deploy restarts the
+service on the server; the loop is off after a restart unless the server is set to resume it.

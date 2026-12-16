@@ -5,7 +5,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useCallback, useId, useMemo, useRef, useState } from 'react';
 import { describeError } from '../../api/client';
 import { dashboardApi } from '../../api/dashboard';
-import type { LedgerTrade } from '../../api/types';
+import type { CancelledOrder, LedgerTrade } from '../../api/types';
 import { DataTable, type Column } from '../../components/DataTable';
 import { DateRange } from '../../components/DateRange';
 import { FoldButton } from '../../components/Fold';
@@ -24,8 +24,70 @@ import {
   useTerminalPrefs,
 } from '../../shell/terminalStore';
 import { capsLabel } from '../../theme/theme';
-import { TradeWhyDialog } from './TradeWhyDialog';
-import { reviewHint, whyLine } from './tradeWhyText';
+import { OrderWhyDialog, TradeWhyDialog } from './TradeWhyDialog';
+import { cancelBrief, reviewHint, whyLine } from './tradeWhyText';
+
+/**
+ * A row of the log: a trade of the ledger, or a waiting order the bot cancelled before it filled
+ * (`cancelled`: it never became a position, so it has an order id and no position id).
+ */
+type LogRow = Omit<LedgerTrade, 'status'> & {
+  status: LedgerTrade['status'] | 'CANCELLED';
+  cancelled?: CancelledOrder;
+};
+
+const rowKey = (t: LogRow) =>
+  t.cancelled ? `order:${t.cancelled.orderUuid}` : String(t.positionId);
+
+const cancelledRow = (o: CancelledOrder): LogRow => ({
+  positionId: 0,
+  symbol: o.symbol,
+  side: o.side,
+  lots: o.lots,
+  digits: o.digits,
+  entry: o.entry ?? 0,
+  ...(o.stopLoss == null ? {} : { stopLoss: o.stopLoss }),
+  ...(o.takeProfit == null ? {} : { takeProfit: o.takeProfit }),
+  openedAt: o.sentAt,
+  ...(o.cancelledAt ? { closedAt: o.cancelledAt } : {}),
+  status: 'CANCELLED',
+  closedLots: 0,
+  grossUsd: 0,
+  commissionUsd: 0,
+  swapUsd: 0,
+  netUsd: 0,
+  ...(o.mode ? { mode: o.mode } : {}),
+  why: o.why,
+  cancelled: o,
+});
+
+const at = (t: LogRow) => new Date(t.openedAt).getTime();
+
+/**
+ * The trades in the order the server sent them (newest first), with each cancelled order put in
+ * at the time it was sent. No row is listed twice.
+ */
+function logRows(
+  trades: readonly LedgerTrade[],
+  cancelled: readonly CancelledOrder[],
+): LogRow[] {
+  const seen = new Set<string>();
+  const once = (rows: LogRow[]) =>
+    rows.filter((r) => {
+      const k = rowKey(r);
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+  const gone = once(cancelled.map(cancelledRow)).sort((a, b) => at(b) - at(a));
+  const out: LogRow[] = [];
+  let i = 0;
+  for (const t of once([...trades])) {
+    for (let o = gone[i]; o && at(o) > at(t); o = gone[++i]) out.push(o);
+    out.push(t);
+  }
+  return [...out, ...gone.slice(i)];
+}
 
 const REASON: Record<string, { label: string; color: string; hint: string }> = {
   TP: { label: 'TP', color: 'terminal.up', hint: 'Closed at its take-profit' },
@@ -61,6 +123,10 @@ const TOTALS = 'trades.log.totals';
  *
  * A range of opening days (the viewer's clock) narrows the list at the server, so the totals and
  * the number of pages are those of the range. The line of totals folds away on its own.
+ *
+ * A waiting order the bot cancelled before it filled never became a position: it is listed all the
+ * same, at the time it was sent, with why it was cancelled (a trade review, the rule dropping the
+ * setup, the wait running out, the loop switched off).
  */
 export function TradeLog() {
   const [days, setDays] = useState<DayRange>(NO_RANGE);
@@ -71,13 +137,14 @@ export function TradeLog() {
   const [older, setOlder] = useState<{
     key: string;
     trades: LedgerTrade[];
+    cancelled: CancelledOrder[];
     cursor: number | null;
   } | null>(null);
   const [loading, setLoading] = useState(false);
   const busy = useRef(false);
   const [failed, setFailed] = useState<string | null>(null);
-  /** the trade whose reasons are shown */
-  const [why, setWhy] = useState<LedgerTrade | null>(null);
+  /** the trade, or the cancelled order, whose reasons are shown */
+  const [why, setWhy] = useState<LogRow | null>(null);
   const paging = useTableRows();
   const totalsOpen = !useTerminalPrefs().minimized.includes(TOTALS);
   const totalsId = useId();
@@ -86,14 +153,14 @@ export function TradeLog() {
   const mine = older?.key === rangeKey ? older : null;
   const next = mine ? mine.cursor : (q.data?.next_before ?? null);
 
-  const rows = useMemo(() => {
-    const first = q.data?.trades ?? [];
-    const seen = new Set(first.map((t) => t.positionId));
-    return [
-      ...first,
-      ...(mine?.trades ?? []).filter((t) => !seen.has(t.positionId)),
-    ];
-  }, [q.data?.trades, mine]);
+  const rows = useMemo(
+    () =>
+      logRows(
+        [...(q.data?.trades ?? []), ...(mine?.trades ?? [])],
+        [...(q.data?.cancelled ?? []), ...(mine?.cancelled ?? [])],
+      ),
+    [q.data?.trades, q.data?.cancelled, mine],
+  );
 
   const loadOlder = useCallback(() => {
     if (next == null || busy.current) return;
@@ -101,13 +168,23 @@ export function TradeLog() {
     setLoading(true);
     setFailed(null);
     dashboardApi
-      .trades({ status: 'all', before: next, from: range.from, to: range.to })
+      .trades({
+        status: 'all',
+        before: next,
+        from: range.from,
+        to: range.to,
+        cancelled: 1,
+      })
       .then(
         (page) => {
           // under the key of the range it was asked for: a range picked since does not get its rows
           setOlder((o) => ({
             key: rangeKey,
             trades: [...(o?.key === rangeKey ? o.trades : []), ...page.trades],
+            cancelled: [
+              ...(o?.key === rangeKey ? o.cancelled : []),
+              ...(page.cancelled ?? []),
+            ],
             cursor: page.next_before,
           }));
         },
@@ -121,12 +198,27 @@ export function TradeLog() {
       });
   }, [next, range.from, range.to, rangeKey]);
 
-  const columns = useMemo<Column<LedgerTrade>[]>(
+  const columns = useMemo<Column<LogRow>[]>(
     () => [
       {
         id: 'status',
         header: 'Status',
         cell: (t) => {
+          if (t.cancelled) {
+            const c = cancelBrief(t.cancelled.reason);
+            return (
+              <Tooltip
+                title={`This waiting order was cancelled before it filled, so no position was opened. ${c.review ? 'A trade review cancelled it: ' : ''}${c.text}`}
+              >
+                <Box
+                  component="span"
+                  sx={{ ...capsLabel, fontSize: 10, color: 'warning.main' }}
+                >
+                  Cancelled {c.review ? '· Review' : '· not filled'}
+                </Box>
+              </Tooltip>
+            );
+          }
           if (t.status === 'OPEN')
             return (
               <Box
@@ -193,7 +285,12 @@ export function TradeLog() {
         id: 'entry',
         header: 'Entry',
         align: 'right',
-        cell: (t) => <span className="num">{fmtP(t.entry, t.digits)}</span>,
+        // of a cancelled order: the price it waited at
+        cell: (t) => (
+          <span className="num">
+            {fmtP(t.cancelled ? t.cancelled.entry : t.entry, t.digits)}
+          </span>
+        ),
       },
       {
         id: 'sl',
@@ -228,7 +325,7 @@ export function TradeLog() {
         header: 'Net P&L',
         align: 'right',
         cell: (t) =>
-          t.status === 'OPEN' && !t.closedLots ? (
+          t.cancelled || (t.status === 'OPEN' && !t.closedLots) ? (
             '—'
           ) : (
             <Tooltip
@@ -253,11 +350,14 @@ export function TradeLog() {
         header: 'Held',
         align: 'right',
         muted: true,
+        // of a cancelled order: how long it waited
         cell: (t) =>
-          fmtRunning(
-            new Date(t.openedAt).getTime(),
-            t.closedAt ? new Date(t.closedAt).getTime() : Date.now(),
-          ),
+          t.cancelled && !t.closedAt
+            ? '—'
+            : fmtRunning(
+                new Date(t.openedAt).getTime(),
+                t.closedAt ? new Date(t.closedAt).getTime() : Date.now(),
+              ),
       },
       {
         id: 'opened',
@@ -286,11 +386,21 @@ export function TradeLog() {
         id: 'why',
         header: 'Why',
         cell: (t) => (
-          <Tooltip title="Why this trade was opened: the rule, its score, the AI's answer, the sizing and the settings of that round">
+          <Tooltip
+            title={
+              t.cancelled
+                ? "Why this order was cancelled before it filled, and why it was sent: the trade reviews of it, the rule, its score, the AI's answer and the settings of that round"
+                : "Why this trade was opened: the rule, its score, the AI's answer, the sizing and the settings of that round"
+            }
+          >
             <Button
               size="small"
               color="inherit"
-              aria-label={`Why ${t.symbol} ${t.side} ${String(t.positionId)} was opened`}
+              aria-label={
+                t.cancelled
+                  ? `Why the ${t.symbol} ${t.side} order was cancelled`
+                  : `Why ${t.symbol} ${t.side} ${String(t.positionId)} was opened`
+              }
               onClick={() => {
                 setWhy(t);
               }}
@@ -306,10 +416,12 @@ export function TradeLog() {
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
                 whiteSpace: 'nowrap',
-                color: t.why ? 'text.primary' : 'text.secondary',
+                color: t.why || t.cancelled ? 'text.primary' : 'text.secondary',
               }}
             >
-              {whyLine(t.why) ?? 'No record of the order'}
+              {t.cancelled
+                ? `Cancelled: ${cancelBrief(t.cancelled.reason).text}`
+                : (whyLine(t.why) ?? 'No record of the order')}
             </Button>
           </Tooltip>
         ),
@@ -364,6 +476,11 @@ export function TradeLog() {
             {s.closed} closed · {s.wins} won
             {s.closed ? ` (${Math.round((s.wins / s.closed) * 100)}%)` : ''}
           </span>
+          {s.cancelled ? (
+            <Tooltip title="Waiting orders the bot cancelled before they filled: no position was opened, so they are in none of the other figures">
+              <span>{s.cancelled} cancelled before filling</span>
+            </Tooltip>
+          ) : null}
           <Box sx={{ flex: 1 }} />
           <span>
             Net{' '}
@@ -412,7 +529,7 @@ export function TradeLog() {
         <DataTable
           columns={columns}
           data={rows}
-          getRowId={(t) => String(t.positionId)}
+          getRowId={rowKey}
           caption="Trade log"
           empty={
             days.from || days.to
@@ -421,8 +538,8 @@ export function TradeLog() {
           }
           pagination={{
             ...paging,
-            // every trade of the range, loaded or not
-            total: s.open + s.closed,
+            // every trade and every cancelled order of the range, loaded or not
+            total: s.open + s.closed + (s.cancelled ?? 0),
             // not after a failure (the line above asks again), not for a range still on its way
             onNeedMore: failed || !settled ? undefined : loadOlder,
             loading: loading || !settled,
@@ -449,9 +566,16 @@ export function TradeLog() {
           }
         />
       </Box>
-      {why ? (
+      {why?.cancelled ? (
+        <OrderWhyDialog
+          order={why.cancelled}
+          onClose={() => {
+            setWhy(null);
+          }}
+        />
+      ) : why && why.status !== 'CANCELLED' ? (
         <TradeWhyDialog
-          trade={why}
+          trade={{ ...why, status: why.status }}
           onClose={() => {
             setWhy(null);
           }}

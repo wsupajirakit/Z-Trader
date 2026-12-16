@@ -560,4 +560,48 @@ describe('strategy tests and the reasons of a trade', () => {
         assert.deepEqual(none.summary, { open: 0, closed: 0, wins: 0, net_usd: 0, gross_usd: 0 });
         await op.agent.get('/api/dashboard/trades?from=yesterday').expect(400);
     });
+
+    it('the trade log can ask for the waiting orders that were cancelled before they filled, and for the reasons of one', async () => {
+        const op = await admin();
+        // not asked for: no such field; asked for: a list (empty here) and its count
+        const plain = (await op.agent.get('/api/dashboard/trades').expect(200)).body;
+        assert.equal('cancelled' in plain, false);
+        assert.equal('cancelled' in plain.summary, false);
+        const all = (await op.agent.get('/api/dashboard/trades?status=all&cancelled=1').expect(200)).body;
+        assert.deepEqual(all.cancelled, []);
+        assert.equal(all.summary.cancelled, 0);
+        await op.agent.get('/api/dashboard/trades?cancelled=yes').expect(400);
+        // an order the bot has no record of says so; anything that is not an order id is refused
+        const why = (await op.agent.get('/api/dashboard/orders/gold-swing-nobody/why').expect(200)).body;
+        assert.equal(why.recorded, false);
+        assert.deepEqual(why.reviews, []);
+        await op.agent.get('/api/dashboard/orders/%7B%22%24ne%22%3Anull%7D/why').expect(400);
+        await op.agent.get(`/api/dashboard/orders/${'a'.repeat(81)}/why`).expect(400);
+    });
+
+    it('the trade review: enabled or disabled, and with or without the AI (without by default)', async () => {
+        const op = await admin();
+        const read = async () => (await op.agent.get('/api/dashboard/settings').expect(200)).body.trade_review;
+        const save = (body: Record<string, unknown>) =>
+            op.agent.post('/api/dashboard/settings').set('x-csrf-token', op.csrf).send(body);
+        const start = await read();
+        try {
+            await save({ trade_review: 'act', trade_review_ai: false }).expect(201);
+            assert.deepEqual({ mode: (await read()).mode, ai: (await read()).ai }, { mode: 'act', ai: false });
+            const on = (await save({ trade_review_ai: true }).expect(201)).body;
+            assert.equal(on.trade_review.ai, true);
+            assert.equal((await read()).ai, true);
+            await save({ trade_review_ai: 'sometimes' }).expect(400);
+            assert.equal((await read()).ai, true, 'a value that cannot be read changes nothing');
+            await save({ trade_review: 'off' }).expect(201);
+            assert.equal((await read()).mode, 'off');
+            assert.equal(
+                (await read()).ai,
+                true,
+                'disabling the review keeps the AI mode for when it is enabled again',
+            );
+        } finally {
+            await save({ trade_review: start.mode, trade_review_ai: start.ai }).expect(201);
+        }
+    });
 });

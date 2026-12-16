@@ -100,6 +100,31 @@ export function reviewOutcome(v: TradeWhyReview): string {
   return `Not done: ${v.note ?? 'the reason was not stored'}`;
 }
 
+/**
+ * Why a waiting order was cancelled before it filled, for the trade list. The bot writes the reason
+ * as a sentence; a cancel by a trade review starts with "a trade review cancelled ..." and is told
+ * apart by that: `review` true, and the text is what the review said (for an order out of reach:
+ * how far the price was, in stop distances, with the measured record).
+ */
+export function cancelBrief(reason: string | null | undefined): {
+  review: boolean;
+  text: string;
+} {
+  const text = (reason ?? '').trim();
+  if (!text) return { review: false, text: 'The reason was not stored' };
+  // "a trade review cancelled it (out_of_reach): <what the review said>"
+  const asked = /^a trade review cancelled it \(([a-z_]+)\): ([\s\S]+)$/.exec(
+    text,
+  );
+  if (asked) return { review: true, text: asked[2] ?? text };
+  // "a trade review cancelled this setup (<what the review said>)": the same setup, sent again by a round that was already running
+  const again = /^a trade review cancelled this setup \(([\s\S]+)\)$/.exec(
+    text,
+  );
+  if (again) return { review: true, text: again[1] ?? text };
+  return { review: false, text: text.charAt(0).toUpperCase() + text.slice(1) };
+}
+
 /** the status hint of a trade a review closed: the trigger in words and the AI's reason */
 export function reviewHint(w: TradeWhyBrief | null | undefined): string | null {
   const v = w?.review;

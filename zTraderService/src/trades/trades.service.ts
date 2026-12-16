@@ -4,6 +4,7 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { errorMessage } from '../common/utils/errors';
 import { CtraderService } from '../ctrader/ctrader.service';
+import { INSTRUMENTS, isInstrumentKey } from '../gold/domain/instruments';
 import { GoldInstrumentService } from '../gold/gold-instrument.service';
 import { Order, OrderDocument } from '../orders/schemas/order.schema';
 import type { CtDeal, CtDealList, CtExecutionEvent, CtOrder, CtPosition, CtReconcile } from './ctrader-payloads';
@@ -11,7 +12,7 @@ import { isBuy, isClosed, num } from './ctrader-payloads';
 import { CloseReason, Trade, TradeDocument } from './schemas/trade.schema';
 import { GoldActivityService } from '../gold/records/gold-activity.service';
 import { closeLine, openLine, type JournalOrder, type JournalTrade } from './trade-journal';
-import { tradeWhy, tradeWhyBrief, type TradeWhy } from './trade-why';
+import { tradeWhy, tradeWhyBrief, type TradeWhy, type TradeWhyBrief } from './trade-why';
 
 /** ProtoOAExecutionType ORDER_FILLED (3) and ORDER_PARTIAL_FILL (11), by name or number */
 const FILL_EVENTS = new Set<unknown>(['ORDER_FILLED', 'ORDER_PARTIAL_FILL', 3, 11]);
@@ -32,6 +33,74 @@ export interface TradeListQuery {
     /** a range of opening times (ms): opened at or after `from`, and before `to`; the totals are of the range */
     from?: number;
     to?: number;
+    /** with status "all": also the bot's waiting orders that were cancelled before they filled */
+    cancelled?: boolean;
+}
+
+/**
+ * A waiting order of the bot that was cancelled before it filled: no position, so no row in the
+ * ledger. Read from the order record the bot wrote (what was sent, when, and why it was cancelled).
+ */
+export interface CancelledOrder {
+    orderUuid: string;
+    /** the broker's id of the order; null = the broker never confirmed it */
+    orderId: number | null;
+    symbol: string;
+    digits: number;
+    side: 'BUY' | 'SELL';
+    lots: number;
+    /** LIMIT or STOP */
+    orderType: string | null;
+    /** the price it waited at */
+    entry: number | null;
+    stopLoss: number | null;
+    takeProfit: number | null;
+    sentAt: string;
+    /** null = cancelled before the time was kept on the record and nothing else dates it */
+    cancelledAt: string | null;
+    mode: string | null;
+    /** why the bot cancelled it, in its words; null = not stored */
+    reason: string | null;
+    /** why it was sent, in short */
+    why: TradeWhyBrief | null;
+}
+
+/** the fields of an order record the trade list reads */
+const ORDER_BRIEF = {
+    uuid: 1,
+    playbookRef: 1,
+    confidence: 1,
+    reason: 1,
+    'context.ai_answer.verdict': 1,
+    'context.guards.intraday_session': 1,
+    reviews: 1,
+} as const;
+
+/** an order the bot cancelled before it filled: never a position */
+const CANCELLED_UNFILLED = { status: 'CANCELLED', positionId: null } as const;
+
+function cancelledOrder(o: Record<string, unknown>): CancelledOrder {
+    const symbol = typeof o.symbol === 'string' ? o.symbol : '';
+    const iso = (v: unknown) => (v instanceof Date ? v.toISOString() : typeof v === 'string' && v ? v : null);
+    const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+    return {
+        orderUuid: typeof o.uuid === 'string' ? o.uuid : '',
+        orderId: n(o.orderId),
+        symbol,
+        digits: isInstrumentKey(symbol) ? INSTRUMENTS[symbol].digits : 5,
+        side: o.side === 'BUY' ? 'BUY' : 'SELL',
+        lots: n(o.volume) ?? 0,
+        orderType: typeof o.orderType === 'string' ? o.orderType : null,
+        entry: n(o.price),
+        stopLoss: n(o.stopLoss),
+        takeProfit: n(o.takeProfit),
+        sentAt: iso(o.createdAt) ?? new Date(0).toISOString(),
+        // records from before the time was kept: the cancel was the last change of the record
+        cancelledAt: iso(o.cancelledAt) ?? iso(o.updatedAt),
+        mode: typeof o.mode === 'string' ? o.mode : null,
+        reason: typeof o.cancelReason === 'string' && o.cancelReason ? o.cancelReason : null,
+        why: tradeWhyBrief(o),
+    };
 }
 
 /**
@@ -340,7 +409,12 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
         if (Object.keys(opened).length) filter.openedAt = opened;
         const inRange = Object.keys(range).length ? [{ $match: { openedAt: range } }] : [];
         const limit = Math.max(1, Math.min(500, q.limit ?? 200));
-        const [rows, totals] = await Promise.all([
+        // waiting orders the bot cancelled before they filled, by the time they were sent: the same
+        // range and the same cursor as the trades, so a page holds what happened in its stretch of time
+        const withCancelled = !!q.cancelled && (q.status ?? 'all') === 'all';
+        const sent = Object.keys(opened).length ? { createdAt: opened } : {};
+        const sentInRange = Object.keys(range).length ? { createdAt: range } : {};
+        const [found, totals, gone, goneCount] = await Promise.all([
             this.trades
                 .find(filter, { _id: 0, __v: 0, closeDealIds: 0 })
                 .sort({ openedAt: -1 })
@@ -366,23 +440,53 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
                     },
                 ])
                 .exec(),
+            withCancelled
+                ? this.orders
+                      .find(
+                          { ...CANCELLED_UNFILLED, ...sent },
+                          {
+                              ...ORDER_BRIEF,
+                              orderId: 1,
+                              symbol: 1,
+                              side: 1,
+                              volume: 1,
+                              orderType: 1,
+                              price: 1,
+                              stopLoss: 1,
+                              takeProfit: 1,
+                              mode: 1,
+                              cancelReason: 1,
+                              cancelledAt: 1,
+                              createdAt: 1,
+                              updatedAt: 1,
+                          },
+                      )
+                      .sort({ createdAt: -1 })
+                      .limit(limit)
+                      .lean()
+                      .exec()
+                : Promise.resolve([]),
+            withCancelled
+                ? this.orders.countDocuments({ ...CANCELLED_UNFILLED, ...sentInRange }).exec()
+                : Promise.resolve(0),
         ]);
+        // one page of both, newest first: the page is cut at `limit` rows, and the next one starts
+        // before the time of its last row. Whatever of either kind is at or after that time is in
+        // this page (each list was read `limit` deep), so nothing is skipped and nothing comes twice.
+        const cancelledRows = (gone as Record<string, unknown>[]).map(cancelledOrder);
+        const page = [
+            ...found.map((r) => ({ at: new Date(r.openedAt).getTime(), trade: r, order: null })),
+            ...cancelledRows.map((o) => ({ at: new Date(o.sentAt).getTime(), trade: null, order: o })),
+        ]
+            .sort((a, b) => b.at - a.at)
+            .slice(0, limit);
+        const rows = page.flatMap((x) => (x.trade ? [x.trade] : []));
+        const more = found.length === limit || cancelledRows.length === limit;
         // why each was opened, in short, from the bot's order records: one read for the page
         const uuids = rows.map((r) => r.orderUuid).filter((u): u is string => !!u);
         const orders = uuids.length
             ? await this.orders
-                  .find(
-                      { uuid: { $in: uuids } },
-                      {
-                          uuid: 1,
-                          playbookRef: 1,
-                          confidence: 1,
-                          reason: 1,
-                          'context.ai_answer.verdict': 1,
-                          'context.guards.intraday_session': 1,
-                          reviews: 1,
-                      },
-                  )
+                  .find({ uuid: { $in: uuids } }, ORDER_BRIEF)
                   .lean()
                   .exec()
             : [];
@@ -390,14 +494,16 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
         const t = totals[0];
         return {
             trades: rows.map((r) => ({ ...r, why: (r.orderUuid ? briefOf.get(r.orderUuid) : null) ?? null })),
+            ...(withCancelled ? { cancelled: page.flatMap((x) => (x.order ? [x.order] : [])) } : {}),
             summary: {
                 open: t?.open ?? 0,
                 closed: t?.closed ?? 0,
                 wins: t?.wins ?? 0,
                 net_usd: round2(t?.net ?? 0),
                 gross_usd: round2(t?.gross ?? 0),
+                ...(withCancelled ? { cancelled: goneCount } : {}),
             },
-            next_before: rows.length === limit ? new Date(rows[rows.length - 1].openedAt).getTime() : null,
+            next_before: more && page.length ? page[page.length - 1].at : null,
         };
     }
 
@@ -429,6 +535,15 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
             (trade?.orderUuid ? await this.orders.findOne({ uuid: trade.orderUuid }).lean().exec() : null) ??
             (await this.orders.findOne({ positionId }).lean().exec());
         return tradeWhy(order);
+    }
+
+    /**
+     * Why a waiting order was sent, and what happened to it while it waited (its trade reviews):
+     * the same record as for a position, found by the order's own id. For an order that was
+     * cancelled before it filled, which no position leads to.
+     */
+    async orderWhy(uuid: string): Promise<TradeWhy> {
+        return tradeWhy(await this.orders.findOne({ uuid }).lean().exec());
     }
 }
 

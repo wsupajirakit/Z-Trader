@@ -137,21 +137,41 @@ export function SettingsPage() {
       </Box>
       <Box sx={{ flex: 1, minHeight: 0, overflow: 'auto', p: 2 }}>
         {tab === 'profiles' ? (
-          <Panel title="Risk profiles" scroll={false} sx={FLOW}>
+          <Panel
+            title="Risk profiles"
+            scroll={false}
+            sx={FLOW}
+            foldId="settings:profiles"
+          >
             <RiskProfiles />
           </Panel>
         ) : tab === 'limits' ? (
-          <Panel title="Risk limits" scroll={false} sx={FLOW}>
+          <Panel
+            title="Risk limits"
+            scroll={false}
+            sx={FLOW}
+            foldId="settings:limits"
+          >
             <RiskSettingsForm />
           </Panel>
         ) : tab === 'ai' ? (
           <Box sx={{ maxWidth: 760 }}>
-            <Panel title="AI decision settings" scroll={false} sx={FLOW}>
+            <Panel
+              title="AI decision settings"
+              scroll={false}
+              sx={FLOW}
+              foldId="settings:ai"
+            >
               <AiSettings />
             </Panel>
           </Box>
         ) : (
-          <Panel title="Appearance" scroll={false} sx={FLOW}>
+          <Panel
+            title="Appearance"
+            scroll={false}
+            sx={FLOW}
+            foldId="settings:appearance"
+          >
             <Appearance />
           </Panel>
         )}

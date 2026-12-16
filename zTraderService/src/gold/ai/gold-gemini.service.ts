@@ -874,6 +874,7 @@ export class GoldGeminiService {
                       'What 2018-2024 of this system say (swing orders, full replay):',
                       '- 86% of the fills come in the session in which the setup was found. The fills that came in a later session were not worse.',
                       '- A waiting order whose target the market reached first never filled afterwards.',
+                      '- Of 560 limit setups that the price had left a full stop distance or more behind, an hour or more after they were found, 4 filled later, and those four lost 2.97R together. Being that far away is by itself a reason to cancel; what can speak for keeping is on the chart only.',
                       '- The system itself cancels an order once its rule stops proposing it, and after 12 hours without a fill.',
                   ];
         const when =
@@ -888,6 +889,7 @@ export class GoldGeminiService {
                   ]
                 : [
                       'CANCEL when what you see now would stop you from placing this order today: the trend it leans on has turned on the closed bars, the level it waits at has been broken and retested from the other side, or a scheduled high-impact release would fill it blind. KEEP otherwise.',
+                      'When the trigger is out_of_reach: CANCEL unless the closed bars of the entry timeframe show the price turning back towards the entry (a reversal bar, a failed push away, momentum fading with RSI diverging) with room to reach it in the hours the order has left. Name what you see on the bars in the reason, with the levels.',
                   ];
         return [
             head,

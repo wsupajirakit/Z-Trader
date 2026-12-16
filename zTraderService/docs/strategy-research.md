@@ -85,8 +85,9 @@ read. It records the method, the results and how to re-run every number.
   total. With the stale cancel (H), the time cap (J) and the target-first cancel (R2) that is four
   ways to handle a waiting order, none of which raises the result. The owner then asked for such
   an order to be taken off by the trade review "with a real reason" instead of waiting for the
-  12-hour cap: built as the moment "out of reach", answered by the record and not by the AI. It is
-  housekeeping with a measured reason, not a gain.
+  12-hour cap: built as the moment "out of reach". Without the AI (the review's default since the
+  evening of 16 Dec) the record answers it; with the AI it is put to the AI together with the
+  record. It is housekeeping with a measured reason, not a gain.
 - **Per-instrument tuning is not supported.** No instrument has t >= 2 in both the training and the
   validation years for any current setup. Fitting parameters per instrument on rules without an edge
   only fits noise.
@@ -134,10 +135,33 @@ read. It records the method, the results and how to re-run every number.
   (-14.4R in validation) and none of them had the decision registered. No new replay was run for
   this. The replay applies the rule only with `--day-trend XAUUSD=60`: pass it to replay intraday
   gold as the bot now trades it.
+- **16 Dec 2026 (evening): the trade review is enabled or disabled, and runs with or without the
+  AI; without is the default, at the owner's request.** Two settings where there was one.
+  `GOLD_TRADE_REVIEW` enables it (`off` = disabled; `act`, the default, or `advise` = enabled).
+  `GOLD_TRADE_REVIEW_AI` ("AI review mode" on the AI panel, shown once the review is enabled) says
+  whether it uses the AI, and is `false` unless switched on:
+  - **Without the AI** no AI call is made. One moment is reviewed, the one with a measured record
+    of its own: a waiting swing order out of reach is cancelled on that record (below). The moments
+    of addendum R (a position at +1R, near its stop or target, open profit given back, a new
+    session for a waiting order ...) are **not reviewed**: no fixed rule for them beat the bot's
+    own management, so without the AI there is nothing to answer them with. Before this change
+    they were put to the AI by default; they are again once "With AI" is chosen.
+  - **With the AI** every moment is put to it with the bars (closed bars with EMA 20/50/200, RSI,
+    ATR, relative volume), the out-of-reach one together with its record: cancel unless the chart
+    shows the price turning back towards the entry. When the AI cannot be asked (no key, the day's
+    reviews or the month's AI calls used up) or gives nothing usable, an order out of reach is
+    answered by its record; every other moment is left as it is.
+  The log says what the review is set to at start and at every change, and every review line ends
+  with the mode and whether the AI answered. Neither setting was measured as a gain: the AI's
+  answers cannot be replayed (addendum R), and the record's cancel changes no total (addendum T).
+  **Also that evening, not a change of what is traded:** a waiting order the bot cancelled before
+  it filled is listed in the trade log with why (it never became a position, so the ledger had no
+  row for it), and every panel of every page and every group of the AI panel folds away.
 - **16 Dec 2026: a waiting order out of reach is taken off by the trade review, at the owner's
   request** (addendum T, part 3). A swing limit order whose entry the price has left a full stop
   distance or more behind, an hour or more after its setup was found, is cancelled and the setup is
-  not sent again while the rule keeps proposing it. The measured record answers, not the AI: of
+  not sent again while the rule keeps proposing it. The measured record answers, not the AI (as
+  first built; since the evening that is the review without the AI, see above): of
   560 such setups on the bars of 2018-2024 four filled later, and those four lost 2.97R together.
   So it costs no AI call, does not wait for a free question and is not held up by the day's cap of
   reviews; it follows `GOLD_TRADE_REVIEW` (off: nothing, advise: recorded only, act: cancelled).
@@ -1033,6 +1057,14 @@ The setup is not sent again while the rule keeps proposing it, as after every re
 only, since nothing else was measured. It takes away about 80 waiting orders a year on the three
 pairs, an hour or two after they were found; four of them in seven years would have filled, three
 at a full loss. (At 1.5 stop distances: 192 setups, one fill later, -1.02R.)
+
+That is the review **without the AI**, the default since the evening of 16 Dec
+(`GOLD_TRADE_REVIEW_AI=false`). **With the AI** the same moment is put to the AI with these figures
+and the bars: the figures say how rarely such an order fills, the chart says whether this one is
+the exception (the price turning back towards the entry). Which of the two answers better was not
+measured, and cannot be on years the model has read; when the AI cannot answer, the record does.
+The order then shows in the trade log as cancelled, with the distance in stop distances and the
+record as its reason.
 
 **What the literature and practice say.** Fill time is "very sensitive to limit price" and not to
 size (Lo, MacKinlay and Zhang, 2002, JFE 65, stocks); the share filled and the speed fall with the

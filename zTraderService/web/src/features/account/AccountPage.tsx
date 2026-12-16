@@ -139,7 +139,7 @@ export function AccountPage() {
             gap: 2,
           }}
         >
-          <Panel title="Profile" scroll={false}>
+          <Panel title="Profile" scroll={false} foldId="account:profile">
             <Stat label="Username" value={user.username} />
             <Stat label="Name" value={user.name} />
             <Stat label="Role" value={ROLE_LABEL[user.role]} />
@@ -149,6 +149,7 @@ export function AccountPage() {
           <Panel
             title="Signed-in devices"
             dense
+            foldId="account:devices"
             actions={
               <Button
                 size="small"
@@ -185,7 +186,11 @@ export function AccountPage() {
             )}
           </Panel>
           <Box sx={{ gridColumn: { lg: '1 / -1' } }}>
-            <Panel title="Change password" scroll={false}>
+            <Panel
+              title="Change password"
+              scroll={false}
+              foldId="account:password"
+            >
               <ChangePasswordForm
                 username={user.username}
                 onDone={async () => {

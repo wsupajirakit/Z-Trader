@@ -195,12 +195,23 @@ reason has gone, and that is what the hourly look and the review trigger "about 
 - **Who answers.** The record above, not the AI: CANCEL, with the distance and the figures (560
   setups, 4 filled later, -2.97R) as the reason. No AI call, no wait for a free question, no room
   needed under the day's cap of reviews. This is the difference from the other three moments.
+- **Since the evening of 16 Dec, a setting decides who answers.** The review is enabled or
+  disabled (`GOLD_TRADE_REVIEW`), and enabled it runs with or without the AI
+  (`GOLD_TRADE_REVIEW_AI`, "AI review mode" on the AI panel; without is the default, the owner's
+  choice). Without the AI the record answers as above, and it is the only moment reviewed: the
+  other moments have no record that could answer them. With the AI this moment is put to the AI
+  with the record and the bars (cancel unless the chart shows the price turning back towards the
+  entry); when the AI cannot be asked or gives nothing usable, the record answers. Which answers
+  better was not measured.
 - **What follows.** Under `GOLD_TRADE_REVIEW=act` (the default) the order is cancelled and the
   setup is not sent again while the rule keeps proposing it; under `advise` it is recorded and
   nothing changes; under `off` nothing happens. A cancel the broker refuses is tried once more.
 - **Where it shows.** The activity log and Telegram ("trade review of the waiting SELL order at
-  ...: CANCEL (done) ... the record: out of reach: ..."), the order's cancel reason, and "Why this
-  trade", where the review is headed "The answer of the record".
+  ...: CANCEL (done) ... the record: out of reach: ..."; the log line ends with the review mode and
+  whether the AI answered), the order's cancel reason, and "Why this trade", where the review is
+  headed "The answer of the record". Since the evening the cancelled order is also a row of the
+  trade log ("Cancelled · Review", with the distance and the record as its reason): it never
+  became a position, so the log had no row for it before.
 - **What it is not.** A gain. By the full replays (part 4) cancelling such orders changes no
   total. It takes away about 80 waiting orders a year on the three pairs.
 

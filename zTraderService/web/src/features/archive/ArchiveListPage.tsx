@@ -145,7 +145,7 @@ export function ArchiveListPage() {
         }
       />
       <PageBody>
-        <Panel title="Rounds" dense>
+        <Panel title="Rounds" dense foldId="archive:rounds">
           {q.isPending ? (
             <LoadingState />
           ) : q.isError ? (

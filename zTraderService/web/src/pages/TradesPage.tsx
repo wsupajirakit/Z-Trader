@@ -46,19 +46,19 @@ export function TradesPage() {
       </Box>
       <Box sx={{ flex: 1, minHeight: 0, p: 2 }}>
         {tab === 'positions' ? (
-          <Panel title="Open positions" dense>
+          <Panel title="Open positions" dense foldId="trades:positions">
             <PositionsTable />
           </Panel>
         ) : tab === 'log' ? (
-          <Panel title="Trade log · every instrument" dense>
+          <Panel title="Trade log · every instrument" dense foldId="trades:log">
             <TradeLog />
           </Panel>
         ) : tab === 'why' ? (
-          <Panel title="Why the bot did or did not trade">
+          <Panel title="Why the bot did or did not trade" foldId="trades:why">
             <WhyNoTrade />
           </Panel>
         ) : (
-          <Panel title="Closed trades">
+          <Panel title="Closed trades" foldId="trades:history">
             <HistoryView />
           </Panel>
         )}

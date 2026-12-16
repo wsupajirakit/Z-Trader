@@ -584,6 +584,9 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             });
         }, 5_000);
         this.activity.push('info', 'Gold service started — waiting for signals');
+        // what the trade review is set to, in the log and in the activity feed: enabled or not, and with or without the AI
+        this.logger.log(this.reviewSettingLine());
+        this.activity.push('info', this.reviewSettingLine());
         // breakeven manager runs regardless of the loop switch — protects any
         // open GOLD_AI position (research: gold retraces hard; lock at +1R)
         this.beTimer = setInterval(() => {
@@ -1466,6 +1469,15 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             staged.set('GOLD_TRADE_REVIEW', mode);
             applied.push(`trade_review=${mode}`);
         }
+        // whether the review uses the AI; false = only what a measured record can answer is reviewed, with no AI call
+        if (given(body.trade_review_ai)) {
+            const text = String(body.trade_review_ai).toLowerCase();
+            if (text !== 'true' && text !== 'false') {
+                throw new DomainError('trade_review_ai must be true or false');
+            }
+            staged.set('GOLD_TRADE_REVIEW_AI', text);
+            applied.push(`trade_review_ai=${text}`);
+        }
         // day trend: "off", or instruments with a lookback in days ("XAUUSD=60")
         if (given(body.day_trend)) {
             const rule = parseDayTrend(body.day_trend);
@@ -1516,6 +1528,11 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             // จำลงไฟล์ทันที ไม่งั้นค่าที่เพิ่งตั้งหายตอนรีสตาร์ทแล้วเด้งกลับไปค่า .env ที่หลวมกว่า
             this.persistOverrides();
             this.activity.push('warn', `Risk settings updated from dashboard: ${applied.join(' · ')}`);
+            if (applied.some((a) => a.startsWith('trade_review'))) {
+                const line = this.reviewSettingLine();
+                this.logger.log(line);
+                this.activity.push('info', line);
+            }
         }
         return this.getSettings();
     }
@@ -2280,13 +2297,38 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
         return Number.isFinite(v) && v > 0 ? v : 0;
     }
 
-    /** the setting, its cap and what today has used, for the dashboard */
-    reviewState(): { mode: ReviewMode; max_per_day: number; used_today: number } {
+    /**
+     * GOLD_TRADE_REVIEW_AI: whether the review uses the AI. false (the default) = no AI call: a
+     * moment with a measured record of its own is answered by that record, and the moments only an
+     * AI can answer are not reviewed. true = every moment is put to the AI with the chart.
+     */
+    private reviewAi(): boolean {
+        const text = this.cfgOr('GOLD_TRADE_REVIEW_AI', String(RULE_DEFAULTS.trade_review_ai)).trim().toLowerCase();
+        return text === 'true' || text === 'false' ? text === 'true' : RULE_DEFAULTS.trade_review_ai;
+    }
+
+    /** the review's settings in one line, for the log: enabled or not, what an answer does, whether the AI is used */
+    private reviewSettingLine(): string {
+        const mode = this.reviewMode();
+        const cap = this.reviewDayCap();
+        if (mode === 'off') return 'trade review: disabled (nothing is reviewed)';
+        const ai = this.reviewAi()
+            ? `used (every moment is put to the AI with the chart; AI reviews a UTC day: ${cap || 'no cap'}; a waiting order out of reach falls back on its measured record when the AI gives no answer)`
+            : 'not used (a waiting order out of reach is answered by the measured record; the moments only an AI can answer are not reviewed; no AI call)';
+        return (
+            `trade review: enabled, ${mode === 'advise' ? 'advise (answers are recorded, nothing is changed)' : 'act (answers are applied)'}` +
+            ` · AI: ${ai}`
+        );
+    }
+
+    /** the setting, its cap, what today has used and whether the review uses the AI, for the dashboard */
+    reviewState(): { mode: ReviewMode; max_per_day: number; used_today: number; ai: boolean } {
         const day = utcDay(Date.now());
         return {
             mode: this.reviewMode(),
             max_per_day: this.reviewDayCap(),
             used_today: this.reviewCalls?.day === day ? this.reviewCalls.used : 0,
+            ai: this.reviewAi(),
         };
     }
 
@@ -2389,7 +2431,14 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             review.by === 'record' ? 'the record' : `AI${review.confidence == null ? '' : ` ${review.confidence}/10`}`;
         const line =
             `trade review of ${id} (${review.trigger}: ${review.why}): ${what}${outcome} — ` +
-            `${who}: ${review.reason}`;
+            `${who}: ${review.reason}` +
+            ` · review mode ${review.mode}, ${
+                review.by !== 'record'
+                    ? 'AI asked'
+                    : this.reviewAi()
+                      ? 'the AI gave no answer (answered by the measured record)'
+                      : 'AI not used (answered by the measured record)'
+            }`;
         this.logger.log(`[${p.key}/${mode}] ${line}`);
         this.activity?.push(acted ? 'ok' : 'info', line, `${p.key}/${mode}`);
         if (uuid) {
@@ -2414,6 +2463,8 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
     private async reviewPosition(a: PositionToReview): Promise<boolean> {
         const setting = this.reviewMode();
         if (setting === 'off') return false;
+        // no moment of an open position has a record that can answer it: without the AI there is no review
+        if (!this.reviewAi()) return false;
         const o = a.order;
         const mode = String(o.mode ?? '').toLowerCase() as GoldMode;
         if (!(mode in MODE_CFG)) return false;
@@ -2537,8 +2588,10 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
      * Trade review of the waiting entry orders this bot placed. The loop replaces a waiting order
      * with a new one, under a new id, at every round that still proposes it, so what is remembered
      * belongs to the setup (instrument, mode, side, level), not to one order. `mayAsk` false = a
-     * question is already out in this pass: no second one is asked. A moment the measured record
-     * answers by itself (out of reach) is decided all the same: it asks nothing.
+     * question is already out in this pass: no second one is asked. A review without the AI
+     * (GOLD_TRADE_REVIEW_AI off) asks nothing: the one moment the measured record answers by itself
+     * (out of reach) is decided, every other moment is left alone. With the AI, that record is what
+     * answers the out-of-reach moment when the AI cannot be asked or gives nothing usable.
      */
     private async reviewWaitingOrders(
         rec: ReconcileLike | null,
@@ -2594,11 +2647,14 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                         since,
                         price,
                     };
-                    const fired = orderTrigger(view, now, done);
+                    const withAi = this.reviewAi();
+                    const fired = orderTrigger(view, now, done, withAi);
                     if (!fired) continue;
-                    // the measured record answers some moments by itself (out of reach): no question, so
-                    // no AI call, no waiting for a free question and no cap of the day
-                    const verdict = fired.verdict ?? null;
+                    // without the AI only a moment with a measured record of its own fires (out of
+                    // reach), and that record answers it: no question, so no AI call, no waiting for
+                    // a free question and no cap of the day. With the AI, the AI answers every moment
+                    let verdict = withAi ? null : (fired.record ?? null);
+                    if (!withAi && !verdict) continue;
                     let answer: ReviewAnswer | null = null;
                     if (!verdict) {
                         if (!mayAsk) continue;
@@ -2623,10 +2679,19 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                                 (l) => l !== `${p.key} ${w.side} waiting at ${fmtPrice(p, w.price)}`,
                             ),
                         });
-                        if (!reply.asked) continue;
-                        mayAsk = false;
-                        this.markAsked(id, done, fired.key, !!reply.answer);
-                        answer = reply.answer;
+                        if (reply.asked) mayAsk = false;
+                        if (reply.answer) {
+                            this.markAsked(id, done, fired.key, true);
+                            answer = reply.answer;
+                        } else if (fired.record) {
+                            // the AI could not be asked (no key, the day's reviews or the month's AI
+                            // calls used up) or gave nothing usable: a moment with a measured record
+                            // of its own is not left open for that, the record answers it
+                            verdict = fired.record;
+                        } else {
+                            if (!reply.asked) continue;
+                            this.markAsked(id, done, fired.key, false);
+                        }
                     }
                     const checked = verdict
                         ? { action: verdict.action, refused: null }
@@ -2716,7 +2781,10 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                     await this.ctraderService.cancelOrder(x.id);
                     review.applied = true;
                     await this.ordersService
-                        .updateOrderStatus(x.clientOrderId, 'CANCELLED', { cancelReason: why })
+                        .updateOrderStatus(x.clientOrderId, 'CANCELLED', {
+                            cancelReason: why,
+                            cancelledAt: new Date(Date.now()),
+                        })
                         .catch((e) =>
                             this.logger.warn(`could not mark order ${x.clientOrderId} cancelled: ${errorMessage(e)}`),
                         );
@@ -3107,7 +3175,10 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
         this.activity.push('info', text, `${key}/${mode}`);
         if (w.clientOrderId) {
             await this.ordersService
-                .updateOrderStatus(w.clientOrderId, 'CANCELLED', { cancelReason: why })
+                .updateOrderStatus(w.clientOrderId, 'CANCELLED', {
+                    cancelReason: why,
+                    cancelledAt: new Date(Date.now()),
+                })
                 .catch((e) =>
                     this.logger.warn(`could not mark order ${w.clientOrderId} cancelled: ${errorMessage(e)}`),
                 );

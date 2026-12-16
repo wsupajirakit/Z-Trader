@@ -76,6 +76,9 @@ test('the rule looked and found no setup: the waiting swing order is cancelled a
     assert.equal(calls.marked[0].uuid, 'gold-swing-aaa');
     assert.equal(calls.marked[0].status, 'CANCELLED');
     assert.match(calls.marked[0].details.cancelReason, /swing rule no longer proposes this trade/);
+    // and when: the trade log lists a cancelled order with its reason from that moment on
+    assert.ok(calls.marked[0].details.cancelledAt instanceof Date);
+    assert.ok(Math.abs(calls.marked[0].details.cancelledAt.getTime() - Date.now()) < 5_000);
     assert.match(calls.said[0].message, /cancelled the waiting SELL order @ 1\.09691/);
     assert.equal(calls.said[0].mode, 'EURUSD/swing');
 });

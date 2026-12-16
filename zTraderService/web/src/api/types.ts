@@ -417,7 +417,7 @@ export interface BotSettings {
   /** how orders are handled right now (absent on a service older than Dec 2026) */
   rules?: RulesState;
   ai_gate: AiGate;
-  /** trade review: the AI is asked about an open trade or a waiting order when a trigger fires (absent on an older service) */
+  /** trade review: an open trade or a waiting order is looked at again when a trigger fires, with or without the AI (absent on an older service) */
   trade_review?: TradeReviewState;
   /**
    * day trend: "off", or instruments whose intraday breaks are traded on the side of the daily
@@ -470,12 +470,21 @@ export interface TradeReviewState {
   /** reviews a UTC day may spend (0 = no cap of its own) */
   max_per_day: number;
   used_today: number;
+  /**
+   * "AI review mode": whether an enabled review uses the AI. false (the default) = no AI call: a
+   * waiting order out of reach is answered by its measured record, and the moments only an AI can
+   * answer are not reviewed. true = every moment is put to the AI with the chart. A server from
+   * before the setting does not send it (and always asks the AI).
+   */
+  ai?: boolean;
 }
 
 export type SettingsUpdate = RiskSettingsUpdate &
   AiSettingsUpdate & {
     trade_review?: TradeReviewMode;
     trade_review_max_per_day?: number;
+    /** "AI review mode": true = with the AI, false = without */
+    trade_review_ai?: boolean;
     /** "off" or a list like "XAUUSD=60" (5-250 days) */
     day_trend?: string;
   };
@@ -612,6 +621,33 @@ export interface LedgerTrade {
   why?: TradeWhyBrief | null;
 }
 
+/**
+ * A waiting order of the bot that was cancelled before it filled: it never became a position, so
+ * the ledger has no trade for it. From the order record the bot wrote.
+ */
+export interface CancelledOrder {
+  orderUuid: string;
+  /** the broker's id of the order; null = the broker never confirmed it */
+  orderId: number | null;
+  symbol: string;
+  digits: number;
+  side: 'BUY' | 'SELL';
+  lots: number;
+  /** LIMIT or STOP */
+  orderType: string | null;
+  /** the price it waited at */
+  entry: number | null;
+  stopLoss: number | null;
+  takeProfit: number | null;
+  sentAt: string;
+  cancelledAt: string | null;
+  mode: string | null;
+  /** why the bot cancelled it, in its words */
+  reason: string | null;
+  /** why it was sent, in short */
+  why: TradeWhyBrief | null;
+}
+
 export interface TradeWhyBrief {
   playbook: string | null;
   confidence: number | null;
@@ -734,14 +770,18 @@ export interface TradeWhy {
 
 export interface LedgerResponse {
   trades: LedgerTrade[];
+  /** when asked for: the waiting orders of this page's stretch of time that were cancelled before they filled */
+  cancelled?: CancelledOrder[];
   summary: {
     open: number;
     closed: number;
     wins: number;
     net_usd: number;
     gross_usd: number;
+    /** when asked for: every such cancelled order of the range */
+    cancelled?: number;
   };
-  /** cursor for the next page (openedAt of the last row), null on the last page */
+  /** cursor for the next page (the time of the last row), null on the last page */
   next_before: number | null;
 }
 

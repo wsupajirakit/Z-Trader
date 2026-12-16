@@ -20,7 +20,7 @@ export function NewsPage() {
         subtitle={`Headlines for ${active} (relevant ones are what the AI reads)`}
       />
       <Box sx={{ flex: 1, minHeight: 0, p: 2 }}>
-        <Panel title="Headlines">
+        <Panel title="Headlines" foldId="news:headlines">
           <NewsList />
         </Panel>
       </Box>

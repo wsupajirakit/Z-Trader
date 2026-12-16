@@ -9,8 +9,13 @@
  *
  * 16 Dec 2026: a swing order 104 pips from the market (1.39 times its stop distance) waited six
  * hours with only the 12-hour cap to end it. Measured on 2018-2024 (addendum T): of 560 setups a
- * full stop distance or more from their entry, 4 filled later. That moment ("out of reach") is
- * answered by the record, not by the AI: cancelled without a question.
+ * full stop distance or more from their entry, 4 filled later. That moment is "out of reach".
+ *
+ * The review is enabled or disabled (GOLD_TRADE_REVIEW), and enabled it runs with or without the
+ * AI ("AI review mode", GOLD_TRADE_REVIEW_AI, without by default). Without the AI nothing is
+ * asked: an order out of reach is cancelled on its measured record, and the moments only an AI can
+ * answer are not reviewed. With the AI every moment is put to it with the bars; the record
+ * answers the out-of-reach moment when the AI cannot be asked or gives nothing usable.
  *
  *  - domain/trade-review.ts: which moment fires, what an answer may do
  *  - GoldGeminiService.review: the question and the reading of the answer
@@ -232,20 +237,22 @@ test('the target first: the market reached the order\'s target without filling i
     assert.equal(R.orderTrigger(buy, NOW, none).trigger, 'target_first');
 });
 
-test('out of reach: a swing limit order a full stop distance from the price, an hour after its setup; the record answers', () => {
+test('out of reach: a swing limit order a full stop distance from the price, an hour after its setup; asked with the record', () => {
     // the stop is 80 pips: at 1.08891 the price is exactly one stop distance below the SELL entry
     const far = order({ price: 1.08891, since: NOW - HOUR });
     const f = R.orderTrigger(far, NOW, none);
     assert.equal(f.trigger, 'out_of_reach');
     assert.equal(f.key, 'out_of_reach');
-    assert.match(f.why, /the price is 1\.00 stop distances from the entry, 1 hours after the setup was found/);
-    // no question: the answer and its measured reason come with the moment
-    assert.equal(f.verdict.action, 'CANCEL');
-    assert.match(f.verdict.reason, /^out of reach: the price is 1\.00 times the stop distance from the entry \(limit 1\)\./);
-    assert.match(f.verdict.reason, /On the bars of 2018-2024, of 560 swing limit setups that far from their entry 4 filled later, and those lost 2\.97R together/);
+    // what the AI is told: the distance, the age and the measured record
+    assert.match(f.why, /^the price is 1\.00 times the stop distance from the entry, 1 hours after the setup was found\./);
+    assert.match(f.why, /On the bars of 2018-2024, of 560 swing limit setups that far from their entry 4 filled later, and those lost 2\.97R together$/);
+    // the record's own answer travels with the moment: it answers when the review runs without the AI
+    assert.equal(f.record.action, 'CANCEL');
+    assert.match(f.record.reason, /^out of reach: the price is 1\.00 times the stop distance from the entry \(limit 1\)\. On the bars of 2018-2024, of 560 swing limit setups that far from their entry 4 filled later, and those lost 2\.97R together$/);
+    assert.equal(R.orderTrigger(order({ price: 1.0787 }), NOW, none).record, undefined, 'no other moment has a record that can answer');
     // the owner's order of 16 Dec: SELL 1.08397, stop 1.09150, the market at 1.07352 six hours on
     const owner = order({ entry: 1.08397, stop: 1.0915, target: 1.0606, price: 1.07352, since: NOW - 6 * HOUR });
-    assert.match(R.orderTrigger(owner, NOW, none).why, /1\.39 stop distances from the entry, 6 hours after/);
+    assert.match(R.orderTrigger(owner, NOW, none).why, /^the price is 1\.39 times the stop distance from the entry, 6 hours after/);
     // nearer than that, or younger than an hour: not this moment
     assert.equal(R.orderTrigger({ ...far, price: 1.08901 }, NOW, none), null);
     assert.equal(R.orderTrigger({ ...far, since: NOW - 59 * 60_000 }, NOW, none), null);
@@ -258,11 +265,41 @@ test('out of reach: a swing limit order a full stop distance from the price, an 
     assert.equal(R.orderTrigger({ ...far, mode: 'intraday' }, NOW, none), null);
     assert.equal(R.orderTrigger({ ...far, stop: null }, NOW, none), null);
     assert.deepEqual(R.REVIEW_LIMITS.outOfReach, { swing: 1 });
-    // it comes before the moments that need a question, and once decided the next one is found
+    // asked once
+    assert.equal(R.orderTrigger(far, NOW, new Set(['out_of_reach'])), null);
+    // the market at the order's target is the stronger statement of the same thing: asked first, and
+    // then the distance is not asked on top of it
     const both = order({ price: 1.0787, since: NOW - HOUR });
-    assert.equal(R.orderTrigger(both, NOW, none).trigger, 'out_of_reach');
+    assert.equal(R.orderTrigger(both, NOW, none).trigger, 'target_first');
+    assert.equal(R.orderTrigger(both, NOW, new Set(['target_first'])), null);
+    // out of reach first, the target later: that is news, and it is asked
     assert.equal(R.orderTrigger(both, NOW, new Set(['out_of_reach'])).trigger, 'target_first');
-    assert.equal(R.orderTrigger(order({ price: 1.0787 }), NOW, none).verdict, undefined, 'a moment that is asked carries no answer');
+});
+
+test('without the AI only the moment its own record can answer is a moment: out of reach, and nothing else', () => {
+    const far = order({ price: 1.08891, since: NOW - HOUR });
+    const f = R.orderTrigger(far, NOW, none, false);
+    assert.equal(f.trigger, 'out_of_reach');
+    assert.equal(f.record.action, 'CANCEL');
+    assert.equal(R.orderTrigger(far, NOW, new Set(['out_of_reach']), false), null, 'once');
+    // the moments only an AI can answer: a new session, about to fill, the target first
+    assert.equal(R.orderTrigger(order({ since: NOW - 6 * HOUR }), NOW, none).trigger, 'session_change');
+    assert.equal(R.orderTrigger(order({ since: NOW - 6 * HOUR }), NOW, none, false), null);
+    const near = order({ price: 1.09691 - 0.002, since: NOW - 2 * HOUR });
+    assert.equal(R.orderTrigger(near, NOW, none).trigger, 'about_to_fill');
+    assert.equal(R.orderTrigger(near, NOW, none, false), null);
+    assert.equal(R.orderTrigger(order({ price: 1.0787 }), NOW, none).trigger, 'target_first');
+    assert.equal(R.orderTrigger(order({ price: 1.0787 }), NOW, none, false), null, 'the target first, a minute after the setup: no record for that');
+    // the market at the order's target an hour on: with the AI that is the target-first question,
+    // without it the order is out of reach all the same, whatever was asked while the AI was on
+    const both = order({ price: 1.0787, since: NOW - HOUR });
+    assert.equal(R.orderTrigger(both, NOW, none, false).trigger, 'out_of_reach');
+    assert.equal(R.orderTrigger(both, NOW, new Set(['target_first']), false).trigger, 'out_of_reach');
+    assert.equal(R.orderTrigger(both, NOW, new Set(['target_first']), true), null);
+    // a six-hour-old order out of reach in a new session: the record's moment, not the session's
+    assert.equal(R.orderTrigger({ ...far, since: NOW - 6 * HOUR }, NOW, none, false).trigger, 'out_of_reach');
+    // a stop order is never reviewed, with or without the AI
+    assert.equal(R.orderTrigger({ ...far, kind: 'STOP' }, NOW, none, false), null);
 });
 
 test('a stop order is never reviewed: it enters with the move and lives two hours', () => {
@@ -385,6 +422,30 @@ test('a waiting order is asked KEEP or CANCEL, with its distance to the entry', 
     assert.match(config.systemInstruction, /You may never move the order, its stop or its target, or open anything/);
 });
 
+test('out of reach is put to the AI with the bars and the record: cancel unless the chart shows the price turning back', async () => {
+    const { svc, sent } = gemini({ action: 'CANCEL', confidence: 8, reason: 'lower lows on the 4h, RSI 38 and falling: no turn back to 1.08397' });
+    const fired = R.orderTrigger({ mode: 'swing', dir: -1, kind: 'LIMIT', entry: 1.08397, stop: 1.0915, target: 1.0606, since: NOW - 6 * HOUR, price: 1.07352 }, NOW, none);
+    const ask = { ...ASK, kind: 'order', mode: 'swing', side: 'SELL', lots: null, entry: 1.08397, firstStop: 1.0915, stop: 1.0915, target: 1.0606, price: 1.07352, openR: null, bestR: null, ageMin: 360, playbook: 'swing #1', entryReason: 'pullback to the 4h EMA', trigger: fired.trigger, why: fired.why, others: [] };
+    const bar = (ts, close) => ({ ts, open: close + 0.001, high: close + 0.002, low: close - 0.001, close, volume: 100, ema20: 1.0781, ema50: 1.0812, ema200: 1.0869, rsi: 38.4, atr14: 0.0031, rvol20: 1.2 });
+    const series = { eurusd_4h: [bar(NOW - 12 * HOUR, 1.0779), bar(NOW - 8 * HOUR, 1.0752), bar(NOW - 4 * HOUR, 1.0735)] };
+    const out = await svc.review(ask, series, CTX);
+    assert.equal(out.action, 'CANCEL');
+    const { contents, config } = sent[0];
+    // the moment and its record
+    assert.match(contents, /## Why you are asked \(trigger: out_of_reach\)/);
+    assert.match(contents, /- the price is 1\.39 times the stop distance from the entry, 6 hours after the setup was found\. On the bars of 2018-2024, of 560 swing limit setups that far from their entry 4 filled later, and those lost 2\.97R together/);
+    assert.match(contents, /distance from the price to the entry 104\.5 pips/);
+    // the chart: closed bars with their averages, RSI and ATR
+    assert.match(contents, /## Price data EURUSD \(closed bars/);
+    assert.match(contents, /Columns: time O\/H\/L\/C \| EMA20\/EMA50\/EMA200 \| RSI14 ATR14 RVOL20/);
+    assert.match(contents, /C 1\.07520 \| EMA20 1\.07810 EMA50 1\.08120 EMA200 1\.08690 \| RSI 38\.4 ATR14 0\.00310 RVOL 1\.20/);
+    // the standing instructions: the record, and what on the chart speaks for keeping
+    assert.match(config.systemInstruction, /Of 560 limit setups that the price had left a full stop distance or more behind, an hour or more after they were found, 4 filled later, and those four lost 2\.97R together/);
+    assert.match(config.systemInstruction, /When the trigger is out_of_reach: CANCEL unless the closed bars of the entry timeframe show the price turning back towards the entry/);
+    assert.match(config.systemInstruction, /Name what you see on the bars in the reason, with the levels/);
+    assert.deepEqual(config.responseJsonSchema.properties.action.enum, ['KEEP', 'CANCEL']);
+});
+
 test('an answer that cannot be used is no answer: the trade is left as it is', async () => {
     const bad = [
         'not json',
@@ -459,12 +520,16 @@ const waiting = (orderId, clientOrderId, over = {}) => ({
 });
 const DOC = { stopLoss: 1.10491, takeProfit: 1.07871, playbookRef: 'swing #1', reason: 'pullback to the 4h EMA' };
 
-function bot(t, { positions = [], orders = [], waiting: pending = [], docs = {}, settings = {}, price = at(0.2), reply = null, key = 'k', quota = true, enabled = true } = {}) {
+/**
+ * `ai`: the "AI review mode" of the test. 'true' = the review with the AI (what most tests below
+ * are about), 'false' = without it, null = nothing set, which is the built-in default (without).
+ */
+function bot(t, { positions = [], orders = [], waiting: pending = [], docs = {}, settings = {}, price = at(0.2), reply = null, key = 'k', quota = true, enabled = true, ai = 'true' } = {}) {
     const o = Object.create(GoldAutomateService.prototype);
     const calls = { asked: [], amended: [], closed: [], marked: [], reviews: [], cancelled: [], status: [], told: [], said: [], locked: [] };
     const state = { now: NOW, price, positions, waiting: pending, reply, quota, key };
     o.logger = { log() {}, warn() {}, error: (m) => calls.said.push({ level: 'error', message: m }), debug() {} };
-    o.overrides = new Map(Object.entries(settings));
+    o.overrides = new Map(Object.entries({ ...(ai == null ? {} : { GOLD_TRADE_REVIEW_AI: ai }), ...settings }));
     o.configService = { get: (k, d) => d };
     o.posMgr = new Map();
     o.flatTried = new Map();
@@ -589,7 +654,8 @@ test('CLOSE: the position is closed whole and its order is marked for the ledger
     // the log and the activity feed: the trigger by name and in words, the answer, the AI's reason
     const said = calls.said.find((x) => /trade review of position 501/.test(x.message));
     assert.match(said.message, /^trade review of position 501 \(near_stop: the open result is -0\.72R[^)]*\): CLOSE \(done\) — AI \d+\/10: /);
-    assert.ok(said.message.endsWith(calls.reviews[0].reason));
+    // and what the review is set to: the mode, and that the AI was asked
+    assert.ok(said.message.endsWith(`${calls.reviews[0].reason} · review mode act, AI asked`));
 });
 
 test('HOLD: nothing is sent to the broker, nothing to Telegram; the answer is still on record', async (t) => {
@@ -614,6 +680,7 @@ test('advise: the answer is recorded and reported, and nothing is changed', asyn
     assert.equal(calls.reviews[0].action, 'CLOSE');
     assert.equal(calls.reviews[0].applied, false);
     assert.match(calls.told[0], /CLOSE \(advise: nothing was changed\)/);
+    assert.ok(calls.said.find((x) => /trade review of position 501/.test(x.message)).message.endsWith(' · review mode advise, AI asked'));
 });
 
 test('off: the AI is not asked; the lock and the trail go on as before', async (t) => {
@@ -675,7 +742,7 @@ test('GOLD_TRADE_REVIEW_MAX_PER_DAY caps the reviews of a UTC day; the next day 
     const { o, calls, run } = bot(t, { positions: [pos()], orders: [ord()], price: at(-0.72), reply: hold, settings: { GOLD_TRADE_REVIEW_MAX_PER_DAY: '1' } });
     await run();
     assert.equal(calls.asked.length, 1);
-    assert.deepEqual(o.reviewState(), { mode: 'act', max_per_day: 1, used_today: 1 });
+    assert.deepEqual(o.reviewState(), { mode: 'act', max_per_day: 1, used_today: 1, ai: true });
     // six hours on: the stalled moment fires, the day's one review is spent
     await run({ now: NOW + 6 * HOUR });
     assert.equal(calls.asked.length, 1);
@@ -833,7 +900,8 @@ test('a limit order that has waited into the next session is reviewed; CANCEL ta
     assert.deepEqual(calls.status[0], {
         uuid: SWING,
         status: 'CANCELLED',
-        details: { cancelReason: 'a trade review cancelled it (session_change): the 4h trend has turned up' },
+        // why, and when: the trade log lists the order from that moment on
+        details: { cancelReason: 'a trade review cancelled it (session_change): the 4h trend has turned up', cancelledAt: new Date(NOW) },
     });
     const r = calls.reviews[0];
     assert.equal(r.uuid, SWING);
@@ -926,98 +994,349 @@ test('a round that was already running sent the cancelled setup again: the next 
     assert.match(calls.status[1].details.cancelReason, /a trade review cancelled this setup \(the 4h trend has turned up\)/);
 });
 
-test('out of reach: the order is cancelled on the measured record, without a question, a free review or an AI key', async (t) => {
-    // 1.0885: 84 pips below the SELL entry, the stop is 80. No key, the month's calls used up, one review a day
-    const { o, calls, run } = bot(t, {
-        waiting: [waiting(11, SWING)],
-        docs: { [SWING]: DOC },
-        price: 1.0885,
-        key: '',
-        quota: false,
-        settings: { GOLD_TRADE_REVIEW_MAX_PER_DAY: '1' },
-    });
+test('out of reach: the AI is asked with the record, and its CANCEL takes the order away with its reason from the chart', async (t) => {
+    // 1.0885: 84 pips below the SELL entry, the stop is 80
+    const turned = { action: 'CANCEL', stop: null, confidence: 8, reason: 'lower lows on the 4h and RSI 38: nothing turns back to 1.09691' };
+    const { o, calls, run } = bot(t, { waiting: [waiting(11, SWING)], docs: { [SWING]: DOC }, price: 1.0885, reply: turned });
     setup(o, NOW - 2 * HOUR); // 05:00 New York: the same London session, so no other moment holds
     await run();
-    assert.equal(calls.asked.length, 0, 'the AI is not asked');
-    assert.equal(o.reviewState().used_today, 0, 'and none of the day\'s reviews is spent');
+    const ask = calls.asked[0];
+    assert.equal(calls.asked.length, 1, 'the AI is asked');
+    assert.equal(ask.kind, 'order');
+    assert.equal(ask.trigger, 'out_of_reach');
+    assert.match(ask.why, /^the price is 1\.05 times the stop distance from the entry, 2 hours after the setup was found\. On the bars of 2018-2024, of 560 swing limit setups/);
+    assert.equal(ask.entry, 1.09691);
+    assert.equal(ask.stop, 1.10491);
+    assert.equal(ask.price, 1.0885);
+    assert.equal(o.reviewState().used_today, 1, 'it is a review like the others');
     assert.deepEqual(calls.cancelled, [11]);
-    const reason = 'out of reach: the price is 1.05 times the stop distance from the entry (limit 1). On the bars of 2018-2024, of 560 swing limit setups that far from their entry 4 filled later, and those lost 2.97R together';
     assert.deepEqual(calls.status[0], {
         uuid: SWING,
         status: 'CANCELLED',
-        details: { cancelReason: `a trade review cancelled it (out_of_reach): ${reason}` },
+        details: { cancelReason: `a trade review cancelled it (out_of_reach): ${turned.reason}`, cancelledAt: new Date(NOW) },
     });
     const r = calls.reviews[0];
     assert.equal(r.uuid, SWING);
     assert.equal(r.kind, 'order');
     assert.equal(r.trigger, 'out_of_reach');
     assert.equal(r.action, 'CANCEL');
-    assert.equal(r.by, 'record');
-    assert.equal(r.confidence, null);
-    assert.equal(r.reason, reason);
+    assert.equal(r.confidence, 8);
+    assert.equal(r.reason, turned.reason, 'the reason on record is the AI\'s, from the chart');
     assert.equal(r.applied, true);
     assert.equal(r.price, 1.0885);
-    assert.equal(r.stop, 1.10491);
-    // said where the other reviews are said, as the record's answer and not the AI's
     const line = calls.said.find((x) => /trade review of the waiting SELL order at 1\.09691/.test(x.message));
     assert.equal(line.level, 'ok');
-    assert.match(line.message, /\(out_of_reach: the price is 1\.05 stop distances from the entry, 2 hours after the setup was found\): CANCEL \(done\) — the record: out of reach/);
-    assert.match(calls.told[0], /trade review of the waiting SELL order at 1\.09691: CANCEL \(done\)\ntrigger: .*\nthe record: out of reach/);
-    assert.doesNotMatch(calls.told[0], /AI/);
+    assert.match(line.message, /\(out_of_reach: the price is 1\.05 times the stop distance .* lost 2\.97R together\): CANCEL \(done\) — AI 8\/10: lower lows on the 4h/);
+    assert.ok(line.message.endsWith(' · review mode act, AI asked'));
+    assert.match(calls.told[0], /trade review of the waiting SELL order at 1\.09691: CANCEL \(done\)\ntrigger: .*\nAI \(8\/10\): lower lows on the 4h/);
     // the rule proposes the same setup at its next round: not sent again
     const blocked = o.dropIfReviewCancelled('swing', EUR, { ...SELL_RULE });
     assert.equal(blocked.order_type, 'NO_TRADE');
-    assert.match(blocked.reason, /was cancelled by a trade review \(out of reach: the price is 1\.05 times the stop distance/);
-    // another level is another setup
-    assert.equal(o.dropIfReviewCancelled('swing', EUR, { ...SELL_RULE, entry: 1.099 }).order_type, 'SELL_LIMIT');
+    assert.match(blocked.reason, /was cancelled by a trade review \(lower lows on the 4h/);
 });
 
-test('out of reach is decided while a question about a position is out; an order within reach is left to the other moments', async (t) => {
-    // one price for the whole test, 1.10153: the position is at +1R, so its question goes out in this
-    // pass, and a SELL order at 1.2000 with a 100-pip stop is far out of reach
-    const { o, calls, run } = bot(t, {
-        positions: [pos()],
-        orders: [ord()],
-        waiting: [waiting(11, SWING, { limitPrice: 1.2 })],
-        docs: { [SWING]: { ...DOC, stopLoss: 1.21, takeProfit: 1.18 } },
-        price: at(1.02),
-        reply: hold,
-    });
-    o.setups.set(o.sk('swing', EUR), { side: 'SELL', entry: 1.2, since: NOW - 2 * HOUR });
+test('out of reach: the AI may keep the order when the chart shows the price turning back; it is not asked twice', async (t) => {
+    const back = { action: 'KEEP', stop: null, confidence: 6, reason: 'a 4h reversal bar off 1.0880 with RSI turning up: the pullback to 1.09691 is under way' };
+    const { o, calls, run } = bot(t, { waiting: [waiting(11, SWING)], docs: { [SWING]: DOC }, price: 1.0885, reply: back });
+    setup(o, NOW - 2 * HOUR);
     await run();
-    assert.equal(calls.asked.length, 1, 'the one question of the pass is the position\'s');
-    assert.equal(calls.asked[0].kind, 'position');
-    assert.deepEqual(calls.cancelled, [11], 'the order needed no question');
-    assert.equal(calls.reviews.find((r) => r.kind === 'order').trigger, 'out_of_reach');
+    await run({ now: NOW + 60_000 });
+    assert.equal(calls.asked.length, 1);
+    assert.deepEqual(calls.cancelled, []);
+    assert.equal(calls.reviews[0].action, 'KEEP');
+    assert.equal(calls.reviews[0].reason, back.reason);
+    assert.equal(o.dropIfReviewCancelled('swing', EUR, { ...SELL_RULE }).order_type, 'SELL_LIMIT');
 
-    // within reach (69 pips against a stop of 80), two hours old, the same session: nothing to do
+    // within reach (69 pips against a stop of 80), two hours old, the same session: nothing to ask
     const near = bot(t, { waiting: [waiting(11, SWING)], docs: { [SWING]: DOC }, price: 1.09, reply: cancel });
     setup(near.o, NOW - 2 * HOUR);
     await near.run();
     assert.equal(near.calls.asked.length, 0);
-    assert.deepEqual(near.calls.cancelled, []);
     assert.deepEqual(near.calls.reviews, []);
+
+    // a position order lives five days on a wider stop: not measured, so not asked for this
+    const POSITION = 'gold-position-aaa';
+    const position = bot(t, { waiting: [waiting(11, POSITION)], docs: { [POSITION]: DOC }, price: 1.0885, reply: cancel });
+    position.o.setups.set(position.o.sk('position', EUR), { side: 'SELL', entry: 1.09691, since: NOW - 2 * HOUR });
+    await position.run();
+    assert.equal(position.calls.asked.length, 0);
+    assert.deepEqual(position.calls.cancelled, []);
 });
 
-test('out of reach under advise and off; a broker that refuses is tried once more; a position order is not touched', async (t) => {
-    const advise = bot(t, { waiting: [waiting(11, SWING)], docs: { [SWING]: DOC }, price: 1.0885, settings: { GOLD_TRADE_REVIEW: 'advise' } });
+const RECORD_REASON = 'out of reach: the price is 1.05 times the stop distance from the entry (limit 1). On the bars of 2018-2024, of 560 swing limit setups that far from their entry 4 filled later, and those lost 2.97R together';
+
+test('out of reach with the AI: when the AI cannot be asked or gives nothing usable, the measured record answers', async (t) => {
+    const far = (over) => {
+        const b = bot(t, { waiting: [waiting(11, SWING)], docs: { [SWING]: DOC }, price: 1.0885, reply: keep, ...over });
+        setup(b.o, NOW - 2 * HOUR);
+        return b;
+    };
+    const byRecord = (b, what) => {
+        assert.deepEqual(b.calls.cancelled, [11], what);
+        const r = b.calls.reviews[0];
+        assert.equal(r.trigger, 'out_of_reach', what);
+        assert.equal(r.action, 'CANCEL', what);
+        assert.equal(r.by, 'record', what);
+        assert.equal(r.confidence, null, what);
+        assert.equal(r.reason, RECORD_REASON, what);
+        assert.equal(r.applied, true, what);
+        const line = b.calls.said.find((x) => /trade review of the waiting SELL order at 1\.09691/.test(x.message));
+        assert.match(line.message, /CANCEL \(done\) — the record: out of reach/, what);
+        assert.ok(line.message.endsWith(' · review mode act, the AI gave no answer (answered by the measured record)'), what);
+        // decided: not asked or cancelled again
+        assert.equal(b.o.dropIfReviewCancelled('swing', EUR, { ...SELL_RULE }).order_type, 'NO_TRADE', what);
+    };
+
+    // no AI key on the server
+    const noKey = far({ key: '' });
+    await noKey.run();
+    assert.equal(noKey.calls.asked.length, 0);
+    byRecord(noKey, 'no key');
+    assert.equal(noKey.o.reviewState().used_today, 0, 'no review of the day is spent');
+
+    // the day's reviews are used up: the log says so, and the record answers
+    const capped = far({ settings: { GOLD_TRADE_REVIEW_MAX_PER_DAY: '1' } });
+    capped.o.reviewCalls = { day: new Date(NOW).toISOString().slice(0, 10), used: 1 };
+    await capped.run();
+    assert.equal(capped.calls.asked.length, 0);
+    assert.ok(capped.calls.said.some((x) => /today's 1 reviews are used up/.test(x.message)));
+    byRecord(capped, 'the cap of the day');
+
+    // the month's AI calls are used up
+    const month = far({ quota: false });
+    await month.run();
+    assert.equal(month.calls.asked.length, 0);
+    assert.ok(month.calls.said.some((x) => /the month's AI calls are used up/.test(x.message)));
+    byRecord(month, 'the cap of the month');
+
+    // asked, and nothing usable came back (a timeout, a cut-off reply)
+    const mute = far({ reply: null });
+    await mute.run();
+    assert.equal(mute.calls.asked.length, 1);
+    assert.equal(mute.calls.asked[0].trigger, 'out_of_reach');
+    byRecord(mute, 'no usable answer');
+    await mute.run({ now: NOW + 60_000 });
+    assert.equal(mute.calls.asked.length, 1, 'not asked again');
+    assert.equal(mute.calls.reviews.length, 1);
+
+    // an answer of the AI is the answer: KEEP keeps, whatever the record says
+    const kept = far({ reply: keep });
+    await kept.run();
+    assert.deepEqual(kept.calls.cancelled, []);
+    assert.equal(kept.calls.reviews[0].by, undefined);
+
+    // the record's cancel that the broker refuses is tried once more at the next look
+    const refused = far({ key: '' });
+    const cancelOrder = refused.o.ctraderService.cancelOrder;
+    let fail = true;
+    refused.o.ctraderService.cancelOrder = async (id) => {
+        if (fail) throw new Error('REQUEST_TIMEOUT');
+        return cancelOrder(id);
+    };
+    await refused.run();
+    assert.match(refused.calls.reviews[0].note, /the broker refused: REQUEST_TIMEOUT/);
+    fail = false;
+    await refused.run({ now: NOW + 60_000 });
+    assert.deepEqual(refused.calls.cancelled, [11]);
+
+    // advise: the record's answer is recorded and the order stays; disabled: nothing at all
+    const advise = far({ key: '', settings: { GOLD_TRADE_REVIEW: 'advise' } });
+    await advise.run();
+    assert.deepEqual(advise.calls.cancelled, []);
+    assert.equal(advise.calls.reviews[0].action, 'CANCEL');
+    assert.equal(advise.calls.reviews[0].by, 'record');
+    assert.equal(advise.calls.reviews[0].applied, false);
+    await advise.run({ now: NOW + 60_000 });
+    assert.equal(advise.calls.reviews.length, 1, 'said once');
+    const off = far({ key: '', settings: { GOLD_TRADE_REVIEW: 'off' } });
+    await off.run();
+    assert.deepEqual(off.calls.cancelled, []);
+    assert.deepEqual(off.calls.reviews, []);
+});
+
+test('with the AI, a moment that has no record waits for the AI: no key leaves the order, and the moment stays open', async (t) => {
+    const { o, calls, state, run } = bot(t, { waiting: [waiting(11, SWING)], docs: { [SWING]: DOC }, price: 1.09, key: '', reply: cancel });
+    setup(o, NOW - 6 * HOUR); // a session change: only an AI can answer it
+    await run();
+    assert.equal(calls.asked.length, 0);
+    assert.deepEqual(calls.cancelled, []);
+    assert.deepEqual(calls.reviews, []);
+    // the key is back: the same moment is asked at the next look
+    state.key = 'k';
+    await run({ now: NOW + 60_000 });
+    assert.equal(calls.asked.length, 1);
+    assert.equal(calls.asked[0].trigger, 'session_change');
+    assert.deepEqual(calls.cancelled, [11]);
+
+    // asked twice without a usable answer: the order is left as it is, and the record of the review says so
+    const mute = bot(t, { waiting: [waiting(11, SWING)], docs: { [SWING]: DOC }, price: 1.09, reply: null });
+    setup(mute.o, NOW - 6 * HOUR);
+    await mute.run();
+    await mute.run({ now: NOW + 60_000 });
+    await mute.run({ now: NOW + 120_000 });
+    assert.equal(mute.calls.asked.length, 2);
+    assert.deepEqual(mute.calls.cancelled, []);
+    assert.equal(mute.calls.reviews[0].action, 'KEEP');
+    assert.equal(mute.calls.reviews[0].reason, 'no usable answer from the AI: the order is left as it is');
+});
+
+test('without the AI (the default): an order out of reach is cancelled on the measured record, with no question and no AI key', async (t) => {
+    for (const ai of [null, 'false']) {
+        const { o, calls, run } = bot(t, {
+            waiting: [waiting(11, SWING)],
+            docs: { [SWING]: DOC },
+            price: 1.0885,
+            key: '',
+            quota: false,
+            ai,
+            settings: { GOLD_TRADE_REVIEW_MAX_PER_DAY: '1' },
+        });
+        o.reviewCalls = { day: new Date(NOW).toISOString().slice(0, 10), used: 1 }; // the cap of the day is the AI's: it does not hold this up
+        setup(o, NOW - 2 * HOUR);
+        assert.equal(o.reviewState().ai, false);
+        await run();
+        assert.equal(calls.asked.length, 0, 'the AI is not asked');
+        assert.equal(o.reviewState().used_today, 1, 'and none of the day\'s reviews is spent');
+        assert.deepEqual(calls.cancelled, [11]);
+        assert.deepEqual(calls.status[0], {
+            uuid: SWING,
+            status: 'CANCELLED',
+            details: { cancelReason: `a trade review cancelled it (out_of_reach): ${RECORD_REASON}`, cancelledAt: new Date(NOW) },
+        });
+        const r = calls.reviews[0];
+        assert.equal(r.kind, 'order');
+        assert.equal(r.trigger, 'out_of_reach');
+        assert.equal(r.key, 'out_of_reach');
+        assert.equal(r.mode, 'act');
+        assert.equal(r.action, 'CANCEL');
+        assert.equal(r.by, 'record');
+        assert.equal(r.confidence, null);
+        assert.equal(r.reason, RECORD_REASON);
+        assert.equal(r.applied, true);
+        assert.equal(r.price, 1.0885);
+        // said as the record's answer and not the AI's, with what the review is set to
+        const line = calls.said.find((x) => /trade review of the waiting SELL order at 1\.09691/.test(x.message));
+        assert.equal(line.level, 'ok');
+        assert.equal(line.mode, 'EURUSD/swing');
+        assert.match(line.message, /^trade review of the waiting SELL order at 1\.09691 \(out_of_reach: the price is 1\.05 times the stop distance from the entry, 2 hours after the setup was found\. .*\): CANCEL \(done\) — the record: out of reach/);
+        assert.ok(line.message.endsWith(' · review mode act, AI not used (answered by the measured record)'));
+        assert.match(calls.told[0], /trade review of the waiting SELL order at 1\.09691: CANCEL \(done\)\ntrigger: .*\nthe record: out of reach/);
+        assert.doesNotMatch(calls.told[0], /AI/);
+        // the rule proposes the same setup at its next round: not sent again
+        assert.equal(o.dropIfReviewCancelled('swing', EUR, { ...SELL_RULE }).order_type, 'NO_TRADE');
+        // the next pass has nothing left to do
+        await run({ now: NOW + 60_000 });
+        assert.deepEqual(calls.cancelled, [11]);
+        assert.equal(calls.reviews.length, 1);
+    }
+});
+
+test('without the AI the moments only an AI can answer are not reviewed: nothing is asked, nothing is cancelled, nothing is recorded', async (t) => {
+    const quiet = (b, what) => {
+        assert.equal(b.calls.asked.length, 0, what);
+        assert.deepEqual(b.calls.cancelled, [], what);
+        assert.deepEqual(b.calls.closed, [], what);
+        assert.deepEqual(b.calls.reviews, [], what);
+        assert.deepEqual(b.calls.told, [], what);
+        assert.equal(b.calls.said.some((x) => /trade review/.test(x.message)), false, what);
+    };
+    // a waiting order in a new session
+    const session = bot(t, { waiting: [waiting(11, SWING)], docs: { [SWING]: DOC }, price: 1.09, reply: cancel, ai: 'false' });
+    setup(session.o, NOW - 6 * HOUR);
+    await session.run();
+    quiet(session, 'a session change');
+    // the market at the order's target half an hour after the setup; the price about to fill a two-hour-old order
+    const first = bot(t, { waiting: [waiting(11, SWING)], docs: { [SWING]: DOC }, price: 1.0786, reply: cancel, ai: 'false' });
+    setup(first.o, NOW - 30 * 60_000);
+    await first.run();
+    quiet(first, 'the target first');
+    const near = bot(t, { waiting: [waiting(11, SWING)], docs: { [SWING]: DOC }, price: 1.0955, reply: cancel, ai: 'false' });
+    setup(near.o, NOW - 2 * HOUR);
+    await near.run();
+    quiet(near, 'about to fill');
+    // an open position near its stop
+    const stop = bot(t, { positions: [pos()], orders: [ord()], price: at(-0.72), reply: close, ai: 'false' });
+    await stop.run();
+    quiet(stop, 'near the stop');
+    assert.deepEqual(stop.calls.amended, []);
+    // an open position at +1R: the lock goes in as always, and nothing is asked on top of it
+    const lock = bot(t, { positions: [pos()], orders: [ord()], price: at(1.03), reply: close, ai: null });
+    await lock.run();
+    quiet(lock, '+1R');
+    assert.deepEqual(lock.calls.amended, [[POS_ID, at(0.1), TARGET]]);
+    // the rule proposing the other side
+    const other = bot(t, { positions: [pos()], orders: [ord()], price: at(0.2), reply: close, ai: 'false' });
+    other.o.ruleSide = new Map([['EURUSD', { dir: -1, at: NOW - 60_000, mode: 'intraday', playbook: 'intraday #2' }]]);
+    await other.run();
+    quiet(other, 'the other side');
+
+    // a position and an order out of reach at once: the position is left alone, the order goes by its record
+    const mixed = bot(t, { positions: [pos()], orders: [ord()], waiting: [waiting(11, SWING)], docs: { [SWING]: DOC }, price: 1.0885, reply: close, ai: 'false' });
+    setup(mixed.o, NOW - 2 * HOUR);
+    await mixed.run();
+    assert.equal(mixed.calls.asked.length, 0);
+    assert.deepEqual(mixed.calls.closed, []);
+    assert.deepEqual(mixed.calls.cancelled, [11]);
+    assert.equal(mixed.calls.reviews.length, 1);
+    assert.equal(mixed.calls.reviews[0].by, 'record');
+});
+
+test('without the AI: the market at the order\'s target an hour on is out of reach all the same; advise only records it; disabled does nothing', async (t) => {
+    // 1.0786: at the SELL order's target, 183 pips from the entry against a stop of 80
+    const both = bot(t, { waiting: [waiting(11, SWING)], docs: { [SWING]: DOC }, price: 1.0786, ai: 'false' });
+    setup(both.o, NOW - 2 * HOUR);
+    await both.run();
+    assert.deepEqual(both.calls.cancelled, [11]);
+    assert.equal(both.calls.reviews[0].trigger, 'out_of_reach');
+    assert.match(both.calls.reviews[0].reason, /^out of reach: the price is 2\.29 times the stop distance from the entry \(limit 1\)\./);
+
+    // asked about the target while the AI was on (and kept): once the AI is off, the record still answers
+    const after = bot(t, { waiting: [waiting(11, SWING)], docs: { [SWING]: { ...DOC, reviews: [{ key: 'target_first' }] } }, price: 1.0786, ai: 'false' });
+    setup(after.o, NOW - 2 * HOUR);
+    await after.run();
+    assert.deepEqual(after.calls.cancelled, [11]);
+
+    // advise: recorded once, the order stays
+    const advise = bot(t, { waiting: [waiting(11, SWING)], docs: { [SWING]: DOC }, price: 1.0885, ai: 'false', settings: { GOLD_TRADE_REVIEW: 'advise' } });
     setup(advise.o, NOW - 2 * HOUR);
     await advise.run();
     await advise.run({ now: NOW + 60_000 });
     assert.deepEqual(advise.calls.cancelled, []);
-    assert.equal(advise.calls.reviews.length, 1, 'recorded once');
+    assert.equal(advise.calls.reviews.length, 1);
     assert.equal(advise.calls.reviews[0].action, 'CANCEL');
     assert.equal(advise.calls.reviews[0].applied, false);
     assert.match(advise.calls.told[0], /CANCEL \(advise: nothing was changed\)/);
-    assert.equal(advise.o.dropIfReviewCancelled('swing', EUR, { ...SELL_RULE }).order_type, 'SELL_LIMIT');
+    assert.ok(advise.calls.said.find((x) => /trade review of the waiting/.test(x.message)).message.endsWith(' · review mode advise, AI not used (answered by the measured record)'));
+    assert.equal(advise.o.dropIfReviewCancelled('swing', EUR, { ...SELL_RULE }).order_type, 'SELL_LIMIT', 'nothing was cancelled, so nothing is blocked');
 
-    const off = bot(t, { waiting: [waiting(11, SWING)], docs: { [SWING]: DOC }, price: 1.0885, settings: { GOLD_TRADE_REVIEW: 'off' } });
+    // disabled: no review of any kind
+    const off = bot(t, { waiting: [waiting(11, SWING)], docs: { [SWING]: DOC }, price: 1.0885, ai: 'false', settings: { GOLD_TRADE_REVIEW: 'off' } });
     setup(off.o, NOW - 2 * HOUR);
     await off.run();
     assert.deepEqual(off.calls.cancelled, []);
     assert.deepEqual(off.calls.reviews, []);
 
-    const refused = bot(t, { waiting: [waiting(11, SWING)], docs: { [SWING]: DOC }, price: 1.0885 });
+    // within reach, a position order, a stop order, an order under an hour old: not the record's moment
+    const within = bot(t, { waiting: [waiting(11, SWING)], docs: { [SWING]: DOC }, price: 1.09, ai: 'false' });
+    setup(within.o, NOW - 2 * HOUR);
+    await within.run();
+    assert.deepEqual(within.calls.cancelled, []);
+    const POSITION = 'gold-position-aaa';
+    const position = bot(t, { waiting: [waiting(11, POSITION)], docs: { [POSITION]: DOC }, price: 1.0885, ai: 'false' });
+    position.o.setups.set(position.o.sk('position', EUR), { side: 'SELL', entry: 1.09691, since: NOW - 2 * HOUR });
+    await position.run();
+    assert.deepEqual(position.calls.cancelled, []);
+    const young = bot(t, { waiting: [waiting(11, SWING)], docs: { [SWING]: DOC }, price: 1.0885, ai: 'false' });
+    setup(young.o, NOW - 59 * 60_000);
+    await young.run();
+    assert.deepEqual(young.calls.cancelled, []);
+    // the same order a minute later is an hour old: cancelled then
+    await young.run({ now: NOW + 60_000 });
+    assert.deepEqual(young.calls.cancelled, [11]);
+});
+
+test('a broker that refuses the record\'s cancel: tried once more at the next look, then left', async (t) => {
+    const refused = bot(t, { waiting: [waiting(11, SWING)], docs: { [SWING]: DOC }, price: 1.0885, ai: 'false' });
     setup(refused.o, NOW - 2 * HOUR);
     const cancelOrder = refused.o.ctraderService.cancelOrder;
     let fail = true;
@@ -1026,20 +1345,30 @@ test('out of reach under advise and off; a broker that refuses is tried once mor
         return cancelOrder(id);
     };
     await refused.run();
-    assert.deepEqual(refused.calls.cancelled, []);
     assert.match(refused.calls.reviews[0].note, /the broker refused: REQUEST_TIMEOUT/);
-    fail = false;
+    assert.equal(refused.calls.reviews[0].applied, false);
+    assert.match(refused.calls.told[0], /CANCEL \(not done: the broker refused: REQUEST_TIMEOUT\)/);
     await refused.run({ now: NOW + 60_000 });
-    assert.deepEqual(refused.calls.cancelled, [11], 'the next look tries again');
-    assert.equal(refused.calls.reviews[1].applied, true);
+    assert.equal(refused.calls.reviews.length, 2, 'the second try');
+    await refused.run({ now: NOW + 120_000 });
+    assert.equal(refused.calls.reviews.length, 2, 'and no third');
+    assert.deepEqual(refused.calls.cancelled, []);
 
-    // a position order lives five days on a wider stop: not measured, so not decided this way
-    const POSITION = 'gold-position-aaa';
-    const position = bot(t, { waiting: [waiting(11, POSITION)], docs: { [POSITION]: DOC }, price: 1.0885, reply: keep });
-    position.o.setups.set(position.o.sk('position', EUR), { side: 'SELL', entry: 1.09691, since: NOW - 2 * HOUR });
-    await position.run();
-    assert.deepEqual(position.calls.cancelled, []);
-    assert.deepEqual(position.calls.reviews, []);
+    const second = bot(t, { waiting: [waiting(11, SWING)], docs: { [SWING]: DOC }, price: 1.0885, ai: 'false' });
+    setup(second.o, NOW - 2 * HOUR);
+    const real = second.o.ctraderService.cancelOrder;
+    let first = true;
+    second.o.ctraderService.cancelOrder = async (id) => {
+        if (first) {
+            first = false;
+            throw new Error('REQUEST_TIMEOUT');
+        }
+        return real(id);
+    };
+    await second.run();
+    await second.run({ now: NOW + 60_000 });
+    assert.deepEqual(second.calls.cancelled, [11]);
+    assert.equal(second.calls.reviews[1].applied, true);
 });
 
 test('advise: a CANCEL answer is recorded and the order stays', async (t) => {
@@ -1134,22 +1463,85 @@ function settingsBot() {
 
 test('the setting can be changed from the dashboard; a value the bot cannot read is refused and nothing changes', () => {
     const o = settingsBot();
-    assert.deepEqual(o.reviewState(), { mode: 'act', max_per_day: 8, used_today: 0 });
+    assert.deepEqual(o.reviewState(), { mode: 'act', max_per_day: 8, used_today: 0, ai: false });
     o.setSettings({ trade_review: 'advise', trade_review_max_per_day: 3 });
-    assert.deepEqual(o.reviewState(), { mode: 'advise', max_per_day: 3, used_today: 0 });
+    assert.deepEqual(o.reviewState(), { mode: 'advise', max_per_day: 3, used_today: 0, ai: false });
     assert.equal(o.persisted, 1);
     assert.throws(() => o.setSettings({ trade_review: 'always' }), /trade_review must be off, advise or act/);
     assert.throws(() => o.setSettings({ trade_review: 'off', trade_review_max_per_day: 1001 }), /trade_review_max_per_day must be a number 0–1000/);
-    assert.deepEqual(o.reviewState(), { mode: 'advise', max_per_day: 3, used_today: 0 }, 'one bad field: nothing applied');
+    assert.deepEqual(o.reviewState(), { mode: 'advise', max_per_day: 3, used_today: 0, ai: false }, 'one bad field: nothing applied');
     assert.equal(o.persisted, 1);
     o.setSettings({ trade_review: 'off', trade_review_max_per_day: 0 });
-    assert.deepEqual(o.reviewState(), { mode: 'off', max_per_day: 0, used_today: 0 });
+    assert.deepEqual(o.reviewState(), { mode: 'off', max_per_day: 0, used_today: 0, ai: false });
+});
+
+test('the review runs without the AI by default; "AI review mode" is switched from the dashboard', () => {
+    const o = settingsBot();
+    assert.equal(RULE_DEFAULTS.trade_review, 'act', 'the review itself is enabled');
+    assert.equal(RULE_DEFAULTS.trade_review_ai, false, 'and uses no AI until the owner switches that on');
+    assert.equal(o.reviewState().ai, false);
+    o.setSettings({ trade_review_ai: true });
+    assert.equal(o.reviewState().ai, true);
+    assert.equal(o.overrides.get('GOLD_TRADE_REVIEW_AI'), 'true');
+    assert.equal(o.persisted, 1);
+    o.setSettings({ trade_review_ai: 'false' });
+    assert.equal(o.reviewState().ai, false);
+    o.setSettings({ trade_review_ai: 'TRUE' });
+    assert.equal(o.reviewState().ai, true);
+    assert.throws(() => o.setSettings({ trade_review_ai: 'sometimes' }), /trade_review_ai must be true or false/);
+    assert.throws(() => o.setSettings({ trade_review_ai: 1 }), /trade_review_ai must be true or false/);
+    // one bad field refuses the whole request: the good one beside it is not applied
+    assert.throws(() => o.setSettings({ trade_review_ai: false, trade_review: 'always' }), /trade_review must be/);
+    assert.equal(o.reviewState().ai, true);
+    assert.equal(o.persisted, 3);
+    // enabling and the AI mode in one request
+    o.setSettings({ trade_review: 'off', trade_review_ai: false });
+    assert.deepEqual(o.reviewState(), { mode: 'off', max_per_day: 8, used_today: 0, ai: false });
+    // a blank or unreadable line in the environment is the default (without the AI), never "on"
+    o.overrides = new Map();
+    for (const v of ['', '  ', 'nonsense', 'yes', '1']) {
+        o.configService = { get: (k, d) => (k === 'GOLD_TRADE_REVIEW_AI' ? v : d) };
+        assert.equal(o.reviewState().ai, false, JSON.stringify(v));
+    }
+    for (const v of ['true', 'TRUE', ' true ']) {
+        o.configService = { get: (k, d) => (k === 'GOLD_TRADE_REVIEW_AI' ? v : d) };
+        assert.equal(o.reviewState().ai, true, JSON.stringify(v));
+    }
+});
+
+test('the log says what the review is set to: enabled or not, what an answer does, and whether the AI is used', () => {
+    const o = settingsBot();
+    const said = [];
+    const logged = [];
+    o.activity = { push: (level, message) => said.push({ level, message }) };
+    o.logger = { log: (m) => logged.push(m), warn() {}, error() {}, debug() {} };
+    const WITHOUT = 'trade review: enabled, act (answers are applied) · AI: not used (a waiting order out of reach is answered by the measured record; the moments only an AI can answer are not reviewed; no AI call)';
+    assert.equal(o.reviewSettingLine(), WITHOUT, 'the default');
+    // a change of the review from the dashboard is said in the log and in the activity feed
+    o.setSettings({ trade_review_ai: true });
+    const WITH = 'trade review: enabled, act (answers are applied) · AI: used (every moment is put to the AI with the chart; AI reviews a UTC day: 8; a waiting order out of reach falls back on its measured record when the AI gives no answer)';
+    assert.equal(logged.at(-1), WITH);
+    assert.deepEqual(said.at(-1), { level: 'info', message: WITH });
+    o.setSettings({ trade_review: 'advise', trade_review_max_per_day: 0 });
+    assert.equal(
+        logged.at(-1),
+        'trade review: enabled, advise (answers are recorded, nothing is changed) · AI: used (every moment is put to the AI with the chart; AI reviews a UTC day: no cap; a waiting order out of reach falls back on its measured record when the AI gives no answer)',
+    );
+    o.setSettings({ trade_review: 'off' });
+    assert.equal(logged.at(-1), 'trade review: disabled (nothing is reviewed)');
+    assert.deepEqual(said.at(-1), { level: 'info', message: 'trade review: disabled (nothing is reviewed)' });
+    o.setSettings({ trade_review: 'act', trade_review_ai: false });
+    assert.equal(logged.at(-1), 'trade review: enabled, act (answers are applied) · AI: not used (a waiting order out of reach is answered by the measured record; the moments only an AI can answer are not reviewed; no AI call)');
+    // a change of something else says nothing about the review
+    const before = logged.length;
+    o.setSettings({ risk_usd_per_trade: 5 });
+    assert.equal(logged.slice(before).some((m) => /^trade review:/.test(m)), false);
 });
 
 test('a blank line in the environment is not "off": the default stays', () => {
     const o = settingsBot();
     o.configService = { get: (k, d) => (k === 'GOLD_TRADE_REVIEW' || k === 'GOLD_TRADE_REVIEW_MAX_PER_DAY' ? '' : d) };
-    assert.deepEqual(o.reviewState(), { mode: 'act', max_per_day: 8, used_today: 0 });
+    assert.deepEqual(o.reviewState(), { mode: 'act', max_per_day: 8, used_today: 0, ai: false });
     o.configService = { get: (k, d) => (k === 'GOLD_TRADE_REVIEW' ? 'nonsense' : d) };
     assert.equal(o.reviewState().mode, 'act');
 });

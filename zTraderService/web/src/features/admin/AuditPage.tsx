@@ -141,7 +141,7 @@ export function AuditPage() {
         }
       />
       <PageBody>
-        <Panel title={`Events (${rows.length})`} dense>
+        <Panel title={`Events (${rows.length})`} dense foldId="admin:audit">
           {audit.isPending ? (
             <LoadingState />
           ) : audit.isError ? (

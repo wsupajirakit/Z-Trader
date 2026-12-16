@@ -56,6 +56,7 @@ export const positionsQuery = queryOptions({
 /**
  * The trade ledger, first page; older pages load on demand. With a range of opening times the rows
  * and the totals are of that range; while another range loads, the last one stays on screen.
+ * The whole log ("all") comes with the waiting orders the bot cancelled before they filled.
  */
 export const tradesQuery = (
   status: 'open' | 'closed' | 'all',
@@ -64,7 +65,15 @@ export const tradesQuery = (
   queryOptions({
     queryKey: qk.dashboard.trades(status, range.from, range.to),
     queryFn: ({ signal }) =>
-      dashboardApi.trades({ status, from: range.from, to: range.to }, signal),
+      dashboardApi.trades(
+        {
+          status,
+          from: range.from,
+          to: range.to,
+          ...(status === 'all' ? { cancelled: 1 as const } : {}),
+        },
+        signal,
+      ),
     refetchInterval: POLL_MS.trades,
     placeholderData: keepPreviousData,
   });

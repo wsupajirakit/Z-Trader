@@ -340,7 +340,7 @@ export function UsersPage() {
         }
       />
       <PageBody>
-        <Panel title="All users" dense>
+        <Panel title="All users" dense foldId="admin:users">
           {q.isPending ? (
             <LoadingState />
           ) : q.isError ? (

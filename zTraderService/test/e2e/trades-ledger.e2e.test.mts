@@ -445,6 +445,201 @@ describe('trade ledger', () => {
         await orders.deleteMany({});
     });
 
+    it('a waiting order the bot cancelled before it filled is listed with the trades when asked for, with why it was cancelled', async () => {
+        const orders = conn.model('Order', OrderSchema);
+        await orders.deleteMany({});
+        await ledger.onExecution(XAU_OPEN);
+        await ledger.onExecution(XAU_CLOSE_TP);
+        await ledger.onExecution(EUR_OPEN);
+        const xauOpened = Number(XAU_OPEN.deal.executionTimestamp);
+        const eurOpened = Number(EUR_OPEN.deal.executionTimestamp);
+        const HOUR = 3_600_000;
+        const reason =
+            'a trade review cancelled it (out_of_reach): out of reach: the price is 1.39 times the stop distance from the entry (limit 1). On the bars of 2018-2024, of 560 swing limit setups that far from their entry 4 filled later, and those lost 2.97R together';
+        const base = {
+            symbol: 'EURUSD',
+            volume: 0.02,
+            orderType: 'LIMIT',
+            side: 'SELL',
+            strategy: 'GOLD_AI',
+            mode: 'SWING',
+        };
+        // written as the database holds them (the times are part of the test)
+        await orders.collection.insertMany([
+            {
+                // between the two trades: cancelled by a trade review six and a half hours after it was sent
+                ...base,
+                uuid: 'gold-swing-far',
+                orderId: 9001,
+                price: 1.08397,
+                stopLoss: 1.0915,
+                takeProfit: 1.0606,
+                status: 'CANCELLED',
+                cancelReason: reason,
+                cancelledAt: new Date(xauOpened + 7.5 * HOUR),
+                playbookRef: 'swing #1',
+                confidence: 6,
+                reason: 'pullback to the 4h EMA',
+                reviews: [
+                    {
+                        key: 'out_of_reach',
+                        trigger: 'out_of_reach',
+                        action: 'CANCEL',
+                        by: 'record',
+                        applied: true,
+                        reason: 'out of reach',
+                    },
+                ],
+                createdAt: new Date(xauOpened + HOUR),
+                updatedAt: new Date(xauOpened + 8 * HOUR),
+            },
+            {
+                // the newest row of all, from before the cancel time was kept: the last change of the record dates it
+                ...base,
+                uuid: 'gold-swing-old',
+                symbol: 'XAUUSD',
+                side: 'BUY',
+                price: 3950.5,
+                status: 'CANCELLED',
+                cancelReason: 'the swing rule no longer proposes this trade',
+                createdAt: new Date(eurOpened + HOUR),
+                updatedAt: new Date(eurOpened + 2 * HOUR),
+            },
+            // an order a later round replaced (never marked), one still waiting, and one that filled: not cancelled orders
+            {
+                ...base,
+                uuid: 'gold-swing-replaced',
+                status: 'SUCCESS',
+                createdAt: new Date(xauOpened + 2 * HOUR),
+                updatedAt: new Date(xauOpened + 2 * HOUR),
+            },
+            {
+                ...base,
+                uuid: 'gold-swing-waiting',
+                status: 'PENDING',
+                createdAt: new Date(xauOpened + 3 * HOUR),
+                updatedAt: new Date(xauOpened + 3 * HOUR),
+            },
+            {
+                ...base,
+                uuid: 'gold-swing-filled',
+                status: 'CANCELLED',
+                positionId: 692085525,
+                cancelReason: 'x',
+                createdAt: new Date(xauOpened + 4 * HOUR),
+                updatedAt: new Date(xauOpened + 4 * HOUR),
+            },
+        ]);
+
+        // not asked for: the list and its totals are what they were
+        const plain = await ledger.list({ status: 'all' });
+        assert.equal('cancelled' in plain, false);
+        assert.deepEqual(plain.summary, { open: 1, closed: 1, wins: 1, net_usd: 9.6, gross_usd: 10.08 });
+        assert.equal(plain.next_before, null);
+
+        const out = await ledger.list({ status: 'all', cancelled: true });
+        assert.deepEqual(
+            out.trades.map((t: { symbol: string }) => t.symbol),
+            ['EURUSD', 'XAUUSD'],
+        );
+        assert.deepEqual(out.summary, { open: 1, closed: 1, wins: 1, net_usd: 9.6, gross_usd: 10.08, cancelled: 2 });
+        assert.equal(out.next_before, null);
+        assert.deepEqual(
+            out.cancelled.map((o: { orderUuid: string }) => o.orderUuid),
+            ['gold-swing-old', 'gold-swing-far'],
+        );
+        assert.deepEqual(out.cancelled[1], {
+            orderUuid: 'gold-swing-far',
+            orderId: 9001,
+            symbol: 'EURUSD',
+            digits: 5,
+            side: 'SELL',
+            lots: 0.02,
+            orderType: 'LIMIT',
+            entry: 1.08397,
+            stopLoss: 1.0915,
+            takeProfit: 1.0606,
+            sentAt: new Date(xauOpened + HOUR).toISOString(),
+            cancelledAt: new Date(xauOpened + 7.5 * HOUR).toISOString(),
+            mode: 'SWING',
+            reason,
+            why: {
+                playbook: 'swing #1',
+                confidence: 6,
+                reason: 'pullback to the 4h EMA',
+                ai_verdict: null,
+                session: null,
+                review: {
+                    trigger: 'out_of_reach',
+                    why: null,
+                    action: 'CANCEL',
+                    confidence: null,
+                    reason: 'out of reach',
+                },
+            },
+        });
+        const old = out.cancelled[0];
+        assert.equal(old.symbol, 'XAUUSD');
+        assert.equal(old.digits, 2);
+        assert.equal(old.side, 'BUY');
+        assert.equal(old.orderId, null);
+        assert.equal(old.stopLoss, null);
+        assert.equal(old.cancelledAt, new Date(eurOpened + 2 * HOUR).toISOString());
+        assert.equal(old.reason, 'the swing rule no longer proposes this trade');
+
+        // only the whole log carries them
+        assert.equal('cancelled' in (await ledger.list({ status: 'closed', cancelled: true })), false);
+        assert.equal('cancelled' in (await ledger.list({ status: 'open', cancelled: true })), false);
+
+        // a range of days holds for them too, by the time they were sent
+        const early = await ledger.list({ status: 'all', cancelled: true, from: xauOpened, to: eurOpened });
+        assert.deepEqual(
+            early.cancelled.map((o: { orderUuid: string }) => o.orderUuid),
+            ['gold-swing-far'],
+        );
+        assert.equal(early.summary.cancelled, 1);
+        const none = await ledger.list({ status: 'all', cancelled: true, to: xauOpened });
+        assert.deepEqual(none.cancelled, []);
+        assert.equal(none.summary.cancelled, 0);
+
+        // pages of two rows, trades and cancelled orders together, newest first; nothing twice, nothing skipped
+        const seen: string[] = [];
+        let before: number | undefined;
+        for (let page = 0; page < 5; page++) {
+            const p = await ledger.list({ status: 'all', cancelled: true, limit: 2, before });
+            const rows = [
+                ...p.trades.map((t: { symbol: string; openedAt: Date }) => ({
+                    id: `trade ${t.symbol}`,
+                    at: new Date(t.openedAt).getTime(),
+                })),
+                ...p.cancelled.map((o: { orderUuid: string; sentAt: string }) => ({
+                    id: o.orderUuid,
+                    at: Date.parse(o.sentAt),
+                })),
+            ].sort((a, b) => b.at - a.at);
+            assert.ok(rows.length <= 2);
+            seen.push(...rows.map((r) => r.id));
+            // the totals are those of the whole log on every page
+            assert.equal(p.summary.cancelled, 2);
+            if (p.next_before == null) break;
+            assert.equal(p.next_before, rows[rows.length - 1].at);
+            before = p.next_before;
+        }
+        assert.deepEqual(seen, ['gold-swing-old', 'trade EURUSD', 'gold-swing-far', 'trade XAUUSD']);
+
+        // why it was sent and what its reviews said, by the order's own id
+        const why = await ledger.orderWhy('gold-swing-far');
+        assert.equal(why.recorded, true);
+        assert.equal(why.order_uuid, 'gold-swing-far');
+        assert.equal(why.decided.playbook, 'swing #1');
+        assert.equal(why.decided.entry, 1.08397);
+        assert.equal(why.reviews.length, 1);
+        assert.equal(why.reviews[0].trigger, 'out_of_reach');
+        assert.equal(why.reviews[0].by, 'record');
+        assert.equal((await ledger.orderWhy('gold-swing-nobody')).recorded, false);
+        await orders.deleteMany({});
+    });
+
     it('names the close: nearer level of an SL/TP order, MANUAL for a market close', () => {
         const tpsl = { closingOrder: true, orderType: 'STOP_LOSS_TAKE_PROFIT', limitPrice: 100, stopPrice: 90 };
         assert.equal(closeReason(tpsl, 99.9), 'TP');

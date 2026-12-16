@@ -1553,5 +1553,12 @@ Registered 16:39; tools/replay/far_orders.py (its T3 part), output runs/t/far-or
 - Built the same day as the owner's choice: `out_of_reach` in src/gold/domain/trade-review.ts
   (REVIEW_LIMITS.outOfReach = swing 1.0, from one hour), decided without a question in
   GoldAutomateService.reviewWaitingOrders; tests in test/trade-review.test.js.
+- Changed the same evening (the owner's choice, nothing measured): who answers is a setting. The
+  review is enabled or disabled (GOLD_TRADE_REVIEW), and enabled it runs with or without the AI
+  (GOLD_TRADE_REVIEW_AI, false by default). Without the AI the record answers `out_of_reach` as
+  above and no other moment is reviewed (the moments of addendum R have no record that could
+  answer them). With the AI every moment is put to the AI with the bars, `out_of_reach` together
+  with this record, and the record answers it when the AI cannot be asked or gives nothing usable.
+  No registered comparison belongs to this: the AI's answers cannot be replayed (addendum R).
 - Limits: as T (fills simulated on 5-minute bars, three pairs, seven years); the bot looks at the
   close of the newest 1-minute bar, the record at 5-minute closes; 2025-2026 not read.

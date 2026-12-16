@@ -8,12 +8,13 @@ import { useQuery } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 import { dashboardApi } from '../../api/dashboard';
 import { qk } from '../../api/queryKeys';
-import type { LedgerTrade, TradeWhy } from '../../api/types';
+import type { CancelledOrder, LedgerTrade, TradeWhy } from '../../api/types';
 import { RouterMuiLink } from '../../components/RouterMuiLink';
 import { ErrorState, LoadingState } from '../../components/States';
 import { fmtP, usd } from '../../lib/format';
 import { archiveParams } from '../archive/archiveSearch';
 import {
+  cancelBrief,
   guardLabel,
   reviewOutcome,
   reviewResult,
@@ -91,53 +92,104 @@ function Block({
   );
 }
 
-function Body({ trade, why }: { trade: LedgerTrade; why: TradeWhy }) {
+/**
+ * `trade`: a position of the ledger. `order`: a waiting order the bot cancelled before it filled,
+ * which no position leads to. One of the two.
+ */
+function Body({
+  trade,
+  order,
+  why,
+}: {
+  trade?: LedgerTrade;
+  order?: CancelledOrder;
+  why: TradeWhy;
+}) {
+  const digits = trade?.digits ?? order?.digits ?? 5;
   const px = (v: number | null | undefined) =>
-    v == null ? null : fmtP(v, trade.digits);
+    v == null ? null : fmtP(v, digits);
+  const at = (iso?: string | null) =>
+    iso ? new Date(iso).toLocaleString('en-GB', { hour12: false }) : null;
+  const cancel = order ? cancelBrief(order.reason) : null;
+  // what became of the order, from the list: shown even when the record of why it was sent is gone
+  const went = order ? (
+    <Block
+      title="How it went"
+      lines={[
+        ['Sent', at(order.sentAt)],
+        [
+          'Waited at',
+          order.entry == null
+            ? null
+            : `${fmtP(order.entry, digits)}${order.orderType ? ` (${order.orderType.toLowerCase()} order)` : ''}`,
+        ],
+        ['Stop', px(order.stopLoss)],
+        ['Target', px(order.takeProfit)],
+        ['Cancelled', at(order.cancelledAt) ?? 'The time was not stored'],
+        [
+          'Cancelled by',
+          cancel?.review
+            ? 'A trade review'
+            : 'The bot (the rule, the wait or the loop: see the reason)',
+        ],
+        ['Why it was cancelled', cancel?.text],
+        [
+          'Result',
+          'It never filled: no position was opened, nothing was won or lost',
+        ],
+      ]}
+    />
+  ) : null;
   if (!why.recorded)
     return (
-      <Box sx={{ color: 'text.secondary' }}>
-        The bot has no record of an order behind this position: it was opened by
-        hand, by another program, or before records were kept. Nothing about its
-        reason can be shown.
-      </Box>
+      <>
+        {went}
+        <Box sx={{ color: 'text.secondary' }}>
+          {order
+            ? 'The bot has no record of why this order was sent. Nothing more about it can be shown.'
+            : 'The bot has no record of an order behind this position: it was opened by hand, by another program, or before records were kept. Nothing about its reason can be shown.'}
+        </Box>
+      </>
     );
   const d = why.decided;
   const bar = why.settings.risk?.min_confidence;
-  const at = (iso?: string) =>
-    iso ? new Date(iso).toLocaleString('en-GB', { hour12: false }) : null;
-  const closed = trade.status === 'CLOSED';
+  const closed = trade?.status === 'CLOSED';
   // what happened after the order went out: every time a trigger fired and the AI was asked
   const reviews = why.reviews ?? [];
   return (
     <>
-      <Block
-        title="How it went"
-        lines={[
-          ['Opened', at(trade.openedAt)],
-          ['Filled at', px(trade.entry)],
-          [closed ? 'Stop at the close' : 'Stop now', px(trade.stopLoss)],
-          ['Target', px(trade.takeProfit)],
-          ['Closed', closed ? at(trade.closedAt) : 'Still open'],
-          ['Closed at', closed ? px(trade.closePrice) : null],
-          [
-            'Closed by',
-            closed ? (CLOSED_BY[trade.closeReason ?? ''] ?? 'Not known') : null,
-          ],
-          [
-            'Result',
-            closed
-              ? `${usd(trade.netUsd)} net (gross ${usd(trade.grossUsd)}, commission ${usd(trade.commissionUsd)}, swap ${usd(trade.swapUsd)})`
-              : null,
-          ],
-        ]}
-      />
+      {went}
+      {trade ? (
+        <Block
+          title="How it went"
+          lines={[
+            ['Opened', at(trade.openedAt)],
+            ['Filled at', px(trade.entry)],
+            [closed ? 'Stop at the close' : 'Stop now', px(trade.stopLoss)],
+            ['Target', px(trade.takeProfit)],
+            ['Closed', closed ? at(trade.closedAt) : 'Still open'],
+            ['Closed at', closed ? px(trade.closePrice) : null],
+            [
+              'Closed by',
+              closed
+                ? (CLOSED_BY[trade.closeReason ?? ''] ?? 'Not known')
+                : null,
+            ],
+            [
+              'Result',
+              closed
+                ? `${usd(trade.netUsd)} net (gross ${usd(trade.grossUsd)}, commission ${usd(trade.commissionUsd)}, swap ${usd(trade.swapUsd)})`
+                : null,
+            ],
+          ]}
+        />
+      ) : null}
       {reviews.map((v, i) => (
         <Block
           key={`${v.at ?? ''}-${String(i)}`}
           title={`Trade review ${String(i + 1)} of ${String(reviews.length)}${v.kind === 'order' ? ' (while the order waited)' : ''}`}
           lines={[
-            ['Asked at', at(v.at ?? undefined)],
+            ['Asked at', at(v.at)],
             ['Trigger that fired', triggerLabel(v.trigger)],
             ['Asked because', v.why],
             ['Price then', px(v.price)],
@@ -149,7 +201,7 @@ function Body({ trade, why }: { trade: LedgerTrade; why: TradeWhy }) {
                 ? 'The answer of the record'
                 : "The AI's answer",
               v.action
-                ? `${v.action}${v.action === 'TIGHTEN' && v.new_stop != null ? ` the stop to ${fmtP(v.new_stop, trade.digits)}` : ''}${v.confidence == null ? '' : ` (its confidence ${String(v.confidence)} of 10)`}`
+                ? `${v.action}${v.action === 'TIGHTEN' && v.new_stop != null ? ` the stop to ${fmtP(v.new_stop, digits)}` : ''}${v.confidence == null ? '' : ` (its confidence ${String(v.confidence)} of 10)`}`
                 : null,
             ],
             [
@@ -168,7 +220,7 @@ function Body({ trade, why }: { trade: LedgerTrade; why: TradeWhy }) {
         />
       ) : null}
       <Block
-        title="Why it was opened"
+        title={order ? 'Why it was sent' : 'Why it was opened'}
         lines={[
           ['Rule that fired', d.playbook],
           [
@@ -193,7 +245,7 @@ function Body({ trade, why }: { trade: LedgerTrade; why: TradeWhy }) {
       <Block
         title="What was sent"
         lines={[
-          ['Mode', why.mode?.toLowerCase() ?? trade.mode],
+          ['Mode', why.mode?.toLowerCase() ?? trade?.mode ?? order?.mode],
           [
             'Intraday session',
             why.session
@@ -257,7 +309,7 @@ function Body({ trade, why }: { trade: LedgerTrade; why: TradeWhy }) {
         <Block
           title="The AI's answer"
           lines={[]}
-          note="The AI was not asked about this trade: the rules decided alone."
+          note={`The AI was not asked about this ${order ? 'order' : 'trade'}: the rules decided alone.`}
         />
       )}
       {why.sizing ? (
@@ -328,20 +380,23 @@ function Body({ trade, why }: { trade: LedgerTrade; why: TradeWhy }) {
   );
 }
 
-/** everything the bot stored when it sent the order behind this position */
-export function TradeWhyDialog({
-  trade,
+/** the frame of both dialogs: a title, a close button, and the body once it is loaded */
+function WhyDialog({
+  title,
+  q,
+  children,
   onClose,
 }: {
-  trade: LedgerTrade;
+  title: string;
+  q: {
+    isPending: boolean;
+    isError: boolean;
+    error: unknown;
+    refetch: () => unknown;
+  };
+  children: () => ReactNode;
   onClose: () => void;
 }) {
-  const q = useQuery({
-    queryKey: qk.dashboard.tradeWhy(trade.positionId),
-    queryFn: ({ signal }) => dashboardApi.tradeWhy(trade.positionId, signal),
-    // what was stored when the order went out does not change
-    staleTime: Infinity,
-  });
   return (
     <Dialog
       open
@@ -359,7 +414,7 @@ export function TradeWhyDialog({
           id="trade-why-title"
           sx={{ flex: 1, minWidth: 0 }}
         >
-          Why this trade · {trade.symbol} {trade.side} {trade.lots.toFixed(2)}
+          {title}
         </Box>
         <IconButton
           aria-label="Close"
@@ -378,9 +433,61 @@ export function TradeWhyDialog({
         ) : q.isError ? (
           <ErrorState error={q.error} onRetry={() => void q.refetch()} />
         ) : (
-          <Body trade={trade} why={q.data} />
+          children()
         )}
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** everything the bot stored when it sent the order behind this position */
+export function TradeWhyDialog({
+  trade,
+  onClose,
+}: {
+  trade: LedgerTrade;
+  onClose: () => void;
+}) {
+  const q = useQuery({
+    queryKey: qk.dashboard.tradeWhy(trade.positionId),
+    queryFn: ({ signal }) => dashboardApi.tradeWhy(trade.positionId, signal),
+    // what was stored when the order went out does not change
+    staleTime: Infinity,
+  });
+  return (
+    <WhyDialog
+      title={`Why this trade · ${trade.symbol} ${trade.side} ${trade.lots.toFixed(2)}`}
+      q={q}
+      onClose={onClose}
+    >
+      {() => (q.data ? <Body trade={trade} why={q.data} /> : null)}
+    </WhyDialog>
+  );
+}
+
+/**
+ * The same for a waiting order the bot cancelled before it filled: why it was cancelled (from the
+ * list), every trade review of it while it waited, and everything stored when it was sent.
+ */
+export function OrderWhyDialog({
+  order,
+  onClose,
+}: {
+  order: CancelledOrder;
+  onClose: () => void;
+}) {
+  const q = useQuery({
+    queryKey: qk.dashboard.orderWhy(order.orderUuid),
+    queryFn: ({ signal }) => dashboardApi.orderWhy(order.orderUuid, signal),
+    staleTime: Infinity,
+  });
+  return (
+    <WhyDialog
+      title={`Why this order was cancelled · ${order.symbol} ${order.side} ${order.lots.toFixed(2)}`}
+      q={q}
+      onClose={onClose}
+    >
+      {() => (q.data ? <Body order={order} why={q.data} /> : null)}
+    </WhyDialog>
   );
 }

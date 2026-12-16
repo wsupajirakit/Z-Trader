@@ -167,7 +167,7 @@ export function settings(over: Partial<BotSettings> = {}): BotSettings {
     ai_assist: false,
     ai_mode: 'off',
     ai_gate: 'near_miss',
-    trade_review: { mode: 'act', max_per_day: 8, used_today: 2 },
+    trade_review: { mode: 'act', max_per_day: 8, used_today: 2, ai: false },
     day_trend: 'off',
     day_trend_default: 'XAUUSD=60',
     ai_max_calls_per_day: 10,

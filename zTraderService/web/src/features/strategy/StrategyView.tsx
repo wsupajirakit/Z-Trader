@@ -20,6 +20,7 @@ import { EmptyState, LoadingState } from '../../components/States';
 import { POLL_MS } from '../../data/polling';
 import { actorStateQuery } from '../../data/queries';
 import { useAction } from '../../data/useAction';
+import { useFold } from '../../shell/terminalStore';
 import { useInstruments } from '../../data/useInstruments';
 import { fmtP, timeOf } from '../../lib/format';
 import { capsLabel } from '../../theme/theme';
@@ -137,6 +138,7 @@ export function StrategyView() {
   const lines = useActorLogs(available);
   const [symbols, setSymbols] = useState<string[] | null>(null);
   const [mode, setMode] = useState<string | null>(null);
+  const [logOpen] = useFold('strategy:log');
   const start = useAction({
     fn: (v: { symbols: string[]; mode: string }) => actorApi.start(v),
     invalidate: [qk.actor.state],
@@ -182,7 +184,7 @@ export function StrategyView() {
         minHeight: 0,
       }}
     >
-      <Panel title="Strategy control" scroll={false}>
+      <Panel title="Strategy control" scroll={false} foldId="strategy:control">
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, mb: 2 }}>
           <Box
             sx={{
@@ -270,7 +272,7 @@ export function StrategyView() {
           />
         ))}
       </Panel>
-      <Panel title="Market (strategy feed)" dense>
+      <Panel title="Market (strategy feed)" dense foldId="strategy:market">
         <DataTable
           columns={[
             { id: 'symbol', header: 'Symbol', cell: (r) => <b>{r.symbol}</b> },
@@ -320,8 +322,8 @@ export function StrategyView() {
           empty="No symbols"
         />
       </Panel>
-      <Box sx={{ gridColumn: { lg: '1 / -1' }, minHeight: 240 }}>
-        <Panel title="Strategy log" dense>
+      <Box sx={{ gridColumn: { lg: '1 / -1' }, minHeight: logOpen ? 240 : 0 }}>
+        <Panel title="Strategy log" dense foldId="strategy:log">
           <ActorLog lines={lines} />
         </Panel>
       </Box>

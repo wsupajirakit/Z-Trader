@@ -20,6 +20,7 @@ export const RULE_DEFAULTS: {
     readonly exit: Readonly<Record<RuleMode, string>>;
     readonly trade_review: 'off' | 'advise' | 'act';
     readonly trade_review_max_per_day: number;
+    readonly trade_review_ai: boolean;
     readonly day_trend: string;
 } = {
     /** New York time at which a scalp position goes flat; "off" = no time exit (addendum E) */
@@ -50,6 +51,18 @@ export const RULE_DEFAULTS: {
      * and not against the day's, which stays with the entry checks. 0 = no cap a day.
      */
     trade_review_max_per_day: 8,
+    /**
+     * Whether the review uses the AI. Off by default (the owner's choice of 16 Dec 2026); the review
+     * itself stays on (trade_review above) and costs no AI call then:
+     *  - false: only a moment with a measured record of its own is reviewed, and that record
+     *    answers it (a waiting order out of reach is cancelled, addendum T). The moments that only
+     *    an AI can answer (a position near its stop or target, open profit given back, a session
+     *    change ...) are not reviewed: no fixed rule for them beat the bot's own management
+     *    (addendum R), so without the AI there is nothing to answer them with.
+     *  - true: every moment is put to the AI with the bars, the out-of-reach one with its record
+     *    (which answers it when the AI cannot be asked or gives nothing usable).
+     */
+    trade_review_ai: false,
     /**
      * The side of the daily trend (domain/day-trend.ts): "off", or instruments with a lookback in
      * days ("XAUUSD=60") whose intraday breaks are then traded on that side only. On for gold

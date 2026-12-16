@@ -59,7 +59,7 @@ export function ArchiveFilePage() {
         }
       />
       <PageBody>
-        <Panel title={file}>
+        <Panel title={file} foldId="archive:file">
           {q.isPending ? (
             <LoadingState />
           ) : q.isError ? (

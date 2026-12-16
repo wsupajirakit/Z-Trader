@@ -1,4 +1,16 @@
-import { Body, Controller, Get, Logger, Param, ParseIntPipe, Post, Query, Req, Res } from '@nestjs/common';
+import {
+    BadRequestException,
+    Body,
+    Controller,
+    Get,
+    Logger,
+    Param,
+    ParseIntPipe,
+    Post,
+    Query,
+    Req,
+    Res,
+} from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { AccountService } from '../account/account.service';
 import { AuditService } from '../audit/audit.service';
@@ -17,7 +29,7 @@ import { GoldHistoryService } from '../gold/records/gold-history.service';
 import { toHttpError } from '../gold/http/http-errors';
 import type { CtOrder, CtPosition, CtReconcile } from '../trades/ctrader-payloads';
 import { isBuy } from '../trades/ctrader-payloads';
-import { QuotesStreamQuery, TradesQuery } from '../trades/dto/trades.dto';
+import { ORDER_UUID, QuotesStreamQuery, TradesQuery } from '../trades/dto/trades.dto';
 import { TradesService } from '../trades/trades.service';
 import {
     ActivityQuery,
@@ -170,13 +182,20 @@ export class DashboardController {
     /** the trade ledger: every position of every instrument, open and closed, newest first */
     @Get('trades')
     async tradeLedger(@Query() q: TradesQuery) {
-        return this.trades.list(q);
+        return this.trades.list({ ...q, cancelled: q.cancelled === '1' || q.cancelled === 'true' });
     }
 
     /** why a position was opened: the rule, its score, the AI's answer, the sizing, the guards and the settings of that round */
     @Get('trades/:positionId/why')
     async tradeWhy(@Param('positionId', ParseIntPipe) positionId: number) {
         return this.trades.why(positionId);
+    }
+
+    /** why a waiting order was sent and what its trade reviews said: for an order cancelled before it filled */
+    @Get('orders/:uuid/why')
+    async orderWhy(@Param('uuid') uuid: string) {
+        if (!ORDER_UUID.test(uuid)) throw new BadRequestException('invalid order id');
+        return this.trades.orderWhy(uuid);
     }
 
     /**

@@ -11,7 +11,6 @@ import ToggleButton from '@mui/material/ToggleButton';
 import ToggleButtonGroup from '@mui/material/ToggleButtonGroup';
 import Tooltip from '@mui/material/Tooltip';
 import { useQuery } from '@tanstack/react-query';
-import type { ReactNode } from 'react';
 import { dashboardApi } from '../../api/dashboard';
 import { qk } from '../../api/queryKeys';
 import type {
@@ -22,12 +21,18 @@ import type {
   ThinkingLevel,
   TradeReviewMode,
 } from '../../api/types';
+import { FoldGroup } from '../../components/FoldGroup';
 import { LoadingState } from '../../components/States';
 import { aiModelsQuery, settingsQuery } from '../../data/queries';
 import { useAction } from '../../data/useAction';
 import { capsLabel } from '../../theme/theme';
 import { useCan } from '../auth/session';
-import { DECISION_MODES, STRICTNESS, TRADE_REVIEW } from './aiOptions';
+import {
+  DECISION_MODES,
+  REVIEW_AI,
+  STRICTNESS,
+  TRADE_REVIEW,
+} from './aiOptions';
 
 const THINKING: readonly ThinkingLevel[] = ['minimal', 'low', 'medium', 'high'];
 const THINKING_LABEL: Record<ThinkingLevel, string> = {
@@ -55,31 +60,11 @@ const GATES: readonly { id: AiGate; label: string; detail: string }[] = [
   },
 ];
 
-function Section({
-  title,
-  children,
-  hint,
-}: {
-  title: string;
-  children: ReactNode;
-  hint?: ReactNode;
-}) {
-  return (
-    <Box sx={{ mb: 4 }}>
-      <Box
-        sx={{ ...capsLabel, fontSize: 10, color: 'text.secondary', mb: 1.5 }}
-      >
-        {title}
-      </Box>
-      {children}
-      {hint ? (
-        <Box sx={{ color: 'text.secondary', fontSize: 11, mt: 1 }}>{hint}</Box>
-      ) : null}
-    </Box>
-  );
-}
-
-/** decision mode, model, intelligence, strictness, when to ask, and the daily AI quota */
+/**
+ * Decision mode, model, intelligence, strictness, when to ask, the trade review (enabled or
+ * disabled; enabled, "AI review mode" says whether it uses the AI) and the AI quota.
+ * Every group folds away under its title; what is folded is remembered.
+ */
 export function AiSettings() {
   const { data: s } = useQuery(settingsQuery);
   const models = useQuery(aiModelsQuery);
@@ -121,6 +106,34 @@ export function AiSettings() {
   const modeOk = (m: AiMode) =>
     m === 'off' || hasGemini || (m === 'ai_only' && hasClaude);
   const quota = s.ai_calls;
+  // the trade review: enabled or not, and enabled, with or without the AI (without by default)
+  const review = s.trade_review;
+  const reviewOn = !!review && review.mode !== 'off';
+  const reviewAi = review?.ai ? 'with' : 'without';
+  // the cap of a day and what today has used count AI reviews: shown with the AI only (and for a
+  // server from before "AI review mode", which always asks the AI)
+  const reviewCap = review ? (
+    <Box sx={{ display: 'flex', alignItems: 'center', gap: 2, mt: 1.5 }}>
+      <Box className="num" sx={{ fontSize: 12, flex: 1 }}>
+        AI reviews: {review.used_today} / {review.max_per_day || '∞'} today
+      </Box>
+      {canOperate ? (
+        <TextField
+          type="number"
+          label="Reviews / day"
+          defaultValue={review.max_per_day}
+          key={`r${review.max_per_day}`}
+          sx={{ width: 120 }}
+          slotProps={{ htmlInput: { min: 0, max: 1000 } }}
+          onBlur={(e) => {
+            const v = Number(e.target.value);
+            if (Number.isFinite(v) && v !== review.max_per_day)
+              save.mutate({ trade_review_max_per_day: v });
+          }}
+        />
+      ) : null}
+    </Box>
+  ) : null;
 
   return (
     <Box>
@@ -133,7 +146,7 @@ export function AiSettings() {
         </Alert>
       ) : null}
 
-      <Section title="Decision mode">
+      <FoldGroup id="ai:mode" title="Decision mode">
         <Box
           sx={{
             display: 'grid',
@@ -194,9 +207,10 @@ export function AiSettings() {
             );
           })}
         </Box>
-      </Section>
+      </FoldGroup>
 
-      <Section
+      <FoldGroup
+        id="ai:model"
         title="Model"
         hint={
           mode === 'assist' || mode === 'lead'
@@ -248,9 +262,10 @@ export function AiSettings() {
             ];
           })}
         </TextField>
-      </Section>
+      </FoldGroup>
 
-      <Section
+      <FoldGroup
+        id="ai:intelligence"
         title="Intelligence"
         hint="How long the model thinks before answering. Deeper is slower and uses more tokens."
       >
@@ -273,9 +288,10 @@ export function AiSettings() {
             }}
           />
         </Box>
-      </Section>
+      </FoldGroup>
 
-      <Section
+      <FoldGroup
+        id="ai:strictness"
         title="Strictness"
         hint={STRICTNESS.find((x) => x.id === strictness)?.detail}
       >
@@ -296,10 +312,11 @@ export function AiSettings() {
             </ToggleButton>
           ))}
         </ToggleButtonGroup>
-      </Section>
+      </FoldGroup>
 
       {mode === 'assist' || mode === 'lead' ? (
-        <Section
+        <FoldGroup
+          id="ai:gate"
           title="When to ask the AI"
           hint={GATES.find((g) => g.id === s.ai_gate)?.detail}
         >
@@ -320,60 +337,90 @@ export function AiSettings() {
               </ToggleButton>
             ))}
           </ToggleButtonGroup>
-        </Section>
+        </FoldGroup>
       ) : null}
 
-      {s.trade_review ? (
-        <Section
+      {review ? (
+        <FoldGroup
+          id="ai:review"
           title="Trade review"
-          hint={TRADE_REVIEW.find((x) => x.id === s.trade_review?.mode)?.detail}
+          hint={TRADE_REVIEW.find((x) => x.id === review.mode)?.detail}
         >
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+          <ToggleButtonGroup
+            exclusive
+            fullWidth
+            size="small"
+            value={reviewOn ? 'on' : 'off'}
+            disabled={ro}
+            aria-label="Trade review"
+            onChange={(_e, v: 'on' | 'off' | null) => {
+              if (v && (v === 'on') !== reviewOn)
+                save.mutate({ trade_review: v === 'on' ? 'act' : 'off' });
+            }}
+          >
+            <ToggleButton value="off">Disabled</ToggleButton>
+            <ToggleButton value="on">Enabled</ToggleButton>
+          </ToggleButtonGroup>
+          {reviewOn ? (
             <ToggleButtonGroup
               exclusive
+              fullWidth
               size="small"
-              value={s.trade_review.mode}
+              value={review.mode}
               disabled={ro}
-              aria-label="Trade review"
-              sx={{ flex: 1 }}
+              aria-label="What a review answer does"
+              sx={{ mt: 1.5 }}
               onChange={(_e, v: TradeReviewMode | null) => {
-                if (v && v !== s.trade_review?.mode)
-                  save.mutate({ trade_review: v });
+                if (v && v !== review.mode) save.mutate({ trade_review: v });
               }}
             >
-              {TRADE_REVIEW.map((x) => (
-                <ToggleButton key={x.id} value={x.id} sx={{ flex: 1 }}>
+              {TRADE_REVIEW.filter((x) => x.id !== 'off').map((x) => (
+                <ToggleButton key={x.id} value={x.id}>
                   {x.label}
                 </ToggleButton>
               ))}
             </ToggleButtonGroup>
-            <Box
-              className="num"
-              sx={{ fontSize: 12, minWidth: 80, textAlign: 'right' }}
-            >
-              {s.trade_review.used_today} / {s.trade_review.max_per_day || '∞'}{' '}
-              today
-            </Box>
-            {canOperate ? (
-              <TextField
-                type="number"
-                label="Reviews / day"
-                defaultValue={s.trade_review.max_per_day}
-                key={`r${s.trade_review.max_per_day}`}
-                sx={{ width: 120 }}
-                slotProps={{ htmlInput: { min: 0, max: 1000 } }}
-                onBlur={(e) => {
-                  const v = Number(e.target.value);
-                  if (Number.isFinite(v) && v !== s.trade_review?.max_per_day)
-                    save.mutate({ trade_review_max_per_day: v });
-                }}
-              />
-            ) : null}
-          </Box>
-        </Section>
+          ) : null}
+          {reviewOn && review.ai == null ? reviewCap : null}
+        </FoldGroup>
       ) : null}
 
-      <Section
+      {review && reviewOn && review.ai != null ? (
+        <FoldGroup
+          id="ai:review-ai"
+          title="AI review mode"
+          hint={REVIEW_AI.find((x) => x.id === reviewAi)?.detail}
+        >
+          <ToggleButtonGroup
+            exclusive
+            fullWidth
+            size="small"
+            value={reviewAi}
+            disabled={ro}
+            aria-label="AI review mode"
+            onChange={(_e, v: 'without' | 'with' | null) => {
+              if (v && v !== reviewAi)
+                save.mutate({ trade_review_ai: v === 'with' });
+            }}
+          >
+            {REVIEW_AI.map((x) => (
+              <ToggleButton key={x.id} value={x.id}>
+                {x.label}
+              </ToggleButton>
+            ))}
+          </ToggleButtonGroup>
+          {reviewAi === 'with' ? reviewCap : null}
+          {reviewAi === 'with' && !hasGemini ? (
+            <Alert severity="warning" variant="outlined" sx={{ mt: 1.5 }}>
+              The GEMINI_API_KEY is not set on the server, so the AI cannot be
+              asked: only an order out of reach is answered, by its record.
+            </Alert>
+          ) : null}
+        </FoldGroup>
+      ) : null}
+
+      <FoldGroup
+        id="ai:quota"
         title="AI quota"
         hint="Shared by every instrument. Counted per UTC day and per UTC month (0 = unlimited). When either runs out the bot continues with TA only (AI-only mode stops trading) until the next UTC day or month. Reset clears today's count only; the monthly count is kept."
       >
@@ -456,7 +503,7 @@ export function AiSettings() {
             </>
           ) : null}
         </Box>
-      </Section>
+      </FoldGroup>
     </Box>
   );
 }
