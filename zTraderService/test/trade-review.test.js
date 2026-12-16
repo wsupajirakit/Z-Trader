@@ -1545,3 +1545,478 @@ test('a blank line in the environment is not "off": the default stays', () => {
     o.configService = { get: (k, d) => (k === 'GOLD_TRADE_REVIEW' ? 'nonsense' : d) };
     assert.equal(o.reviewState().mode, 'act');
 });
+
+// ---------------------------------------------------------------------------------------------
+// the review limits: the owner's switches, each by itself (17 Dec 2026)
+// ---------------------------------------------------------------------------------------------
+const { outsideWindows, sessionBlockInfo, WINDOW_MODES } = require(path.join(DIST, 'gold/domain/session-gate'));
+
+test('a list setting: "all", "none", a list in any order or case; a name that does not exist is refused', () => {
+    const all = ['a', 'b', 'c'];
+    assert.deepEqual(R.pickNames('all', all), all);
+    assert.deepEqual(R.pickNames(' ALL ', all), all);
+    assert.deepEqual(R.pickNames('none', all), []);
+    assert.deepEqual(R.pickNames('off', all), []);
+    assert.deepEqual(R.pickNames([], all), []);
+    assert.deepEqual(R.pickNames('', all), []);
+    assert.deepEqual(R.pickNames('c, A', all), ['a', 'c'], 'in the order of the names themselves');
+    assert.deepEqual(R.pickNames(['b', 'b'], all), ['b']);
+    assert.equal(R.pickNames('a,z', all), null);
+    assert.equal(R.pickNames(['all', 'a'], all), null, '"all" is not a name in a list');
+    assert.equal(R.storeNames(['a', 'b', 'c'], all), 'all');
+    assert.equal(R.storeNames(['b'], all), 'b');
+    assert.equal(R.storeNames([], all), 'none');
+    assert.equal(R.storeNames([], all, 'off'), 'off');
+    // the defaults as they are stored read back as everything, both answers, and no mode
+    assert.deepEqual(R.pickNames(RULE_DEFAULTS.review_position_moments, R.POSITION_TRIGGERS), [...R.POSITION_TRIGGERS]);
+    assert.deepEqual(R.pickNames(RULE_DEFAULTS.review_order_moments, R.ORDER_TRIGGERS), [...R.ORDER_TRIGGERS]);
+    assert.deepEqual(R.pickNames(RULE_DEFAULTS.review_actions, R.REVIEW_ACTIONS), ['tighten', 'close']);
+    assert.deepEqual(R.pickNames(RULE_DEFAULTS.cancel_at_window_close, WINDOW_MODES), []);
+    assert.equal(RULE_DEFAULTS.review_min_confidence, 0);
+    assert.equal(RULE_DEFAULTS.review_min_stop_gap_r, R.REVIEW_LIMITS.minStopGapR);
+});
+
+test('a moment that is switched off does not fire; the next one that is on does', () => {
+    const wed = utc('2026-01-14T21:30:00');
+    const v = view({ price: at(-0.8), bestR: 0.1, openedAt: wed - 8 * HOUR });
+    assert.equal(R.positionTrigger(v, wed, none).trigger, 'near_stop');
+    assert.equal(R.positionTrigger(v, wed, none, new Set(R.POSITION_TRIGGERS)).trigger, 'near_stop');
+    assert.equal(R.positionTrigger(v, wed, none, new Set(['day_end', 'stalled'])).trigger, 'day_end');
+    assert.equal(R.positionTrigger(v, wed, none, new Set(['stalled'])).trigger, 'stalled');
+    assert.equal(R.positionTrigger(v, wed, none, new Set(['profit_1r'])), null);
+    assert.equal(R.positionTrigger(v, wed, none, new Set()), null);
+    // a waiting order: with and without the AI
+    const far = order({ price: 1.08891, since: NOW - HOUR });
+    assert.equal(R.orderTrigger(far, NOW, none, true, new Set(R.ORDER_TRIGGERS)).trigger, 'out_of_reach');
+    assert.equal(R.orderTrigger(far, NOW, none, false, new Set(['out_of_reach'])).trigger, 'out_of_reach');
+    assert.equal(R.orderTrigger(far, NOW, none, true, new Set(['about_to_fill'])), null);
+    assert.equal(R.orderTrigger(far, NOW, none, false, new Set(['session_change', 'target_first'])), null);
+    assert.equal(R.orderTrigger(far, NOW, none, true, new Set()), null);
+});
+
+test('the room a moved stop keeps can be widened, never narrowed under 0.25R', () => {
+    const v = view({ price: at(1.2), bestR: 1.2, stop: at(0.1) });
+    // 0.6R behind the price: fine at the least gap, refused when the owner asks for a full R
+    assert.equal(R.checkPositionAnswer(v, answer('TIGHTEN', at(0.6))).action, 'TIGHTEN');
+    const refused = R.checkPositionAnswer(v, answer('TIGHTEN', at(0.6)), 1);
+    assert.equal(refused.action, 'HOLD');
+    assert.match(refused.refused, /0\.60R from the price \(minimum 1R\)/);
+    assert.deepEqual(R.checkPositionAnswer(v, answer('TIGHTEN', at(0.15)), 1), { action: 'TIGHTEN', stop: at(0.15), refused: null });
+    // a gap under the review's own minimum, or one that cannot be read, is the minimum
+    for (const gap of [0, 0.1, -3, NaN, undefined]) {
+        const tight = R.checkPositionAnswer(v, answer('TIGHTEN', at(1.0)), gap);
+        assert.match(tight.refused, /minimum 0\.25R/, String(gap));
+        assert.equal(R.checkPositionAnswer(v, answer('TIGHTEN', at(0.9)), gap).action, 'TIGHTEN', String(gap));
+    }
+    // a close is a close whatever the gap
+    assert.equal(R.checkPositionAnswer(v, answer('CLOSE'), 3).action, 'CLOSE');
+});
+
+test('the record of a moment (addendum U): what a fixed answer did, and how often an answer has to be right', () => {
+    const lines = R.momentRecordLines('intraday', 'gave_back');
+    assert.equal(lines[0], '## What 2018-2024 say about this moment (intraday, full replay)');
+    assert.equal(lines[1], '- 38 of 100 trades come to it (1274 in seven years), at +0.35R open on average.');
+    const closeLine = lines.find((l) => l.includes('CLOSE (1271 trades)'));
+    assert.match(closeLine, /-54\.0R over the seven years\. Of the trades it changed it was the better call in 61%; a right call gained 0\.66R and a wrong one cost 1\.16R, so it pays only when it is right more than 64% of the time\./);
+    assert.ok(lines.some((l) => l.includes('TIGHTEN to entry +0.1R (186 trades): +20.1R')));
+    assert.match(lines.at(-1), /^- None of these passed its test\./);
+    // an answer the owner has switched off is left out
+    const noClose = R.momentRecordLines('intraday', 'gave_back', { tighten: true, close: false });
+    assert.equal(noClose.some((l) => l.includes('CLOSE (')), false);
+    assert.equal(noClose.some((l) => l.includes('TIGHTEN to')), true);
+    const noTighten = R.momentRecordLines('intraday', 'gave_back', { tighten: false, close: true });
+    assert.equal(noTighten.some((l) => l.includes('TIGHTEN to')), false);
+    assert.equal(noTighten.some((l) => l.includes('CLOSE (')), true);
+    // too few trades says so and gives no share; an answer that was never possible says that
+    const rare = R.momentRecordLines('swing', 'opposite_signal');
+    assert.ok(rare.some((l) => /CLOSE \(12 trades\): \+0\.9R over the seven years; too few trades to say how often it is right\./.test(l)));
+    assert.ok(rare.some((l) => /TIGHTEN to half of the open profit: never possible at this moment/.test(l)));
+    assert.equal(rare.some((l) => /better call in 100%/.test(l)), false);
+    // a moment or a mode that was not measured has no record
+    assert.deepEqual(R.momentRecordLines('intraday', 'weekend'), []);
+    assert.deepEqual(R.momentRecordLines('intraday', 'day_end'), []);
+    assert.deepEqual(R.momentRecordLines('scalp', 'gave_back'), []);
+    assert.deepEqual(R.momentRecordLines('swing', 'out_of_reach'), []);
+});
+
+test('the record holds together: every moment is a moment of a position, and the break-even share follows from the gain and the loss', () => {
+    assert.deepEqual(Object.keys(R.MOMENT_RECORD).sort(), ['intraday', 'swing']);
+    let answers = 0;
+    for (const [mode, moments] of Object.entries(R.MOMENT_RECORD)) {
+        for (const [trigger, m] of Object.entries(moments)) {
+            assert.ok(R.POSITION_TRIGGERS.includes(trigger), `${mode} ${trigger}`);
+            assert.ok(m.trades > 0 && m.per100 > 0 && m.per100 <= 100, `${mode} ${trigger}`);
+            for (const [name, a] of Object.entries(m.answers)) {
+                const tag = `${mode} ${trigger} ${name}`;
+                assert.ok(['close', 'tight', 'half', 'lock'].includes(name), tag);
+                assert.ok(a.n <= m.trades, tag);
+                if (!a.n) {
+                    assert.equal(a.rightPct, null, tag);
+                    continue;
+                }
+                answers++;
+                assert.ok(a.rightPct >= 0 && a.rightPct <= 100, tag);
+                assert.ok(a.gainR >= 0 && a.lossR >= 0, tag);
+                // the figures are rounded to two places before the share is: one point of slack
+                const needs = (100 * a.lossR) / (a.gainR + a.lossR);
+                assert.ok(Math.abs(needs - a.needsPct) <= 1.5, `${tag}: ${needs.toFixed(1)} against ${a.needsPct}`);
+            }
+        }
+    }
+    assert.equal(answers, 16, 'sixteen of the twenty comparisons changed a trade; half and lock were never possible at the other-side moment');
+});
+
+test('the question quotes the record of its own moment, and says what the owner lets a review do', async () => {
+    const reply = { action: 'HOLD', stop: null, confidence: 6, reason: 'the trend is intact' };
+    // no limits given: both answers, the least gap, and the record of +1R on an intraday trade
+    const plain = gemini(reply);
+    await plain.svc.review(ASK, null, CTX);
+    const q = plain.sent[0];
+    assert.match(q.contents, /## What 2018-2024 say about this moment \(intraday, full replay\)\n- 43 of 100 trades come to it/);
+    assert.match(q.contents, /TIGHTEN to half of the open profit \(1375 trades\): -4\.5R over the seven years/);
+    assert.ok(q.contents.indexOf('## What 2018-2024 say') < q.contents.indexOf('## The open position'), 'right after the trigger');
+    assert.match(q.config.systemInstruction, /none of the 20 beat leaving the trade alone in both the training and the validation years/);
+    // close switched off, a stop at least half an R away
+    const noClose = gemini(reply);
+    await noClose.svc.review({ ...ASK, limits: { tighten: true, close: false, minStopGapR: 0.5 } }, null, CTX);
+    const a = noClose.sent[0];
+    assert.deepEqual(a.config.responseJsonSchema.properties.action.enum, ['HOLD', 'TIGHTEN']);
+    assert.match(a.config.systemInstruction, /at least 0\.5R from the current price\. A stop closer than that is refused\./);
+    assert.match(a.config.systemInstruction, /- CLOSE is switched off by the owner of the account: do not answer it\./);
+    assert.doesNotMatch(a.config.systemInstruction, /prefer TIGHTEN behind structure over CLOSE/);
+    assert.match(a.contents, /Decide: HOLD or TIGHTEN \(with the new stop\)\.$/);
+    // tighten switched off: the record leaves the tightening answers out as well
+    const noTighten = gemini(reply);
+    await noTighten.svc.review({ ...ASK, trigger: 'gave_back', limits: { tighten: false, close: true, minStopGapR: 0.25 } }, null, CTX);
+    const b = noTighten.sent[0];
+    assert.deepEqual(b.config.responseJsonSchema.properties.action.enum, ['HOLD', 'CLOSE']);
+    assert.match(b.config.systemInstruction, /- TIGHTEN is switched off by the owner of the account: do not answer it\./);
+    assert.match(b.contents, /CLOSE \(1271 trades\)/);
+    assert.doesNotMatch(b.contents, /TIGHTEN to/);
+    assert.match(b.contents, /Decide: HOLD or CLOSE\.$/);
+    // a moment that was not measured, and a waiting order, carry no record
+    const weekend = gemini(reply);
+    await weekend.svc.review({ ...ASK, trigger: 'weekend' }, null, CTX);
+    assert.doesNotMatch(weekend.sent[0].contents, /What 2018-2024 say about this moment/);
+    const waitingOrder = gemini({ action: 'KEEP', stop: null, confidence: 6, reason: 'r' });
+    await waitingOrder.svc.review({ ...ASK, kind: 'order', mode: 'swing', trigger: 'gave_back', openR: null, bestR: null, lots: null }, null, CTX);
+    assert.doesNotMatch(waitingOrder.sent[0].contents, /What 2018-2024 say about this moment/);
+    assert.deepEqual(waitingOrder.sent[0].config.responseJsonSchema.properties.action.enum, ['KEEP', 'CANCEL']);
+});
+
+test('review moments of a position: only the moments switched on are asked; the lock at +1R goes in all the same', async (t) => {
+    const only = bot(t, { positions: [pos()], orders: [ord()], price: at(1.03), reply: tighten(0.53), settings: { GOLD_REVIEW_POSITION_MOMENTS: 'near_stop' } });
+    await only.run();
+    assert.equal(only.calls.asked.length, 0, '+1R is switched off');
+    assert.deepEqual(only.calls.amended, [[POS_ID, at(0.1), TARGET]], 'the fixed lock is no review');
+    assert.deepEqual(only.calls.reviews, []);
+    const near = bot(t, { positions: [pos()], orders: [ord()], price: at(-0.72), reply: hold, settings: { GOLD_REVIEW_POSITION_MOMENTS: 'near_stop' } });
+    await near.run();
+    assert.equal(near.calls.asked[0].trigger, 'near_stop');
+    // none: an open position is never put to the AI
+    for (const price of [at(1.03), at(-0.72)]) {
+        const off = bot(t, { positions: [pos()], orders: [ord()], price, reply: close, settings: { GOLD_REVIEW_POSITION_MOMENTS: 'none' } });
+        await off.run();
+        assert.equal(off.calls.asked.length, 0);
+        assert.deepEqual(off.calls.closed, []);
+    }
+    // the rule proposing the other side is a moment like the others
+    const quiet = bot(t, { positions: [pos()], orders: [ord()], reply: hold, settings: { GOLD_REVIEW_POSITION_MOMENTS: 'near_stop,profit_1r' } });
+    quiet.o.noteRuleSide('intraday', EUR, { order_type: 'SELL_STOP', playbook_ref: 'intraday #2' });
+    await quiet.run();
+    assert.equal(quiet.calls.asked.length, 0);
+    const loud = bot(t, { positions: [pos()], orders: [ord()], reply: hold, settings: { GOLD_REVIEW_POSITION_MOMENTS: 'opposite_signal' } });
+    loud.o.noteRuleSide('intraday', EUR, { order_type: 'SELL_STOP', playbook_ref: 'intraday #2' });
+    await loud.run();
+    assert.equal(loud.calls.asked[0].trigger, 'opposite_signal');
+    // a value that cannot be read is the default: every moment
+    const odd = bot(t, { positions: [pos()], orders: [ord()], price: at(1.03), reply: hold, settings: { GOLD_REVIEW_POSITION_MOMENTS: 'sometimes' } });
+    await odd.run();
+    assert.equal(odd.calls.asked[0].trigger, 'profit_1r');
+});
+
+test('what a review may do: an answer that is switched off is not offered, and is not applied when it comes anyway', async (t) => {
+    // close switched off, and the AI closes all the same
+    const a = bot(t, { positions: [pos()], orders: [ord()], price: at(-0.72), reply: close, settings: { GOLD_REVIEW_ACTIONS: 'tighten' } });
+    await a.run();
+    assert.deepEqual(a.calls.asked[0].limits, { tighten: true, close: false, minStopGapR: 0.25 });
+    assert.deepEqual(a.calls.closed, []);
+    assert.deepEqual(a.calls.marked, [], 'the order is not marked as closed by a review');
+    assert.equal(a.calls.reviews[0].action, 'CLOSE');
+    assert.equal(a.calls.reviews[0].applied, false);
+    assert.equal(a.calls.reviews[0].note, 'a review may not close a position (the review limits): recorded only');
+    assert.equal(a.o.posMgr.has(POS_ID), true, 'the position is still managed');
+    // tighten switched off, and the AI tightens
+    const b = bot(t, { positions: [pos()], orders: [ord()], price: at(1.03), reply: tighten(0.53), settings: { GOLD_REVIEW_ACTIONS: 'close' } });
+    await b.run();
+    assert.deepEqual(b.calls.asked[0].limits, { tighten: false, close: true, minStopGapR: 0.25 });
+    assert.deepEqual(b.calls.amended, [[POS_ID, at(0.1), TARGET]], 'the fixed lock only');
+    assert.equal(b.calls.reviews[0].action, 'TIGHTEN');
+    assert.equal(b.calls.reviews[0].applied, false);
+    assert.equal(b.calls.reviews[0].note, 'a review may not tighten a stop (the review limits): recorded only');
+    // what is still allowed is applied as before
+    const c = bot(t, { positions: [pos()], orders: [ord()], price: at(-0.72), reply: close, settings: { GOLD_REVIEW_ACTIONS: 'close' } });
+    await c.run();
+    assert.deepEqual(c.calls.closed, [{ id: POS_ID, volume: 6900000 }]);
+    assert.equal(c.calls.reviews[0].applied, true);
+    // neither: there is nothing a review of a position could do, so nothing is asked (and no AI call is spent)
+    const d = bot(t, { positions: [pos()], orders: [ord()], price: at(-0.72), reply: close, settings: { GOLD_REVIEW_ACTIONS: 'none' } });
+    await d.run();
+    assert.equal(d.calls.asked.length, 0);
+    assert.deepEqual(d.calls.closed, []);
+    assert.deepEqual(d.calls.reviews, []);
+    // the default: both
+    const e = bot(t, { positions: [pos()], orders: [ord()], price: at(-0.72), reply: hold });
+    await e.run();
+    assert.deepEqual(e.calls.asked[0].limits, { tighten: true, close: true, minStopGapR: 0.25 });
+});
+
+test('the minimum confidence: an AI answer under it is recorded and changes nothing; the record of an order is not held back', async (t) => {
+    // a position: TIGHTEN at 8/10 against a minimum of 9
+    const low = bot(t, { positions: [pos()], orders: [ord()], price: at(1.03), reply: tighten(0.53), settings: { GOLD_REVIEW_MIN_CONFIDENCE: '9' } });
+    await low.run();
+    assert.equal(low.calls.asked.length, 1);
+    assert.deepEqual(low.calls.amended, [[POS_ID, at(0.1), TARGET]], 'the fixed lock only');
+    assert.equal(low.calls.reviews[0].action, 'TIGHTEN');
+    assert.equal(low.calls.reviews[0].applied, false);
+    assert.equal(low.calls.reviews[0].note, "the AI's confidence 8/10 is under the minimum of 9 (the review limits): recorded only");
+    await low.run({ now: NOW + 60_000 });
+    assert.equal(low.calls.asked.length, 1, 'the moment was asked: it is not asked again');
+    // at the minimum it is applied
+    const enough = bot(t, { positions: [pos()], orders: [ord()], price: at(1.03), reply: tighten(0.53), settings: { GOLD_REVIEW_MIN_CONFIDENCE: '8' } });
+    await enough.run();
+    assert.deepEqual(enough.calls.amended, [[POS_ID, at(0.1), TARGET], [POS_ID, at(0.53), TARGET]]);
+    assert.equal(enough.calls.reviews[0].applied, true);
+    // a close under the minimum
+    const shut = bot(t, { positions: [pos()], orders: [ord()], price: at(-0.72), reply: close, settings: { GOLD_REVIEW_MIN_CONFIDENCE: '10' } });
+    await shut.run();
+    assert.deepEqual(shut.calls.closed, []);
+    assert.match(shut.calls.reviews[0].note, /confidence 8\/10 is under the minimum of 10/);
+    // a HOLD needs no confidence: nothing to hold back, nothing noted
+    const held = bot(t, { positions: [pos()], orders: [ord()], price: at(-0.72), reply: hold, settings: { GOLD_REVIEW_MIN_CONFIDENCE: '10' } });
+    await held.run();
+    assert.equal(held.calls.reviews[0].note, null);
+    // a waiting order: the AI's CANCEL at 7/10 against a minimum of 8 leaves the order working
+    const order8 = bot(t, { waiting: [waiting(11, SWING)], docs: { [SWING]: DOC }, price: 1.09, reply: cancel, settings: { GOLD_REVIEW_MIN_CONFIDENCE: '8' } });
+    setup(order8.o, NOW - 7 * HOUR);
+    await order8.run();
+    assert.equal(order8.calls.asked.length, 1);
+    assert.deepEqual(order8.calls.cancelled, []);
+    assert.equal(order8.calls.reviews[0].action, 'CANCEL');
+    assert.equal(order8.calls.reviews[0].applied, false);
+    assert.match(order8.calls.reviews[0].note, /confidence 7\/10 is under the minimum of 8/);
+    const order7 = bot(t, { waiting: [waiting(11, SWING)], docs: { [SWING]: DOC }, price: 1.09, reply: cancel, settings: { GOLD_REVIEW_MIN_CONFIDENCE: '7' } });
+    setup(order7.o, NOW - 7 * HOUR);
+    await order7.run();
+    assert.deepEqual(order7.calls.cancelled, [11]);
+    // without the AI the measured record answers, and it has no confidence to fall short
+    const record = bot(t, { waiting: [waiting(11, SWING)], docs: { [SWING]: DOC }, price: 1.0885, ai: 'false', settings: { GOLD_REVIEW_MIN_CONFIDENCE: '10' } });
+    setup(record.o, NOW - 2 * HOUR);
+    await record.run();
+    assert.deepEqual(record.calls.cancelled, [11]);
+    assert.equal(record.calls.reviews[0].by, 'record');
+    assert.equal(record.calls.reviews[0].applied, true);
+});
+
+test('the room of a moved stop: a tightened stop keeps the room the owner asks for', async (t) => {
+    // at +1.03R a stop at +0.53R is half an R behind the price
+    const wide = bot(t, { positions: [pos()], orders: [ord()], price: at(1.03), reply: tighten(0.53), settings: { GOLD_REVIEW_MIN_STOP_GAP_R: '0.75' } });
+    await wide.run();
+    assert.equal(wide.calls.asked[0].limits.minStopGapR, 0.75, 'the question says so');
+    assert.deepEqual(wide.calls.amended, [[POS_ID, at(0.1), TARGET]], 'the fixed lock only');
+    assert.equal(wide.calls.reviews[0].action, 'HOLD');
+    assert.match(wide.calls.reviews[0].note, /the proposed stop is 0\.50R from the price \(minimum 0\.75R\)/);
+    const fits = bot(t, { positions: [pos()], orders: [ord()], price: at(1.03), reply: tighten(0.53), settings: { GOLD_REVIEW_MIN_STOP_GAP_R: '0.5' } });
+    await fits.run();
+    assert.deepEqual(fits.calls.amended, [[POS_ID, at(0.1), TARGET], [POS_ID, at(0.53), TARGET]]);
+    // a value outside 0.25 to 3, or one that cannot be read, is brought back into it
+    for (const [raw, gap] of [['0.01', 0.25], ['9', 3], ['-1', 0.25], ['wide', 0.25], ['', 0.25]]) {
+        const o = bot(t, { settings: { GOLD_REVIEW_MIN_STOP_GAP_R: raw } }).o;
+        assert.equal(o.reviewOptions().min_stop_gap_r, gap, JSON.stringify(raw));
+    }
+});
+
+test('review moments of a waiting order: a moment of a waiting order that is switched off is left alone, with and without the AI', async (t) => {
+    // without the AI: out of reach is the one moment the record answers; switched off, the order stays
+    const off = bot(t, { waiting: [waiting(11, SWING)], docs: { [SWING]: DOC }, price: 1.0885, ai: 'false', settings: { GOLD_REVIEW_ORDER_MOMENTS: 'session_change,about_to_fill,target_first' } });
+    setup(off.o, NOW - 2 * HOUR);
+    await off.run();
+    assert.deepEqual(off.calls.cancelled, []);
+    assert.deepEqual(off.calls.reviews, []);
+    const on = bot(t, { waiting: [waiting(11, SWING)], docs: { [SWING]: DOC }, price: 1.0885, ai: 'false', settings: { GOLD_REVIEW_ORDER_MOMENTS: 'out_of_reach' } });
+    setup(on.o, NOW - 2 * HOUR);
+    await on.run();
+    assert.deepEqual(on.calls.cancelled, [11]);
+    // with the AI: the session change is not asked when it is switched off
+    const quiet = bot(t, { waiting: [waiting(11, SWING)], docs: { [SWING]: DOC }, price: 1.09, reply: cancel, settings: { GOLD_REVIEW_ORDER_MOMENTS: 'out_of_reach' } });
+    setup(quiet.o, NOW - 7 * HOUR);
+    await quiet.run();
+    assert.equal(quiet.calls.asked.length, 0);
+    assert.deepEqual(quiet.calls.cancelled, []);
+    const none = bot(t, { waiting: [waiting(11, SWING)], docs: { [SWING]: DOC }, price: 1.0885, ai: 'false', settings: { GOLD_REVIEW_ORDER_MOMENTS: 'none' } });
+    setup(none.o, NOW - 2 * HOUR);
+    await none.run();
+    assert.deepEqual(none.calls.cancelled, []);
+});
+
+test('the review limits are set from the dashboard, each by itself; what cannot be read is refused and nothing changes', () => {
+    const o = settingsBot();
+    const logged = [];
+    o.logger = { log: (m) => logged.push(m), warn() {}, error() {}, debug() {} };
+    const DEFAULTS = {
+        position_moments: [...R.POSITION_TRIGGERS],
+        order_moments: [...R.ORDER_TRIGGERS],
+        actions: ['tighten', 'close'],
+        min_confidence: 0,
+        min_stop_gap_r: 0.25,
+    };
+    assert.deepEqual(o.reviewOptions(), DEFAULTS);
+    assert.deepEqual(o.cancelAtCloseModes(), []);
+    // one at a time: the others stay
+    o.setSettings({ review_actions: ['tighten'] });
+    assert.deepEqual(o.reviewOptions(), { ...DEFAULTS, actions: ['tighten'] });
+    assert.equal(o.overrides.get('GOLD_REVIEW_ACTIONS'), 'tighten');
+    assert.match(logged.at(-1), / · limits: a review may only tighten a position$/);
+    o.setSettings({ review_min_confidence: 7 });
+    assert.deepEqual(o.reviewOptions(), { ...DEFAULTS, actions: ['tighten'], min_confidence: 7 });
+    assert.match(logged.at(-1), / · limits: a review may only tighten a position; an AI answer is applied from confidence 7\/10$/);
+    o.setSettings({ review_min_stop_gap_r: 0.5, review_position_moments: 'gave_back, near_stop', review_order_moments: [] });
+    assert.deepEqual(o.reviewOptions(), {
+        position_moments: ['near_stop', 'gave_back'],
+        order_moments: [],
+        actions: ['tighten'],
+        min_confidence: 7,
+        min_stop_gap_r: 0.5,
+    });
+    assert.equal(o.overrides.get('GOLD_REVIEW_POSITION_MOMENTS'), 'near_stop,gave_back');
+    assert.equal(o.overrides.get('GOLD_REVIEW_ORDER_MOMENTS'), 'none');
+    assert.match(logged.at(-1), /moments of a position reviewed: near_stop, gave_back; moments of a waiting order reviewed: none; a review may only tighten a position; an AI answer is applied from confidence 7\/10; a stop moved by a review stays 0\.5R from the price$/);
+    // back to everything
+    o.setSettings({ review_actions: 'all', review_position_moments: 'all', review_order_moments: [...R.ORDER_TRIGGERS], review_min_confidence: 0, review_min_stop_gap_r: 0.25 });
+    assert.deepEqual(o.reviewOptions(), DEFAULTS);
+    assert.equal(o.overrides.get('GOLD_REVIEW_ORDER_MOMENTS'), 'all');
+    assert.doesNotMatch(logged.at(-1), /limits:/, 'at the defaults the log line is the one it always was');
+    o.setSettings({ review_actions: [] });
+    assert.deepEqual(o.reviewOptions().actions, []);
+    assert.match(logged.at(-1), /a review may neither tighten nor close a position \(positions are not reviewed\)$/);
+    o.setSettings({ review_actions: 'all' });
+    // refused, and nothing of the request is kept
+    const before = JSON.stringify([...o.overrides]);
+    for (const [body, said] of [
+        [{ review_actions: ['widen'] }, /review_actions must be a list of: tighten, close/],
+        [{ review_position_moments: 'near_stop,out_of_reach' }, /review_position_moments must be a list of: near_stop, weekend/],
+        [{ review_order_moments: ['profit_1r'] }, /review_order_moments must be a list of: target_first, out_of_reach/],
+        [{ review_min_confidence: 11 }, /review_min_confidence must be a number 0–10/],
+        [{ review_min_confidence: -1 }, /review_min_confidence must be a number 0–10/],
+        [{ review_min_stop_gap_r: 0.1 }, /review_min_stop_gap_r must be a number 0\.25–3/],
+        [{ review_min_stop_gap_r: 3.5 }, /review_min_stop_gap_r must be a number 0\.25–3/],
+        [{ review_min_confidence: 5, review_actions: ['close', 'sell'] }, /review_actions must be/],
+        [{ cancel_at_window_close: ['swing'] }, /cancel_at_window_close must be a list of: scalp, intraday \(or "all", "off"\)/],
+    ]) {
+        assert.throws(() => o.setSettings(body), said);
+        assert.equal(JSON.stringify([...o.overrides]), before, JSON.stringify(body));
+    }
+    // the window close: off by default, a mode or both
+    o.setSettings({ cancel_at_window_close: 'intraday' });
+    assert.deepEqual(o.cancelAtCloseModes(), ['intraday']);
+    o.setSettings({ cancel_at_window_close: ['intraday', 'scalp'] });
+    assert.deepEqual(o.cancelAtCloseModes(), ['scalp', 'intraday']);
+    assert.equal(o.overrides.get('GOLD_CANCEL_AT_WINDOW_CLOSE'), 'all');
+    o.setSettings({ cancel_at_window_close: 'off' });
+    assert.deepEqual(o.cancelAtCloseModes(), []);
+    assert.equal(o.overrides.get('GOLD_CANCEL_AT_WINDOW_CLOSE'), 'off');
+    // a saved value that is blank or cannot be read is the default
+    const KEYS = ['GOLD_REVIEW_POSITION_MOMENTS', 'GOLD_REVIEW_ORDER_MOMENTS', 'GOLD_REVIEW_ACTIONS', 'GOLD_REVIEW_MIN_CONFIDENCE', 'GOLD_REVIEW_MIN_STOP_GAP_R', 'GOLD_CANCEL_AT_WINDOW_CLOSE'];
+    for (const v of ['', '  ', 'sometimes']) {
+        o.overrides = new Map(KEYS.map((k) => [k, v]));
+        assert.deepEqual(o.reviewOptions(), DEFAULTS, JSON.stringify(v));
+        assert.deepEqual(o.cancelAtCloseModes(), [], JSON.stringify(v));
+    }
+    // these are settings of the web app: a line in the environment is not read for them
+    o.overrides = new Map();
+    const env = { GOLD_REVIEW_POSITION_MOMENTS: 'none', GOLD_REVIEW_ORDER_MOMENTS: 'none', GOLD_REVIEW_ACTIONS: 'close', GOLD_REVIEW_MIN_CONFIDENCE: '9', GOLD_REVIEW_MIN_STOP_GAP_R: '2', GOLD_CANCEL_AT_WINDOW_CLOSE: 'intraday' };
+    o.configService = { get: (k, d) => env[k] ?? d };
+    assert.deepEqual(o.reviewOptions(), DEFAULTS);
+    assert.deepEqual(o.cancelAtCloseModes(), []);
+    const example = require('fs').readFileSync(path.join(__dirname, '..', '.env.example'), 'utf8');
+    for (const k of KEYS) assert.equal(example.includes(k), false, `${k} is not an environment setting`);
+});
+
+test('outside the windows of a mode: scalp and intraday have windows, a news blackout is not the end of one', () => {
+    const spec = { blackouts: [{ from: 500, to: 520, label_th: 'news' }], fridayCutoff: 600, scalpWindows: [[480, 600], [780, 900]], intradayWindow: [150, 420] };
+    assert.deepEqual([...WINDOW_MODES], ['scalp', 'intraday']);
+    assert.equal(outsideWindows('intraday', spec, 149), true);
+    assert.equal(outsideWindows('intraday', spec, 150), false);
+    assert.equal(outsideWindows('intraday', spec, 419), false);
+    assert.equal(outsideWindows('intraday', spec, 420), true, 'the end of a window is outside it');
+    assert.equal(outsideWindows('scalp', spec, 479), true);
+    assert.equal(outsideWindows('scalp', spec, 599), false);
+    assert.equal(outsideWindows('scalp', spec, 700), true, 'between two windows');
+    assert.equal(outsideWindows('scalp', spec, 800), false);
+    // in a blackout inside the window no new trade is opened, yet the window is open
+    assert.equal(sessionBlockInfo('scalp', spec, 510, 3).kind, 'news');
+    assert.equal(outsideWindows('scalp', spec, 510), false);
+    // several intraday sessions selected
+    const two = { ...spec, intradayWindows: [[150, 420], [540, 720]] };
+    assert.equal(outsideWindows('intraday', two, 500), true);
+    assert.equal(outsideWindows('intraday', two, 600), false);
+    // swing and position trade in any session
+    for (const mode of ['swing', 'position', '']) assert.equal(outsideWindows(mode, spec, 0), false, mode);
+});
+
+test('when a window closes: the waiting orders of a mode are cancelled once its window has closed, and only then', async (t) => {
+    // EURUSD intraday trades London open, 02:30 to 07:00 New York; NOW is 07:00 on a Wednesday
+    const stop = () => waiting(31, 'gold-intraday-brk', { limitPrice: undefined, stopPrice: 1.09691 });
+    const others = () => [
+        waiting(32, 'gold-swing-aaa'),
+        waiting(33, 'manual-intraday'),
+        waiting(34, ''),
+        waiting(35, 'gold-scalp-x', { limitPrice: undefined, stopPrice: 1.097 }),
+    ];
+    const doc = { 'gold-swing-aaa': DOC };
+    // the default: a window stops new orders only
+    const dflt = bot(t, { waiting: [stop()], price: 1.097 });
+    await dflt.run();
+    assert.deepEqual(dflt.calls.cancelled, []);
+    // switched on for intraday: a minute before the close nothing happens
+    const b = bot(t, { waiting: [stop(), ...others()], docs: doc, price: 1.097, settings: { GOLD_CANCEL_AT_WINDOW_CLOSE: 'intraday' } });
+    await b.run({ now: NOW - 60_000 });
+    assert.deepEqual(b.calls.cancelled, []);
+    // at the close the intraday order goes, with its reason on the record; nothing else is touched
+    await b.run({ now: NOW });
+    assert.deepEqual(b.calls.cancelled, [31]);
+    assert.deepEqual(b.calls.status, [
+        {
+            uuid: 'gold-intraday-brk',
+            status: 'CANCELLED',
+            details: { cancelReason: 'the intraday window has closed, and an order of that window is not left to fill outside it', cancelledAt: new Date(NOW) },
+        },
+    ]);
+    assert.ok(b.calls.said.some((x) => x.mode === 'EURUSD/intraday' && /^cancelled the waiting SELL order @ 1\.09691: the intraday window has closed/.test(x.message)));
+    assert.equal(b.calls.asked.length, 0, 'no AI call');
+    await b.run({ now: NOW + 60_000 });
+    assert.deepEqual(b.calls.cancelled, [31], 'once');
+    // an open position of that mode is left alone
+    const held = bot(t, { positions: [pos()], orders: [ord()], waiting: [stop()], price: at(0.2), ai: 'false', settings: { GOLD_CANCEL_AT_WINDOW_CLOSE: 'intraday' } });
+    await held.run();
+    assert.deepEqual(held.calls.cancelled, [31]);
+    assert.deepEqual(held.calls.closed, []);
+    assert.deepEqual(held.calls.amended, []);
+    // scalp named too: its window on EURUSD decides for the scalp order
+    const scalpSpec = EUR.session;
+    const min = 7 * 60;
+    const both = bot(t, { waiting: [stop(), ...others()], docs: doc, price: 1.097, settings: { GOLD_CANCEL_AT_WINDOW_CLOSE: 'scalp,intraday' } });
+    await both.run();
+    assert.deepEqual(both.calls.cancelled, outsideWindows('scalp', scalpSpec, min) ? [31, 35] : [31]);
+    // another selected session that is open keeps the order: New York open runs 09:00 to 12:00
+    const ny = bot(t, { waiting: [stop()], price: 1.097, settings: { GOLD_CANCEL_AT_WINDOW_CLOSE: 'intraday', GOLD_INTRADAY_SESSIONS: 'london,new-york-open' } });
+    await ny.run({ now: NOW + 2.5 * HOUR });
+    assert.deepEqual(ny.calls.cancelled, [], '09:30 New York is inside the New York open');
+    await ny.run({ now: NOW + 30 * 60_000 });
+    assert.deepEqual(ny.calls.cancelled, [31], '07:30 New York is between the two');
+    // a broker that cannot be read: nothing is cancelled
+    const blind = bot(t, { waiting: [stop()], price: 1.097, settings: { GOLD_CANCEL_AT_WINDOW_CLOSE: 'intraday' } });
+    blind.o.ctraderService.getPositions = async () => null;
+    await blind.run();
+    assert.deepEqual(blind.calls.cancelled, []);
+});

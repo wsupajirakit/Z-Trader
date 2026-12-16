@@ -11,6 +11,7 @@ import type { GoldMode } from '../../api/types';
 import { capsLabel } from '../../theme/theme';
 import { DayTrend } from './DayTrend';
 import { IntradaySessions } from './IntradaySessions';
+import { WindowClose } from './WindowClose';
 import type { LoopControl } from './useLoopControl';
 
 const MODES: readonly GoldMode[] = ['scalp', 'intraday', 'swing', 'position'];
@@ -118,6 +119,7 @@ export function LoopSettings({ loop }: { loop: LoopControl }) {
           onChange={loop.setSessions}
         />
       ) : null}
+      <WindowClose modes={shownModes} />
       {shownModes.includes('intraday') ? (
         <DayTrend instruments={shownInsts} />
       ) : null}

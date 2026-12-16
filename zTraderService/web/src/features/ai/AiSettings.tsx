@@ -33,6 +33,7 @@ import {
   STRICTNESS,
   TRADE_REVIEW,
 } from './aiOptions';
+import { ReviewLimits, ReviewMoments } from './ReviewLimits';
 
 const THINKING: readonly ThinkingLevel[] = ['minimal', 'low', 'medium', 'high'];
 const THINKING_LABEL: Record<ThinkingLevel, string> = {
@@ -62,8 +63,9 @@ const GATES: readonly { id: AiGate; label: string; detail: string }[] = [
 
 /**
  * Decision mode, model, intelligence, strictness, when to ask, the trade review (enabled or
- * disabled; enabled, "AI review mode" says whether it uses the AI) and the AI quota.
- * Every group folds away under its title; what is folded is remembered.
+ * disabled; enabled, "AI review mode" says whether it uses the AI, "Review moments" which
+ * moments are looked at and, with the AI, "Review limits" what its answer may do) and the AI
+ * quota. Every group folds away under its title; what is folded is remembered.
  */
 export function AiSettings() {
   const { data: s } = useQuery(settingsQuery);
@@ -416,6 +418,39 @@ export function AiSettings() {
               asked: only an order out of reach is answered, by its record.
             </Alert>
           ) : null}
+        </FoldGroup>
+      ) : null}
+
+      {review && reviewOn && s.review_options ? (
+        <FoldGroup
+          id="ai:review-moments"
+          title="Review moments"
+          hint="What is looked at again, one switch a moment; a moment that is off is never reviewed. Each moment of a trade is reviewed once. One fixed answer at one moment was replayed 20 times over 2018–2024: none beat leaving the trade alone in both the training and the validation years, and none was shown to be harmful. The figures say how often an answer has to be right, which is what the AI is told when it is asked. Saved at once; set here only."
+        >
+          <ReviewMoments
+            options={s.review_options}
+            withAi={!!review.ai}
+            disabled={ro}
+            onSave={(body) => {
+              save.mutate(body);
+            }}
+          />
+        </FoldGroup>
+      ) : null}
+
+      {review && reviewOn && review.ai && s.review_options ? (
+        <FoldGroup
+          id="ai:review-limits"
+          title="Review limits"
+          hint="Limits on what an answer of the AI may do. An answer can only take risk off; these make it more careful still. The lock at +1R and the trail from +1.5R are not reviews and are not limited by this. Unmeasured: what these limits do to the result is not known. Saved at once; set here only."
+        >
+          <ReviewLimits
+            options={s.review_options}
+            disabled={ro}
+            onSave={(body) => {
+              save.mutate(body);
+            }}
+          />
         </FoldGroup>
       ) : null}
 

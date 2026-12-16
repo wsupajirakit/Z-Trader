@@ -17,7 +17,7 @@ import {
 } from '../domain/instruments';
 import { LONDON, type IntradaySession } from '../domain/intraday-sessions';
 import { marketStatus } from '../domain/market-hours';
-import type { ReviewAnswer } from '../domain/trade-review';
+import { REVIEW_LIMITS, momentRecordLines, type ReviewAnswer } from '../domain/trade-review';
 import { intradayHours } from '../domain/session-gate';
 import { demoContext } from '../../common/demo/demo-context';
 import { errorMessage } from '../../common/utils/errors';
@@ -220,18 +220,35 @@ export interface ReviewAsk {
     why: string;
     /** every other open position and waiting order on the account, one line each */
     others: string[];
+    /**
+     * The owner's limits on a review of a position: which answers it may give besides HOLD, and how
+     * far a tightened stop must stay from the price, in R. Left out = both answers, the least gap.
+     */
+    limits?: ReviewLimits;
+}
+
+export interface ReviewLimits {
+    tighten: boolean;
+    close: boolean;
+    minStopGapR: number;
 }
 
 const POSITION_ACTIONS = ['HOLD', 'TIGHTEN', 'CLOSE'] as const;
 const ORDER_ACTIONS = ['KEEP', 'CANCEL'] as const;
 
-const reviewSchema = (kind: ReviewAsk['kind']) =>
+/** the answers a review of a position may give under the owner's limits */
+const positionActions = (limits?: ReviewLimits): string[] =>
+    POSITION_ACTIONS.filter(
+        (a) => a === 'HOLD' || (a === 'TIGHTEN' ? limits?.tighten !== false : limits?.close !== false),
+    );
+
+const reviewSchema = (kind: ReviewAsk['kind'], limits?: ReviewLimits) =>
     ({
         type: 'object',
         properties: {
             action: {
                 type: 'string',
-                enum: kind === 'position' ? [...POSITION_ACTIONS] : [...ORDER_ACTIONS],
+                enum: kind === 'position' ? positionActions(limits) : [...ORDER_ACTIONS],
                 description:
                     kind === 'position'
                         ? 'HOLD=leave the stop and the target as they are, TIGHTEN=move the stop closer to the price (give the new stop), CLOSE=close the position at market now'
@@ -784,7 +801,7 @@ export class GoldGeminiService {
         let systemInstruction: string;
         let prompt: string;
         try {
-            systemInstruction = this.reviewSystemInstruction(profile, ask.kind);
+            systemInstruction = this.reviewSystemInstruction(profile, ask.kind, ask.limits);
             prompt = this.buildReviewPrompt(ask, series, { profile, news: ctx?.news ?? [] }, now);
         } catch (e: any) {
             this.logger.error(
@@ -806,7 +823,7 @@ export class GoldGeminiService {
                         topP: cfg.top_p,
                         maxOutputTokens: cfg.max_tokens,
                         responseMimeType: 'application/json',
-                        responseJsonSchema: reviewSchema(ask.kind),
+                        responseJsonSchema: reviewSchema(ask.kind, ask.limits),
                         thinkingConfig: { thinkingLevel: this.thinkingLevel(cfg.thinking_level) },
                         abortSignal: abort.signal,
                     },
@@ -841,7 +858,10 @@ export class GoldGeminiService {
     }
 
     /** the reviewer's standing instructions: what it may do, what nine years of replay say, when to act */
-    reviewSystemInstruction(profile: InstrumentProfile, kind: ReviewAsk['kind']): string {
+    reviewSystemInstruction(profile: InstrumentProfile, kind: ReviewAsk['kind'], limits?: ReviewLimits): string {
+        const gap = Math.max(REVIEW_LIMITS.minStopGapR, limits?.minStopGapR ?? 0);
+        const tighten = limits?.tighten !== false;
+        const close = limits?.close !== false;
         const head =
             `You are the risk manager of an automated ${profile.key} trading desk. A rule-based system opened the trade below; ` +
             'you are asked about it now because one specific thing just happened to it (the trigger). ' +
@@ -851,8 +871,12 @@ export class GoldGeminiService {
                 ? [
                       'What you may do, and nothing else:',
                       '- HOLD: leave the stop and the target exactly as they are.',
-                      '- TIGHTEN: move the stop closer to the price so it protects more. Give the new stop. It must be on the profit side of the stop held now, behind a level the chart shows (the last swing, the broken range edge, EMA20 of the entry timeframe), and at least 0.25R from the current price. A stop closer than that is a CLOSE.',
-                      '- CLOSE: close the whole position at market now.',
+                      tighten
+                          ? `- TIGHTEN: move the stop closer to the price so it protects more. Give the new stop. It must be on the profit side of the stop held now, behind a level the chart shows (the last swing, the broken range edge, EMA20 of the entry timeframe), and at least ${gap}R from the current price. ${close ? 'A stop closer than that is a CLOSE.' : 'A stop closer than that is refused.'}`
+                          : '- TIGHTEN is switched off by the owner of the account: do not answer it.',
+                      close
+                          ? '- CLOSE: close the whole position at market now.'
+                          : '- CLOSE is switched off by the owner of the account: do not answer it.',
                       'You may never widen a stop, move a target, add to a position or open anything.',
                   ]
                 : [
@@ -869,6 +893,7 @@ export class GoldGeminiService {
                       '- Every trade whose best open result was between +0.6R and +1R ended at its first stop (12% of all trades, -1.04R each). That open profit is lost in full when nothing is done.',
                       '- A fixed rule that always locks half of the open profit made the total worse (25 to 37R over five years), because the trades that pull back and then run on pay for the rest. So do not tighten or close out of habit, and do not hold out of habit either: decide on what the bars show now.',
                       '- The system itself moves the stop to entry +0.1R at +1R and trails 0.75R behind the price from +1.5R.',
+                      '- One fixed answer given every time at one moment (close, tighten to 0.25R behind the price, to half of the open profit, to entry +0.1R) was replayed at four moments on the intraday and the swing trades: none of the 20 beat leaving the trade alone in both the training and the validation years. When the moment you are asked about was measured, its record is in the question.',
                   ]
                 : [
                       'What 2018-2024 of this system say (swing orders, full replay):',
@@ -885,7 +910,10 @@ export class GoldGeminiService {
                       '- momentum has gone while the price sits near the target: RSI diverging from the price, bars shrinking;',
                       '- the clock is against it: the rollover hour (16:55-18:05 New York, spreads of several pips that can take a close stop), the weekend, or a scheduled high-impact release within the next minutes, with a stop that close;',
                       '- the other open positions make it one bet too many: several trades that all win or lose on the same currency move.',
-                      'HOLD when the trend of the entry timeframe is intact and the pullback is ordinary for the ATR shown. With a trade in profit and real doubt, prefer TIGHTEN behind structure over CLOSE: it keeps most of the profit and leaves the trade alive.',
+                      'HOLD when the trend of the entry timeframe is intact and the pullback is ordinary for the ATR shown.' +
+                          (tighten && close
+                              ? ' With a trade in profit and real doubt, prefer TIGHTEN behind structure over CLOSE: it keeps most of the profit and leaves the trade alive.'
+                              : ''),
                   ]
                 : [
                       'CANCEL when what you see now would stop you from placing this order today: the trend it leans on has turned on the closed bars, the level it waits at has been broken and retested from the other side, or a scheduled high-impact release would fill it blind. KEEP otherwise.',
@@ -916,10 +944,20 @@ export class GoldGeminiService {
         const risk = ask.firstStop != null ? dir * (ask.entry - ask.firstStop) : 0;
         const inR = (level: number | null) => (level != null && risk > 0 ? r((dir * (level - ask.entry)) / risk) : '-');
         const age = ask.ageMin < 120 ? `${Math.round(ask.ageMin)} min` : `${(ask.ageMin / 60).toFixed(1)} h`;
+        const record =
+            ask.kind === 'position'
+                ? momentRecordLines(ask.mode, ask.trigger, {
+                      tighten: ask.limits?.tighten !== false,
+                      close: ask.limits?.close !== false,
+                  })
+                : [];
+        const answers = positionActions(ask.limits).map((a) => (a === 'TIGHTEN' ? 'TIGHTEN (with the new stop)' : a));
         const lines: string[] = [
             `## Why you are asked (trigger: ${ask.trigger})`,
             `- ${ask.why}`,
             '',
+            // what seven years of replay say about this very moment of a position, when it was measured
+            ...(ask.kind === 'position' && record.length ? [...record, ''] : []),
             ask.kind === 'position' ? '## The open position' : '## The waiting order',
             `- ${p.key} ${ask.side}${ask.lots != null ? ` ${ask.lots} lot` : ''} · mode ${ask.mode}${ask.playbook ? ` · ${ask.playbook}` : ''}`,
             `- entry ${fp(ask.entry)} · price now ${fp(ask.price)}` +
@@ -939,7 +977,9 @@ export class GoldGeminiService {
             '',
             ...this.untrustedNewsBlock(ctx.news ?? []),
             '',
-            ask.kind === 'position' ? 'Decide: HOLD, TIGHTEN (with the new stop) or CLOSE.' : 'Decide: KEEP or CANCEL.',
+            ask.kind === 'position'
+                ? `Decide: ${answers.length > 1 ? `${answers.slice(0, -1).join(', ')} or ${answers.at(-1)}` : answers[0]}.`
+                : 'Decide: KEEP or CANCEL.',
         ];
         return lines.join('\n');
     }

@@ -34,6 +34,11 @@
  *   --max-wait swing=360                    as GOLD_MAX_WAIT_MIN_<MODE>: minutes a setup may wait for its fill, counted
  *                                           from the first round of an unbroken run that proposed the same side at the
  *                                           same level; after that its order is cancelled and it is not sent again
+ *   --review gave_back=tight                one fixed answer at one moment of the trade review of an open position
+ *                                           (addendum U): moments near_stop, weekend, day_end, near_target, gave_back,
+ *                                           profit_1r, stalled, opposite_signal, found by the live positionTrigger() at
+ *                                           every 5m close; answers close | tight (stop 0.25R behind the price) |
+ *                                           half (stop at half the open profit) | lock (stop to entry +0.1R)
  *   --manage ratchet50                      what the stop of an open intraday or swing position does (addendum R):
  *                                           current (default: +1R locks entry +0.1R, from +1.5R it trails 0.75R),
  *                                           ratchet50 (from +1R the stop sits at half the best open profit),
@@ -102,7 +107,8 @@ const { INSTRUMENTS, seriesKey, usdPerUnitMovePerLot } = require(path.join(ROOT,
 const { orderLots } = require(path.join(ROOT, 'dist/gold/domain/lot-size'));
 const { sessionBlock } = require(path.join(ROOT, 'dist/gold/domain/session-gate'));
 const sessions_mod = require(path.join(ROOT, 'dist/gold/domain/intraday-sessions'));
-const { etParts } = require(path.join(ROOT, 'dist/gold/domain/market-hours'));
+const { etParts, inRollover } = require(path.join(ROOT, 'dist/gold/domain/market-hours'));
+const { positionTrigger, POSITION_TRIGGERS, REVIEW_LIMITS } = require(path.join(ROOT, 'dist/gold/domain/trade-review'));
 const { INTERVAL_MS } = require(path.join(ROOT, 'dist/gold/domain/gold-modes'));
 const { isRangeBreak } = require(path.join(ROOT, 'dist/gold/ai/range-break-rules'));
 const { parseFlatTime, scalpFlatAt } = require(path.join(ROOT, 'dist/gold/domain/time-exit'));
@@ -154,6 +160,20 @@ if (!MANAGE_RULES.includes(MANAGE)) throw new Error(`--manage ${MANAGE}: expecte
 const RATCHET_FROM = MANAGE === 'ratchet50' ? 1 : MANAGE === 'ratchet50-early' ? 0.5 : null; // open profit (R) from which the stop follows
 const STALL_MS = MANAGE === 'stall-6h' ? 6 * 3_600_000 : null;
 const DAY_FLAT = MANAGE === 'day-flat' ? parseFlatTime('16:50') : null;
+// --review <moment>=<answer>: one fixed answer at one moment of the trade review (addendum U); null = no review
+const REVIEW_ANSWERS = ['close', 'tight', 'half', 'lock'];
+const REVIEW = (() => {
+    const v = opt('review', 'none');
+    if (v === 'none') return null;
+    const [moment, answer] = v.split('=');
+    if (!POSITION_TRIGGERS.includes(moment) || !REVIEW_ANSWERS.includes(answer)) {
+        throw new Error(`--review ${v}: expected <${POSITION_TRIGGERS.join('|')}>=<${REVIEW_ANSWERS.join('|')}>`);
+    }
+    if (MANAGE !== 'current') throw new Error('--review goes with --manage current only');
+    return { moment, answer };
+})();
+/** the rule proposing the other side counts for this long (live: RULE_SIDE_FRESH_MS) */
+const RULE_SIDE_FRESH_MS = 10 * 60_000;
 const TARGET_FIRST = new Set((opt('cancel-target-first', '') || '').split(',').filter(Boolean));
 const DROP_FAR = Object.fromEntries(
     (opt('drop-far', '') || '')
@@ -381,7 +401,10 @@ function step(o, bar, symbol) {
     // the time exit fell in a gap of the data: out at the first price after it
     if (o.flatAt != null && bar.ts >= o.flatAt) return close(o, buy ? bar.open : bar.open + sp, 'time', bar.ts, symbol);
     const slHit = buy ? bar.low <= o.stop : bar.high + sp >= o.stop;
-    if (slHit) return close(o, o.stop, o.be ? (o.stop === o.beStop ? 'be' : 'trail') : 'sl', bar.ts, symbol);
+    if (slHit) {
+        const how = o.rvStop != null && o.stop === o.rvStop ? 'rstop' : o.be ? (o.stop === o.beStop ? 'be' : 'trail') : 'sl';
+        return close(o, o.stop, how, bar.ts, symbol);
+    }
     const tpHit = buy ? bar.high >= o.tp : bar.low + sp <= o.tp;
     if (tpHit) return close(o, o.tp, 'tp', bar.ts, symbol);
     // time exit: flat at the close of the bar that ends at it (sells buy back at the ask)
@@ -409,7 +432,8 @@ function step(o, bar, symbol) {
     if (progress >= 1 && !o.be) {
         o.be = true;
         o.beStop = o.entry + o.dir * 0.1 * o.risk;
-        o.stop = o.beStop;
+        // a stop a trade review moved past the lock already stays where it is (live: lockAndTrail())
+        if (o.dir * (o.beStop - o.stop) > 0) o.stop = o.beStop;
     }
     if (progress >= 1.5 && o.be) {
         const trail = best - o.dir * 0.75 * o.risk;
@@ -425,6 +449,63 @@ function step(o, bar, symbol) {
     }
     return null;
 }
+/**
+ * --review: the look of the trade review at one open position, at the close of a bar (live:
+ * reviewPosition(), every minute). The moment is found by the live positionTrigger(); every moment
+ * that fires is used up, as live, and only the one named by --review gets the fixed answer.
+ * Returns a closed trade when the answer closes the position, otherwise null.
+ */
+function reviewAt(o, bar, symbol) {
+    const T = bar.ts + M5;
+    const px = bar.close; // the newest bid, as the loop's last minute close
+    const openR = (o.dir * (px - o.entry)) / o.risk;
+    // the best open result on closes, as the loop counts it
+    o.bestC = Math.max(o.bestC ?? openR, openR);
+    if (inRollover(new Date(T))) return null;
+    const done = (o.rvDone ??= new Set());
+    if (done.size >= REVIEW_LIMITS.maxPerTrade) return null;
+    const view = {
+        mode: o.mode,
+        dir: o.dir,
+        entry: o.entry,
+        firstStop: o.sl,
+        stop: o.stop,
+        target: o.tp,
+        openedAt: o.fillTs,
+        price: px,
+        bestR: o.bestC,
+    };
+    let fired = positionTrigger(view, T, done);
+    if (!fired && o.opp != null && T - o.opp < RULE_SIDE_FRESH_MS && !done.has('opposite_signal')) {
+        fired = { trigger: 'opposite_signal', key: 'opposite_signal' };
+    }
+    if (!fired) return null;
+    done.add(fired.key);
+    const note = { m: fired.trigger, ts: T, r: openR, best: o.bestC };
+    (o.rv ??= []).push(note);
+    if (fired.trigger !== REVIEW.moment) return null;
+    const buy = o.dir > 0;
+    if (REVIEW.answer === 'close') {
+        note.a = 'close';
+        return close(o, buy ? px : px + SPREAD[symbol], 'review', bar.ts, symbol);
+    }
+    let s;
+    if (REVIEW.answer === 'tight') s = px - o.dir * REVIEW_LIMITS.minStopGapR * o.risk;
+    else if (REVIEW.answer === 'half') {
+        if (openR <= 0) return null;
+        s = o.entry + 0.5 * (px - o.entry);
+    } else s = o.entry + o.dir * 0.1 * o.risk;
+    // checkPositionAnswer(): it must protect more than the stop held and stay 0.25R from the price
+    if (!(o.dir * (s - o.stop) > 0)) return null;
+    if ((o.dir * (px - s)) / o.risk < REVIEW_LIMITS.minStopGapR - 1e-9) return null;
+    o.stop = s;
+    o.rvStop = s;
+    note.a = REVIEW.answer;
+    note.stop = s;
+    return null;
+}
+/** a close the loop's cooldown counts: the first stop, or a close by a review at a loss */
+const lostClose = (d) => d.outcome === 'sl' || ((d.outcome === 'review' || d.outcome === 'rstop') && d.r < 0);
 function close(o, px, outcome, ts, symbol) {
     const r = (o.dir * (px - o.entry) - costOf(symbol, o.entry)) / o.risk;
     return { ...o, outcome, r, exitTs: ts, exitPx: px };
@@ -551,11 +632,12 @@ function* run(symbol, mode, data, ctx = {}) {
         if (acct && (positions.length || order)) yield T * 2;
 
         for (let i = 0; i < positions.length; i++) {
-            const done = step(positions[i], bar, symbol);
+            // the stops first, then the look of the review at the close of the bar (--review)
+            const done = step(positions[i], bar, symbol) ?? (REVIEW ? reviewAt(positions[i], bar, symbol) : null);
             if (done) {
                 trades.push(done);
                 acct?.closed(done);
-                if (done.outcome === 'sl') lossUntil = T + COOLDOWN_BARS * period;
+                if (lostClose(done)) lossUntil = T + COOLDOWN_BARS * period;
                 positions.splice(i--, 1);
             }
         }
@@ -564,7 +646,7 @@ function* run(symbol, mode, data, ctx = {}) {
             if (done) {
                 trades.push(done);
                 acct?.closed(done);
-                if (done.outcome === 'sl') lossUntil = T + COOLDOWN_BARS * period;
+                if (lostClose(done)) lossUntil = T + COOLDOWN_BARS * period;
                 order = null;
             } else if (order.state === 'open') {
                 positions.push(order);
@@ -638,6 +720,21 @@ function* run(symbol, mode, data, ctx = {}) {
             continue;
         }
         stats.signals++;
+        if (REVIEW) {
+            // the rule proposes this side: the review of a position on the other side sees it. As
+            // live (noteRuleSide()): before the confidence gate, and not for a side the day trend
+            // does not trade or a setup that has waited its time, which are no proposals by then
+            const side = d.order_type.startsWith('BUY') ? 1 : -1;
+            const waited =
+                MAX_WAIT[mode] &&
+                setup &&
+                setup.dir === side &&
+                Math.abs(setup.entry - d.entry) <= DUPLICATE_PIPS * p.pip &&
+                t - setup.since >= MAX_WAIT[mode];
+            if (!waited && !sideFiltered(symbol, mode, session, side, t)) {
+                for (const x of positions) if (x.dir === -side) x.opp = t;
+            }
+        }
         if (d.confidence < MIN_CONF) {
             stats.lowConf++;
             dropStale(t);
@@ -857,7 +954,7 @@ function together(spec, from, to, withBalance) {
 }
 
 // ---------- report ----------
-const FILLED = new Set(['tp', 'sl', 'be', 'trail', 'time']);
+const FILLED = new Set(['tp', 'sl', 'be', 'trail', 'time', 'review', 'rstop']);
 function line(label, trades, weeks) {
     const f = trades.filter((t) => FILLED.has(t.outcome));
     const n = (o) => f.filter((t) => t.outcome === o).length;

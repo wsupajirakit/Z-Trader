@@ -88,6 +88,17 @@ read. It records the method, the results and how to re-run every number.
   12-hour cap: built as the moment "out of reach". Without the AI (the review's default since the
   evening of 16 Dec) the record answers it; with the AI it is put to the AI together with the
   record. It is housekeeping with a measured reason, not a gain.
+- **No fixed answer at a review moment keeps more of the open profit, and none is shown to do
+  harm (addendum U, 17 Dec).** The owner asked for a running position to be watched in case its
+  reason changes, without a careless review cutting a trade that would have run. Twenty full
+  replays, 2018-2024: one answer (close, tighten, lock) given every time at one moment of an open
+  position, on intraday and on swing. None passes. A wrong call costs two to eight times what a
+  right one gains, so an answer other than "leave it" pays only when it is right in about 2 of 3
+  cases after half of the open profit has gone, 9 of 10 near the first stop, a little over half at
+  the first +1R. The rule proposing the other side comes in 1 of 100 trades, with the trade already
+  at -0.5R. Whether the AI is right that often is not known: no stored review can be read here.
+  The question put to the AI now quotes the record of its own moment, and the owner has a switch
+  for every part of the review; neither was measured.
 - **Per-instrument tuning is not supported.** No instrument has t >= 2 in both the training and the
   validation years for any current setup. Fitting parameters per instrument on rules without an edge
   only fits noise.
@@ -109,6 +120,29 @@ read. It records the method, the results and how to re-run every number.
 - The selection is a runtime setting. After a restart the loop is off; switch it back on with the
   same three modes (`POST /gold/automate`, or the Bot page).
 - No new rule was added: none passed, and the FOMC rule failed its test-period run.
+- **17 Dec 2026: the owner's switches on the trade review, and on waiting orders at the close of
+  a window** (addendum U). Each is set by itself in the web app after sign-in; none is read from
+  the server's environment and none is part of a risk profile. Every default is what the bot did
+  before, and none was measured.
+  - AI panel, "Review moments": each of the eight moments of an open position (reviewed with the
+    AI only) and each of the four moments of a waiting order has its own switch. A moment that is
+    off is never reviewed.
+  - AI panel, "Review limits" (shown with the AI): whether a review may tighten the stop, close
+    the position, both or neither (neither: positions are not reviewed and cost no AI call); the
+    AI confidence from which an answer is applied (below it the answer is recorded and reported,
+    nothing is changed; the measured record of an order out of reach is not held back); and the
+    room a tightened stop keeps from the price (0.25R to 3R; a nearer stop is refused and the
+    trade keeps the stop it has). An answer that is switched off is not offered to the AI.
+  - Execution control, "When a window closes": per mode that has windows (scalp, intraday), keep
+    the waiting orders (as always: a window stops new orders only, and an intraday stop order
+    lives two more hours at the broker) or cancel them within a minute of the close. A cancelled
+    order is listed in the trade log with that reason; positions are never touched. The replay
+    keeps waiting orders, so what cancelling does to the result is not known (`TODO.md`).
+  - The review's question to the AI now quotes the record of its own moment (how many trades come
+    to it, what each fixed answer did in 2018-2024, how often an answer has to be right), and its
+    instructions say that none of the twenty fixed answers beat leaving the trade alone. A change
+    of the question only: what it does to the answers is not measured.
+  - The lock at +1R and the trail from +1.5R are not reviews and are touched by none of this.
 - **15 Dec 2026 (afternoon): "Day trend", a setting that is off** (addendum S). With it on for an
   instrument (`GOLD_DAY_TREND=XAUUSD=60`; Bot page, "Day trend"; `day_trend` of the settings), an
   intraday proposal is traded only on the side the daily close has moved over that many finished
@@ -1084,6 +1118,73 @@ distance rule (T: changes 3 to 5 fills in seven years). None raises the result; 
 only one with a reason of its own, because it is the rule looking again. Not measured: what a
 waiting order costs in a profile with a cap on open trades, where it holds a slot. Day's report:
 [`docs/backtests/2026-12-16-a-waiting-order-far-from-the-price.md`](backtests/2026-12-16-a-waiting-order-far-from-the-price.md).
+
+### Reviewing a running position (addendum U, 17 Dec)
+
+The owner asked that a running position be watched in case its reason changes (the market or the
+TA turning bad suddenly), so that the stop is moved up and some of the open profit is kept instead
+of none; and named the risk: a review that decides badly tightens a stop on a trade that would
+have run. "It has to be smart enough to decide", it runs only with the review enabled and "AI
+review mode" on, and "research this for real". Registered before any number (plan, addendum U).
+
+**What could be measured and what could not.** The AI's answers cannot be replayed (addendum R).
+What can be replayed is the ground they stand on: one fixed answer given every time at one of the
+review's own moments, against the same replay that leaves the trade alone. The moments are found
+by the bot's own code at every 5-minute close (`ta_replay.js --review <moment>=<answer>`); without
+the option the tool reproduces the reference runs of addendum R byte for byte. Answers: close;
+tight (the stop 0.25R behind the price); half (the stop at half of the open profit); lock (entry
++0.1R, given early). Ten variants on intraday (London open, four instruments) and on swing (three
+pairs, the live rules), 2018-2024, compared by fill day; a pass needs p < 0.05 in 2018-2022 and a
+higher result in 2023-2024, and a variant is harmful with the same in the other direction.
+
+**U1: none of the twenty passes, none is harmful** (training / validation, p for "better"):
+
+| Moment = answer | Intraday, London open | Swing |
+|---|---|---|
+| other side proposed = close | -3.8R (0.782) / -3.5R (0.841) | -0.8R (0.641) / +1.7R (0.084) |
+| other side proposed = tight | -6.6R (0.908) / +0.6R (0.078) | +0.1R (0.159) / +0.7R (0.120) |
+| gave back half = close | -21.9R (0.750) / -32.1R (0.939) | -28.0R (0.833) / +29.5R (0.036) |
+| gave back half = tight | +4.7R (0.427) / -16.1R (0.829) | -24.2R (0.832) / +24.8R (0.024) |
+| gave back half = lock | +24.6R (0.007) / -4.5R (0.714) | -15.8R (0.840) / +11.3R (0.049) |
+| near the stop = close | -25.0R (0.854) / -30.9R (0.959) | +2.5R (0.455) / -6.4R (0.676) |
+| +1R shown = tight | -9.3R (0.678) / -8.0R (0.735) | -4.2R (0.600) / +5.9R (0.284) |
+| +1R shown = half | -1.2R (0.534) / -3.3R (0.635) | +14.2R (0.115) / +6.4R (0.201) |
+
+One of twenty is past p < 0.05 in training, which is what chance gives, and it is lower in
+validation. The three swing answers at "gave back half" change sign between the periods. Half and
+lock at "other side proposed" changed no trade: there was no open profit to protect.
+
+**U2: how right a reviewer has to be** (2018-2024, the same fill with and without the answer). A
+wrong call costs two to eight times what a right one gains, because the wrong ones are the trades
+that went on to their target:
+
+| Moment = answer | Intraday: right / needs | Swing: right / needs |
+|---|---|---|
+| gave back half = close | 61% / 64% | 63% / 61% |
+| gave back half = tight | 67% / 68% | 68% / 67% |
+| gave back half = lock | 64% / 55% | 54% / 56% |
+| near the stop = close | 87% / 89% | 87% / 87% |
+| +1R shown = tight | 55% / 56% | 58% / 58% |
+| +1R shown = half | 64% / 64% | 75% / 68% |
+
+"Right" is the share of changed trades in which acting every time was the better call; "needs" is
+the share at which acting breaks even. They sit on each other: the market gives nothing away at
+these moments. With perfect foresight the prize is 40 to 76R a year on intraday, so there is
+something to win; nothing says the AI wins it.
+
+**The rule proposing the other side** fires in 1 of 100 trades (24 intraday, 12 swing in seven
+years) with the trade at -0.51R / -0.66R open: too late to keep a profit, too rare to measure.
+
+**U3: 0 of 100.** The order records readable here hold 78 orders and no review. The measurement
+of the AI's own answers registered in addendum R has nothing to work on yet.
+
+**What followed.** No rule and no default changed. The question put to the AI quotes the record of
+its own moment (`MOMENT_RECORD` in `src/gold/domain/trade-review.ts`). At the owner's request the
+review got switches for each moment, for what an answer may do, for the confidence it needs and
+for the room a tightened stop keeps, and waiting orders can be cancelled at the close of their
+window ("What changed on the bot", 17 Dec). All of it is control over a review whose effect is
+unmeasured; none of it is a gain. Day's report:
+[`docs/backtests/2026-12-17-reviewing-a-running-position.md`](backtests/2026-12-17-reviewing-a-running-position.md).
 
 ### A day without a trade (addendum L, 8 Dec)
 

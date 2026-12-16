@@ -21,6 +21,12 @@ export const RULE_DEFAULTS: {
     readonly trade_review: 'off' | 'advise' | 'act';
     readonly trade_review_max_per_day: number;
     readonly trade_review_ai: boolean;
+    readonly review_position_moments: string;
+    readonly review_order_moments: string;
+    readonly review_actions: string;
+    readonly review_min_confidence: number;
+    readonly review_min_stop_gap_r: number;
+    readonly cancel_at_window_close: string;
     readonly day_trend: string;
 } = {
     /** New York time at which a scalp position goes flat; "off" = no time exit (addendum E) */
@@ -63,6 +69,30 @@ export const RULE_DEFAULTS: {
      *    (which answers it when the AI cannot be asked or gives nothing usable).
      */
     trade_review_ai: false,
+    /**
+     * The owner's switches on the review (17 Dec 2026), each by itself, set in the web app and
+     * nowhere else (no line of .env reads them). The defaults are what the review did before they
+     * existed; none of them was measured (addendum U measured fixed answers at four moments: none
+     * passed, none was harmful).
+     *  - the moments of an open position and of a waiting order that are reviewed: all of them
+     *  - what a review may do to a position: tighten its stop, close it
+     *  - the AI's confidence (0-10) from which its answer is applied; below it the answer is only
+     *    recorded. 0 = any confidence
+     *  - how far a stop moved by a review must stay from the price, in R. 0.25 is the least the
+     *    review ever accepts; a larger value keeps a tightened stop out of the noise
+     */
+    review_position_moments: 'all',
+    review_order_moments: 'all',
+    review_actions: 'tighten,close',
+    review_min_confidence: 0,
+    review_min_stop_gap_r: 0.25,
+    /**
+     * Modes whose waiting orders are cancelled once the mode's window has closed (scalp, intraday:
+     * the modes that have one). "off": a window stops new orders only, and a waiting order lives
+     * until its expiry at the broker (two hours for a stop order). Not measured: the replay lets a
+     * waiting order live the same way. Set in the web app only, like the review's switches.
+     */
+    cancel_at_window_close: 'off',
     /**
      * The side of the daily trend (domain/day-trend.ts): "off", or instruments with a lookback in
      * days ("XAUUSD=60") whose intraday breaks are then traded on that side only. On for gold

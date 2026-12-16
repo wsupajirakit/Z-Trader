@@ -115,3 +115,105 @@ export const STRICTNESS: readonly {
 export const AI_MODE_LABEL: Record<string, string> = Object.fromEntries(
   DECISION_MODES.map((d) => [d.id, d.label]),
 );
+
+/**
+ * The moments at which a trade is looked at again, as the "Review moments" list shows them.
+ * `replay`: what one fixed answer, given every time at that moment, did against leaving the
+ * trade alone in the full replay of 2018-2024 (intraday London open on four instruments, swing
+ * on three pairs). None of the twenty comparisons passed its test and none was shown to be
+ * harmful, so the figures say how often an answer there has to be right, not what to choose.
+ */
+export interface ReviewMoment {
+  id: string;
+  label: string;
+  /** when it fires */
+  when: string;
+  /** what the replay said about a fixed answer there; absent = not replayed */
+  replay?: string;
+  /** a waiting order's moment that the measured record answers without the AI */
+  record?: boolean;
+}
+
+export const POSITION_MOMENTS: readonly ReviewMoment[] = [
+  {
+    id: 'near_stop',
+    label: 'Near the stop',
+    when: '0.3R from its first stop, while that stop has not been moved.',
+    replay:
+      'Closing every time: −55.9R intraday, −3.9R swing. It pays only when it is right in 89% / 87% of the trades.',
+  },
+  {
+    id: 'weekend',
+    label: 'Before the weekend',
+    when: 'Friday from 16:00 New York, before the close of the week.',
+  },
+  {
+    id: 'day_end',
+    label: 'Day end',
+    when: 'An intraday trade still open at 16:30 New York, before the rollover hour.',
+  },
+  {
+    id: 'near_target',
+    label: 'Near the target',
+    when: '80% of the way to its target.',
+  },
+  {
+    id: 'gave_back',
+    label: 'Gave back half',
+    when: 'It showed +0.6R or more and has given back half of its best.',
+    replay:
+      'Closing every time: −54.0R intraday, +1.5R swing (needs 64% / 61% right). Tightening: −11.5R / +0.6R (needs 68% / 67%).',
+  },
+  {
+    id: 'profit_1r',
+    label: '+1R shown',
+    when: 'The first time it shows +1R; the lock at entry +0.1R has gone in.',
+    replay:
+      'Tightening every time: −17.3R intraday, +1.6R swing (needs 56% / 58% right). To half of the profit: −4.5R / +20.6R (needs 64% / 68%).',
+  },
+  {
+    id: 'stalled',
+    label: 'Stalled',
+    when: 'Six hours (intraday) or three days (swing) without +1R.',
+  },
+  {
+    id: 'opposite_signal',
+    label: 'Other side proposed',
+    when: 'The rule has just proposed the other side on the same instrument.',
+    replay:
+      'One trade in 100 comes to it (24 intraday, 12 swing in seven years): too few to say.',
+  },
+];
+
+export const ORDER_MOMENTS: readonly ReviewMoment[] = [
+  {
+    id: 'out_of_reach',
+    label: 'Out of reach',
+    when: 'A swing limit order the price has left a full stop distance or more behind, an hour or more after its setup was found.',
+    replay:
+      'Of 560 such setups 4 filled later, and those lost 2.97R together. Without the AI this record cancels the order.',
+    record: true,
+  },
+  {
+    id: 'target_first',
+    label: 'Target first',
+    when: 'The market reached the target of the order without filling it.',
+  },
+  {
+    id: 'about_to_fill',
+    label: 'About to fill',
+    when: 'The price is within a quarter of the stop distance of an order an hour old or more.',
+  },
+  {
+    id: 'session_change',
+    label: 'New session',
+    when: 'The order was set in one session and still waits in the next.',
+  },
+];
+
+/** the AI confidence from which an answer is applied; 0 = any */
+export const REVIEW_CONFIDENCE_CHOICES: readonly number[] = [0, 5, 6, 7, 8, 9];
+/** the room a stop moved by a review keeps from the price, in R */
+export const REVIEW_STOP_GAP_CHOICES: readonly number[] = [
+  0.25, 0.5, 0.75, 1, 1.5, 2,
+];

@@ -29,10 +29,13 @@ import {
     fmtResume,
     gateKind,
     joinModes,
+    outsideWindows,
     sessionBlock,
     sessionGate,
+    WINDOW_MODES,
     type GateClosed,
     type GateItem,
+    type WindowMode,
 } from './domain/session-gate';
 import { modeNow, strips, type ModeNow, type Strip } from './domain/trade-schedule';
 import {
@@ -94,13 +97,18 @@ import {
     type DayTrendRule,
 } from './domain/day-trend';
 import {
+    ORDER_TRIGGERS,
+    POSITION_TRIGGERS,
+    REVIEW_ACTIONS,
     REVIEW_LIMITS,
     checkOrderAnswer,
     checkPositionAnswer,
     openR,
     orderTrigger,
     parseReviewMode,
+    pickNames,
     positionTrigger,
+    storeNames,
     type Fired,
     type OrderView,
     type PositionView,
@@ -1203,6 +1211,16 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
         return v === '' ? fallback : v;
     }
 
+    /**
+     * A setting of the web app alone: what was saved from the dashboard (after sign-in), kept in the
+     * settings file with the others. The environment is not read for it, so there is no line to add
+     * to .env and none there can change it. Nothing saved, or a blank = the fallback.
+     */
+    private saved(key: string, fallback: string): string {
+        const v = (this.overrides?.get(key) ?? '').trim();
+        return v === '' ? fallback : v;
+    }
+
     getSettings() {
         return {
             risk_usd_per_trade: parseFloat(this.cfg('GOLD_RISK_USD_PER_TRADE', '1500')),
@@ -1241,6 +1259,11 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             rules: this.rulesState(),
             // trade review: the AI is asked about an open trade or a waiting order when a trigger fires
             trade_review: this.reviewState(),
+            // the owner's switches on the review, each by itself: the moments reviewed, what a review
+            // may do to a position, the AI confidence an answer needs, the room a moved stop keeps
+            review_options: this.reviewOptions(),
+            // modes whose waiting orders are cancelled once the mode's window has closed (none by default)
+            cancel_at_window_close: this.cancelAtCloseModes(),
             // day trend: instruments whose intraday breaks are traded on the side of the daily trend only ("off" = none)
             day_trend: formatDayTrend(this.dayTrendRule()),
             // what applies when nothing is set (GOLD_DAY_TREND absent, blank or unreadable)
@@ -1291,6 +1314,14 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             swap_max_cost_r: { key: 'GOLD_SWAP_MAX_COST_R', min: 0, max: 10 },
             // trade reviews a UTC day may spend · 0 = no cap a day (the month's AI call cap still applies)
             trade_review_max_per_day: { key: 'GOLD_TRADE_REVIEW_MAX_PER_DAY', min: 0, max: 1000 },
+            // the AI's confidence (0-10) from which a review's answer is applied · 0 = any
+            review_min_confidence: { key: 'GOLD_REVIEW_MIN_CONFIDENCE', min: 0, max: 10 },
+            // how far a stop moved by a review stays from the price, in R
+            review_min_stop_gap_r: {
+                key: 'GOLD_REVIEW_MIN_STOP_GAP_R',
+                min: REVIEW_LIMITS.minStopGapR,
+                max: REVIEW_LIMITS.maxStopGapR,
+            },
         };
         // minutes a setup may wait for its fill, per mode · 0 = no cap
         for (const mode of RULE_MODES) {
@@ -1478,6 +1509,29 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             staged.set('GOLD_TRADE_REVIEW_AI', text);
             applied.push(`trade_review_ai=${text}`);
         }
+        // the review's switches: lists of names, "all" or "none"
+        const lists: Array<{ field: string; key: string; all: readonly string[]; none: string }> = [
+            {
+                field: 'review_position_moments',
+                key: 'GOLD_REVIEW_POSITION_MOMENTS',
+                all: POSITION_TRIGGERS,
+                none: 'none',
+            },
+            { field: 'review_order_moments', key: 'GOLD_REVIEW_ORDER_MOMENTS', all: ORDER_TRIGGERS, none: 'none' },
+            { field: 'review_actions', key: 'GOLD_REVIEW_ACTIONS', all: REVIEW_ACTIONS, none: 'none' },
+            // modes whose waiting orders are cancelled once the mode's window has closed, or "off"
+            { field: 'cancel_at_window_close', key: 'GOLD_CANCEL_AT_WINDOW_CLOSE', all: WINDOW_MODES, none: 'off' },
+        ];
+        for (const l of lists) {
+            if (!given(body[l.field])) continue;
+            const picked = pickNames(body[l.field], l.all);
+            if (!picked) {
+                throw new DomainError(`${l.field} must be a list of: ${l.all.join(', ')} (or "all", "${l.none}")`);
+            }
+            const value = storeNames(picked, l.all, l.none);
+            staged.set(l.key, value);
+            applied.push(`${l.field}=${value}`);
+        }
         // day trend: "off", or instruments with a lookback in days ("XAUUSD=60")
         if (given(body.day_trend)) {
             const rule = parseDayTrend(body.day_trend);
@@ -1528,7 +1582,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             // จำลงไฟล์ทันที ไม่งั้นค่าที่เพิ่งตั้งหายตอนรีสตาร์ทแล้วเด้งกลับไปค่า .env ที่หลวมกว่า
             this.persistOverrides();
             this.activity.push('warn', `Risk settings updated from dashboard: ${applied.join(' · ')}`);
-            if (applied.some((a) => a.startsWith('trade_review'))) {
+            if (applied.some((a) => a.startsWith('trade_review') || a.startsWith('review_'))) {
                 const line = this.reviewSettingLine();
                 this.logger.log(line);
                 this.activity.push('info', line);
@@ -2085,6 +2139,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
         this.cancelledInPass = new Set();
         await this.cancelUnattended(rec as ReconcileLike | null);
         await this.cancelDeselected(rec as ReconcileLike | null);
+        await this.cancelAtWindowClose(rec as ReconcileLike | null);
         const all = (rec?.position ?? []) as any[];
         for (const id of [...this.flatTried.keys()]) {
             if (!all.some((pos) => num(pos.positionId) === id)) this.flatTried.delete(id);
@@ -2317,8 +2372,93 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             : 'not used (a waiting order out of reach is answered by the measured record; the moments only an AI can answer are not reviewed; no AI call)';
         return (
             `trade review: enabled, ${mode === 'advise' ? 'advise (answers are recorded, nothing is changed)' : 'act (answers are applied)'}` +
-            ` · AI: ${ai}`
+            ` · AI: ${ai}` +
+            this.reviewOptionsNote()
         );
+    }
+
+    /** the moments of an open position that are reviewed (a dashboard setting); unreadable = all */
+    private reviewPositionMoments(): string[] {
+        return (
+            pickNames(
+                this.saved('GOLD_REVIEW_POSITION_MOMENTS', RULE_DEFAULTS.review_position_moments),
+                POSITION_TRIGGERS,
+            ) ?? [...POSITION_TRIGGERS]
+        );
+    }
+
+    /** the moments of a waiting order that are reviewed (a dashboard setting); unreadable = all */
+    private reviewOrderMoments(): string[] {
+        return (
+            pickNames(this.saved('GOLD_REVIEW_ORDER_MOMENTS', RULE_DEFAULTS.review_order_moments), ORDER_TRIGGERS) ?? [
+                ...ORDER_TRIGGERS,
+            ]
+        );
+    }
+
+    /** what a review may do to an open position (a dashboard setting); unreadable = both */
+    private reviewActions(): { tighten: boolean; close: boolean } {
+        const list = pickNames(this.saved('GOLD_REVIEW_ACTIONS', RULE_DEFAULTS.review_actions), REVIEW_ACTIONS) ?? [
+            ...REVIEW_ACTIONS,
+        ];
+        return { tighten: list.includes('tighten'), close: list.includes('close') };
+    }
+
+    /** the AI's confidence (0-10) from which its answer is applied (a dashboard setting); 0 = any */
+    private reviewMinConfidence(): number {
+        const v = Number(this.saved('GOLD_REVIEW_MIN_CONFIDENCE', String(RULE_DEFAULTS.review_min_confidence)));
+        return Number.isFinite(v) ? Math.max(0, Math.min(10, v)) : RULE_DEFAULTS.review_min_confidence;
+    }
+
+    /** how far a stop moved by a review stays from the price, in R (a dashboard setting) */
+    private reviewMinStopGapR(): number {
+        const v = Number(this.saved('GOLD_REVIEW_MIN_STOP_GAP_R', String(RULE_DEFAULTS.review_min_stop_gap_r)));
+        return Number.isFinite(v)
+            ? Math.max(REVIEW_LIMITS.minStopGapR, Math.min(REVIEW_LIMITS.maxStopGapR, v))
+            : RULE_DEFAULTS.review_min_stop_gap_r;
+    }
+
+    /** the owner's switches on the review, set in the web app only (AI panel, "Review moments" and "Review limits") */
+    reviewOptions(): {
+        position_moments: string[];
+        order_moments: string[];
+        actions: string[];
+        min_confidence: number;
+        min_stop_gap_r: number;
+    } {
+        const may = this.reviewActions();
+        return {
+            position_moments: this.reviewPositionMoments(),
+            order_moments: this.reviewOrderMoments(),
+            actions: REVIEW_ACTIONS.filter((a) => may[a]),
+            min_confidence: this.reviewMinConfidence(),
+            min_stop_gap_r: this.reviewMinStopGapR(),
+        };
+    }
+
+    /** the switches that are not at their default, for the log line; nothing when all are */
+    private reviewOptionsNote(): string {
+        const o = this.reviewOptions();
+        const out: string[] = [];
+        const some = (picked: string[]) => (picked.length ? picked.join(', ') : 'none');
+        if (o.position_moments.length !== POSITION_TRIGGERS.length) {
+            out.push(`moments of a position reviewed: ${some(o.position_moments)}`);
+        }
+        if (o.order_moments.length !== ORDER_TRIGGERS.length) {
+            out.push(`moments of a waiting order reviewed: ${some(o.order_moments)}`);
+        }
+        if (o.actions.length !== REVIEW_ACTIONS.length) {
+            out.push(
+                o.actions.length
+                    ? `a review may only ${o.actions[0]} a position`
+                    : 'a review may neither tighten nor close a position (positions are not reviewed)',
+            );
+        }
+        if (o.min_confidence > 0) out.push(`an AI answer is applied from confidence ${o.min_confidence}/10`);
+        if (o.min_stop_gap_r !== REVIEW_LIMITS.minStopGapR) {
+            out.push(`a stop moved by a review stays ${o.min_stop_gap_r}R from the price`);
+        }
+        return out.length ? ` · limits: ${out.join('; ')}` : '';
     }
 
     /** the setting, its cap, what today has used and whether the review uses the AI, for the dashboard */
@@ -2465,6 +2605,12 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
         if (setting === 'off') return false;
         // no moment of an open position has a record that can answer it: without the AI there is no review
         if (!this.reviewAi()) return false;
+        // the owner's switches: with no moment switched on, or nothing a review may do, nothing is asked
+        const moments = new Set(this.reviewPositionMoments());
+        const may = this.reviewActions();
+        if (!moments.size || (!may.tighten && !may.close)) return false;
+        const minGapR = this.reviewMinStopGapR();
+        const minConfidence = this.reviewMinConfidence();
         const o = a.order;
         const mode = String(o.mode ?? '').toLowerCase() as GoldMode;
         if (!(mode in MODE_CFG)) return false;
@@ -2486,11 +2632,12 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             price: a.price,
             bestR: a.stt.bestR ?? 0,
         };
-        let fired: Fired | null = positionTrigger(view, now, done);
+        let fired: Fired | null = positionTrigger(view, now, done, moments);
         // the rule has just proposed the other side on this instrument
         const rule = this.ruleSide?.get(a.prof.key);
         if (
             !fired &&
+            moments.has('opposite_signal') &&
             rule &&
             rule.dir === -a.dir &&
             now - rule.at < RULE_SIDE_FRESH_MS &&
@@ -2524,6 +2671,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             trigger: fired.trigger,
             why: fired.why,
             others: a.others,
+            limits: { tighten: may.tighten, close: may.close, minStopGapR: minGapR },
         });
         if (!asked) return false;
         this.markAsked(id, done, fired.key, !!answer);
@@ -2547,11 +2695,23 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             note: null,
         };
         if (answer) {
-            const checked = checkPositionAnswer(view, answer);
+            const checked = checkPositionAnswer(view, answer, minGapR);
             review.action = checked.action;
             review.note = checked.refused;
             if (checked.action === 'TIGHTEN') review.new_stop = roundPrice(a.prof, checked.stop!);
-            if (setting === 'act' && checked.action !== 'HOLD') {
+            // the owner's limits on what a review may do: such an answer is recorded, nothing is changed
+            const kept =
+                checked.action === 'HOLD'
+                    ? null
+                    : checked.action === 'TIGHTEN' && !may.tighten
+                      ? 'a review may not tighten a stop (the review limits): recorded only'
+                      : checked.action === 'CLOSE' && !may.close
+                        ? 'a review may not close a position (the review limits): recorded only'
+                        : answer.confidence < minConfidence
+                          ? `the AI's confidence ${answer.confidence}/10 is under the minimum of ${minConfidence} (the review limits): recorded only`
+                          : null;
+            if (kept) review.note = kept;
+            if (setting === 'act' && checked.action !== 'HOLD' && !kept) {
                 try {
                     if (checked.action === 'TIGHTEN' && a.dir * (review.new_stop! - a.stt.lastSl) <= 0) {
                         // the lock or the trail moved the stop while the answer was awaited: it is never moved back
@@ -2602,6 +2762,9 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
         const seen = new Set<string>();
         if (setting !== 'off') {
             const now = Date.now();
+            // the owner's switches: the moments reviewed, and the confidence an AI answer needs
+            const orderMoments = new Set(this.reviewOrderMoments());
+            const minConfidence = this.reviewMinConfidence();
             for (const key of INSTRUMENT_KEYS) {
                 const p = INSTRUMENTS[key];
                 const symbolId = this.instruments.cachedSymbolId(p);
@@ -2648,7 +2811,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                         price,
                     };
                     const withAi = this.reviewAi();
-                    const fired = orderTrigger(view, now, done, withAi);
+                    const fired = orderTrigger(view, now, done, withAi, orderMoments);
                     if (!fired) continue;
                     // without the AI only a moment with a measured record of its own fires (out of
                     // reach), and that record answers it: no question, so no AI call, no waiting for
@@ -2698,6 +2861,11 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                         : answer
                           ? checkOrderAnswer(answer)
                           : { action: 'KEEP' as const, refused: null };
+                    // an AI answer under the owner's minimum confidence is recorded, the order stays
+                    const unsure =
+                        !verdict && answer && checked.action === 'CANCEL' && answer.confidence < minConfidence
+                            ? `the AI's confidence ${answer.confidence}/10 is under the minimum of ${minConfidence} (the review limits): recorded only`
+                            : null;
                     const review: TradeReview = {
                         at: new Date(now).toISOString(),
                         kind: 'order',
@@ -2719,7 +2887,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                             'no usable answer from the AI: the order is left as it is',
                         ...(verdict ? { by: 'record' as const } : {}),
                         applied: false,
-                        note: checked.refused,
+                        note: unsure ?? checked.refused,
                     };
                     const label = `the waiting ${w.side} order at ${fmtPrice(p, w.price)}`;
                     await this.recordReviewOfOrder(
@@ -2729,7 +2897,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                         w,
                         review,
                         label,
-                        setting === 'act' && checked.action === 'CANCEL',
+                        setting === 'act' && checked.action === 'CANCEL' && !unsure,
                     );
                     // a cancel the broker refused is tried once more at the next look, then left
                     if (verdict) {
@@ -3013,6 +3181,49 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             ? `the ${mode} rule now proposes a ${wanted}`
             : `the ${mode} rule no longer proposes this trade`;
         for (const w of stale) await this.cancelWaiting(w, p.key, mode, why);
+    }
+
+    /**
+     * Modes whose waiting orders are cancelled once the mode's window has closed: scalp, intraday or
+     * none (the default; unreadable = none). A dashboard setting ("When a window closes", beside
+     * the sessions), not read from the environment.
+     */
+    cancelAtCloseModes(): WindowMode[] {
+        return (
+            pickNames(this.saved('GOLD_CANCEL_AT_WINDOW_CLOSE', RULE_DEFAULTS.cancel_at_window_close), WINDOW_MODES) ??
+            []
+        );
+    }
+
+    /**
+     * A window of a mode stops new orders, not the ones already waiting: an intraday stop order sent
+     * a minute before the close of its window lives for two more hours at the broker and can fill
+     * in a market the mode was never meant to trade. With the mode switched on in the dashboard,
+     * its waiting orders are cancelled at the first look after the window has closed. Positions are left alone. Off by default, and not measured: the replay
+     * lets a waiting order live to its expiry, as the loop did before this setting.
+     */
+    private async cancelAtWindowClose(rec: ReconcileLike | null) {
+        const modes = this.cancelAtCloseModes();
+        if (!modes.length || !rec) return;
+        const { min } = this.etInfo(new Date(Date.now()));
+        for (const key of INSTRUMENT_KEYS) {
+            const p = INSTRUMENTS[key];
+            const id = this.instruments.cachedSymbolId(p);
+            if (!id) continue;
+            for (const w of workingEntries(rec, id)) {
+                if (w.kind !== 'pending' || !w.clientOrderId.startsWith('gold-')) continue;
+                if (this.cancelledInPass?.has(w.id)) continue;
+                const mode = w.clientOrderId.split('-')[1] ?? '';
+                if (!(modes as string[]).includes(mode)) continue;
+                if (!outsideWindows(mode, this.scheduled(p).session, min)) continue;
+                await this.cancelWaiting(
+                    w,
+                    key,
+                    mode,
+                    `the ${mode} window has closed, and an order of that window is not left to fill outside it`,
+                );
+            }
+        }
     }
 
     /** waiting entry orders are cancelled once the loop has been off for five minutes (GOLD_CANCEL_ON_STOP) */

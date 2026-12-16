@@ -200,7 +200,7 @@ Range breaks (scalp #2 / intraday #2) are the exception at every level: their me
 | `cancel_stale` | list of modes, or `off` | modes whose waiting order is cancelled once the rule stops proposing it |
 | `cancel_on_stop` | `true` / `false` | waiting entry orders are cancelled once the loop has been off for five minutes, or their mode or instrument is taken out of the selection |
 
-**Trade review.** `GET /api/dashboard/settings` reports `trade_review: { mode, max_per_day, used_today }`.
+**Trade review.** `GET /api/dashboard/settings` reports `trade_review: { mode, max_per_day, used_today, ai }`.
 At a short list of moments an open position or a waiting limit order of the bot is put to the AI once, and the
 answer may only take risk off: a stop moved closer, a position closed, an order cancelled (the moments and the
 checks are in `src/gold/domain/trade-review.ts`). The lock at +1R and the trail run first and never wait for an
@@ -210,6 +210,22 @@ answer. It is not part of a profile: applying a profile leaves it as it is.
 |---|---|---|
 | `trade_review` | `off`, `advise`, `act` | `advise` records the answer and sends it to Telegram with nothing changed; `act` (the default) applies it |
 | `trade_review_max_per_day` | 0–1000 | reviews a UTC day may spend (default 8); 0 = no cap a day. A review counts against `ai_max_calls_per_month`, not against `ai_max_calls_per_day` |
+
+**The review's switches, and waiting orders at the close of a window.** `GET /api/dashboard/settings`
+reports `review_options: { position_moments, order_moments, actions, min_confidence, min_stop_gap_r }` and
+`cancel_at_window_close` (a list of modes). They are settings of the web app alone: saved with
+`POST /api/dashboard/settings`, kept in the settings file, never read from the environment and not part of a
+profile. Each field is saved by itself; a list replaces the whole list. The defaults are what the review did
+before these settings; none was measured (`docs/strategy-research.md`, addendum U).
+
+| Field | Value | Meaning |
+|---|---|---|
+| `review_position_moments` | a list of `near_stop`, `weekend`, `day_end`, `near_target`, `gave_back`, `profit_1r`, `stalled`, `opposite_signal`; `all`; `none` or `[]` | the moments of an open position that are reviewed (default all). Positions are reviewed with the AI only |
+| `review_order_moments` | a list of `target_first`, `out_of_reach`, `about_to_fill`, `session_change`; `all`; `none` or `[]` | the moments of a waiting order that are reviewed (default all) |
+| `review_actions` | a list of `tighten`, `close`; `all`; `none` or `[]` | what a review may do to an open position (default both). An answer that is off is not offered to the AI and is not applied; with none, positions are not reviewed |
+| `review_min_confidence` | 0–10 | the AI's own confidence from which its answer is applied (default 0 = any); below it the answer is recorded only. The measured record of an order out of reach is not held back |
+| `review_min_stop_gap_r` | 0.25–3 | how far a stop moved by a review must stay from the price, in R (default 0.25); a nearer stop is refused |
+| `cancel_at_window_close` | a list of `scalp`, `intraday`; `all`; `off` or `[]` | modes whose waiting orders are cancelled at the first look after the mode's window has closed (default none: a window stops new orders only). Positions are not touched |
 
 Where a review can be read afterwards: each one is a line in the service log and the activity feed
 (`trade review of position <id> (<trigger>: <the trigger in words>): <answer> (done) — AI <n>/10: <its reason>`),

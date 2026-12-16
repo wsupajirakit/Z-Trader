@@ -604,4 +604,67 @@ describe('strategy tests and the reasons of a trade', () => {
             await save({ trade_review: start.mode, trade_review_ai: start.ai }).expect(201);
         }
     });
+
+    it('the review limits and the window close are settings of the dashboard: saved one by one, refused whole when one cannot be read', async () => {
+        const op = await admin();
+        const read = async () => (await op.agent.get('/api/dashboard/settings').expect(200)).body;
+        const save = (body: Record<string, unknown>) =>
+            op.agent.post('/api/dashboard/settings').set('x-csrf-token', op.csrf).send(body);
+        const start = await read();
+        const restore = {
+            review_position_moments: start.review_options.position_moments,
+            review_order_moments: start.review_options.order_moments,
+            review_actions: start.review_options.actions,
+            review_min_confidence: start.review_options.min_confidence,
+            review_min_stop_gap_r: start.review_options.min_stop_gap_r,
+            cancel_at_window_close: start.cancel_at_window_close,
+        };
+        try {
+            // what the review did before these settings: everything, both answers, any confidence, 0.25R, orders kept
+            await save({
+                review_position_moments: 'all',
+                review_order_moments: 'all',
+                review_actions: 'all',
+                review_min_confidence: 0,
+                review_min_stop_gap_r: 0.25,
+                cancel_at_window_close: [],
+            }).expect(201);
+            const base = await read();
+            assert.equal(base.review_options.position_moments.length, 8);
+            assert.equal(base.review_options.order_moments.length, 4);
+            assert.deepEqual(base.review_options.actions, ['tighten', 'close']);
+            assert.equal(base.review_options.min_confidence, 0);
+            assert.equal(base.review_options.min_stop_gap_r, 0.25);
+            assert.deepEqual(base.cancel_at_window_close, []);
+            // one at a time: the others stay
+            const one = (await save({ review_actions: ['tighten'] }).expect(201)).body;
+            assert.deepEqual(one.review_options, { ...base.review_options, actions: ['tighten'] });
+            await save({ review_min_confidence: 7, review_min_stop_gap_r: 0.75 }).expect(201);
+            await save({ review_position_moments: ['gave_back', 'near_stop'], review_order_moments: [] }).expect(201);
+            assert.deepEqual((await read()).review_options, {
+                position_moments: ['near_stop', 'gave_back'],
+                order_moments: [],
+                actions: ['tighten'],
+                min_confidence: 7,
+                min_stop_gap_r: 0.75,
+            });
+            await save({ cancel_at_window_close: ['intraday'] }).expect(201);
+            assert.deepEqual((await read()).cancel_at_window_close, ['intraday']);
+            // a request with one value that cannot be read changes nothing at all
+            const before = await read();
+            await save({ review_min_confidence: 3, review_actions: ['widen'] }).expect(400);
+            await save({ review_position_moments: ['near_stop', 'out_of_reach'] }).expect(400);
+            await save({ review_min_stop_gap_r: 0.1 }).expect(400);
+            await save({ review_min_confidence: 11 }).expect(400);
+            await save({ cancel_at_window_close: ['swing'] }).expect(400);
+            const after = await read();
+            assert.deepEqual(after.review_options, before.review_options);
+            assert.deepEqual(after.cancel_at_window_close, before.cancel_at_window_close);
+            // the review itself is untouched by its limits
+            assert.deepEqual(after.trade_review.mode, start.trade_review.mode);
+            assert.deepEqual(after.trade_review.ai, start.trade_review.ai);
+        } finally {
+            await save(restore).expect(201);
+        }
+    });
 });

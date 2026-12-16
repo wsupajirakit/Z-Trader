@@ -1641,3 +1641,110 @@ real broker, the cancels met a stub. **Not run:** any replay (no number of a tra
 
 **After this update the loop is as it was**: nothing here starts or stops it. A deploy restarts the
 service on the server; the loop is off after a restart unless the server is set to resume it.
+
+## 28. Update of 17 Dec 2026 (02:18): reviewing a running position was researched; the owner's switches on the review and on waiting orders at the close of a window
+
+**What the owner asked for** in the night of 16 to 17 Dec, in this order: what happens to an order
+or a position that waits past the end of a trading window; that no AI call is spent outside the
+windows unless something is open or waiting; that a running position is watched in case its
+reason changes, without a careless review cutting a trade that would have run ("research this for
+real"); that every such worry becomes an option the owner controls, each by itself; and, while
+that was being built, that these options are settings inside the web app after sign-in and not
+lines of the server's environment, placed where they belong.
+
+**Answered from the code first.**
+- The AI is called in two places only: the entry check inside a round, and the trade review. A
+  round of scalp or intraday outside its window is skipped before data, TA and AI. Swing and
+  position have no window. The review asks only when a position or a waiting limit order exists
+  and one of its moments fires.
+- The every-minute pass (stops, lock, trail, then the reviews) runs whatever the windows say.
+- A window stops new orders only. A waiting order stays at the broker until its own expiry (an
+  intraday stop order: two hours), so it can fill after the close. Nothing cancelled it then.
+- Stop orders are never reviewed, with or without the AI. Recorded as "not planned" in `TODO.md`.
+
+**The research (addendum U).** One fixed answer (close, tighten 0.25R behind the price, to half of
+the open profit, to entry +0.1R) given every time at one moment of an open position, by the full
+replay, against the same replay that leaves the trade alone: ten variants on intraday (London
+open, four instruments) and ten on swing (three pairs), 2018-2024.
+- **None of the twenty passes, and none is harmful** by the registered rules.
+- A wrong call costs two to eight times what a right one gains. An answer other than "leave it"
+  pays only when it is right in about 2 of 3 cases after half of the open profit has gone, 9 of 10
+  near the first stop, a little over half at the first +1R.
+- The rule proposing the other side fires in 1 of 100 trades, with the trade at -0.5R: too late
+  to keep a profit and too rare to measure.
+- Whether the AI is right that often is not known: the order records readable here hold 78 orders
+  and no review.
+- The replay tool got `--review <moment>=<answer>`; without it its output is byte for byte what
+  it was. Analysis: `tools/replay/review_moments.py`. Report:
+  `zTraderService/docs/backtests/2026-12-17-reviewing-a-running-position.md`; section "Reviewing a
+  running position" of `docs/strategy-research.md`; plan, addendum U.
+
+**The review's question quotes the record of its own moment.** For the four measured moments of
+an open position the question now says how many trades come to that moment, what each fixed
+answer did over the seven years and how often an answer has to be right; the instructions say
+that none of the twenty beat leaving the trade alone. A change of the question only: what it does
+to the AI's answers is not measured.
+
+**The switches** (each by itself; every default is what the bot did before; none was measured).
+They are settings of the web app: saved from the dashboard, kept in the settings file with the
+others, not read from the environment, not in `.env.example`, not part of a risk profile.
+
+| Where in the app | Switch | Default |
+|---|---|---|
+| AI panel, "Review moments" | each of the 8 moments of an open position (with the AI only) | all on |
+| AI panel, "Review moments" | each of the 4 moments of a waiting order | all on |
+| AI panel, "Review limits" | a review may tighten the stop / close the position | both |
+| AI panel, "Review limits" | apply an AI answer from confidence | any |
+| AI panel, "Review limits" | room a tightened stop keeps from the price | 0.25R |
+| Execution control, "When a window closes" | keep or cancel the waiting orders of scalp / intraday | keep |
+
+- The AI panel is on the Terminal (AI workspace), the Bot page and the Settings page; Execution
+  control is on the Terminal (Trader and Ops workspaces) and the Bot page. The two review groups
+  come right after "AI review mode" and fold like the others; "Review limits" is shown with the AI
+  only, because it limits the AI's answers. Each moment carries what the replay said about it.
+- An answer that is switched off is not offered to the AI (it is taken out of the answer schema
+  and of the instructions) and is recorded without being applied if it comes all the same. With
+  neither answer allowed, positions are not reviewed and no AI call is spent on them.
+- An AI answer under the minimum confidence is recorded and reported, and nothing is changed. The
+  measured record that answers an order out of reach has no confidence and is not held back.
+- A stop the AI proposes nearer to the price than the room asked for is refused; the trade keeps
+  the stop it has. 0.25R stays the least a review accepts.
+- "When a window closes" set to Cancel: at the first look after the window of that mode has
+  closed (within a minute), its waiting orders are cancelled and listed in the trade log with the
+  reason; a news blackout is not the end of a window; positions are never touched. With several
+  intraday sessions selected an order is kept while any of them is open.
+- The lock at +1R and the trail from +1.5R are not reviews: none of this touches them.
+- When a switch is not at its default, the review's line in the log ends with "limits: ...".
+
+**Not measured, and said so in the app:** what these limits do to the result, and what cancelling
+at the close of a window does (the replay keeps a waiting order until its expiry). Measuring the
+second is an open item in `TODO.md` and waits for the owner's word.
+
+**Files.** Service: `src/gold/domain/trade-review.ts`, `src/gold/domain/rule-defaults.ts`,
+`src/gold/domain/session-gate.ts`, `src/gold/gold-automate.service.ts`,
+`src/gold/ai/gold-gemini.service.ts`, `tools/replay/ta_replay.js`,
+`tools/replay/review_moments.py`, `tools/research/plan.md`. Web: `features/ai/ReviewLimits.tsx`
+(new), `features/ai/AiSettings.tsx`, `features/ai/aiOptions.ts`, `features/bot/WindowClose.tsx`
+(new), `features/bot/ExecutionControl.tsx`, `api/types.ts`. Tests: `test/trade-review.test.js`,
+`test/e2e/terminal.e2e.test.mts`; `ReviewLimits.test.tsx`, `WindowClose.test.tsx`,
+`AiSettings.test.tsx`. Docs: `docs/api.md`, `docs/strategy-research.md`, the day's report,
+`TODO.md` (new, at the root of the repository).
+
+**Checked**, on a build of a copy of this tree (never in the live folder): the service's build and
+typecheck; eslint on the source and the end-to-end tests (no error; the 190 warnings that were
+there before); prettier on the changed files; `npm run test:instruments` (383 tests in its four
+node runs, none failed; `test/trade-review.test.js` alone: 82, of which 16 are new); `npm run
+test:e2e` (176 of 176, one new: the settings saved one by one and refused whole when one cannot be
+read); the web's `tsc -b`, eslint with no warning allowed, the whole vitest suite (38 files, 223
+tests; 14 new in `ReviewLimits.test.tsx` and `WindowClose.test.tsx`) and `vite build`. The web's
+prettier flags one file this update did not touch (`features/help/riskGuide.ts`). The replay's
+checks were run before the variants of addendum U were read (335 fills and +3.7R on scalp 2024;
+byte for byte without `--review`); the replay tool was not changed after that.
+
+**Not checked:** nothing was looked at in a browser (the layout of the new groups is tested by
+what they contain and save, not by eye); no order was sent to a broker and no AI was asked (the
+tests use stand-ins for both); the 2025-2026 bars were not read; the server's records and log
+cannot be read from here. No local build of the live folder and no start, as the owner said.
+
+**Not committed and not pushed:** the request did not say push. After this update the loop is as
+it was: nothing was started, stopped or restarted.

@@ -1562,3 +1562,173 @@ Registered 16:39; tools/replay/far_orders.py (its T3 part), output runs/t/far-or
   No registered comparison belongs to this: the AI's answers cannot be replayed (addendum R).
 - Limits: as T (fills simulated on 5-minute bars, three pairs, seven years); the bot looks at the
   close of the newest 1-minute bar, the record at 5-minute closes; 2025-2026 not read.
+
+## Addendum U — registered 17 Dec 2026 01:25 +07 (system clock), before any of these numbers was computed
+Reason: the owner (17 Dec) wants a running position watched in case its reason changes: when the
+market or the TA turns bad suddenly the stop is moved up, so that some of the open profit is kept
+instead of none. And the worry that comes with it: a careless review tightens a stop on a trade
+that would have run, and takes the profit it was meant to protect. "It has to be smart enough to
+decide", it works only with the review enabled and "AI review mode" on, and "research this for
+real".
+Known before this: five mechanical ways of keeping open profit, none passed (R1: ratchet50,
+ratchet50-early, near-target, stall-6h, day-flat). The AI's answers cannot be replayed (R4), and
+their first measurement is registered there (after 100 reviews that changed a trade). Not tested
+before: one answer given once at one of the review's own moments. In particular the moment the
+owner describes, the rule itself proposing the other side (`opposite_signal`); half of the best
+open profit given back (`gave_back`); 0.3R from an unmoved first stop (`near_stop`); and a single
+tighter stop at the first +1R (`profit_1r`), where R1 tried a stop that keeps following.
+- U1, a fixed answer at one moment, by the full replay (`ta_replay.js --review <moment>=<answer>`).
+  The moments are found by the live code (`positionTrigger` of `dist/gold/domain/trade-review`)
+  at every 5-minute close, with the bid close as the price and the best open result counted on
+  closes, as the loop does on minute closes; the rule proposing the other side is a round's
+  proposal of the same mode on the other side within the last ten minutes (live any mode's
+  proposal on the instrument counts; the replay runs one mode at a time). One moment per look,
+  each once, at most five a trade, none in the rollover hour: as live. Every moment that fires is
+  used up as live; only the named one gets the answer, the others leave the trade alone. The lock
+  at +1R and the trail from +1.5R run first and never move a stop back. Answers, fixed now:
+    close   the position is closed at the close of that bar (a sell buys back at the ask)
+    tight   the stop goes 0.25R behind the price, the nearest stop the review accepts, when that
+            protects more than the stop held
+    half    the stop goes to the entry plus half of the open profit, when the trade is in profit,
+            the stop is at least 0.25R from the price and protects more than the one held
+    lock    the stop goes to entry +0.1R (the lock of +1R, given early), when the price is at
+            least 0.25R beyond it and it protects more than the one held
+  Ten variants: `opposite_signal` with close, tight, half, lock; `gave_back` with close, tight,
+  lock; `near_stop` with close; `profit_1r` with tight, half. Not run again: `near_target` (R1
+  near-target), `stalled` with close (R1 stall-6h), `day_end` with close (R1 day-flat); `weekend`
+  fires too rarely to say anything.
+  Two panels, each judged by itself. Intraday as R1: --modes intraday --sessions london
+  --max-open 4, the four traded instruments. Swing as R2: --modes swing --max-open 4
+  --cancel-stale swing,position --max-wait swing=720, three pairs. 2018-2024; 2025-2026 is not
+  read. Without `--review` the tool must reproduce `runs/r/traded-current.jsonl` and
+  `runs/r/swing-live.jsonl` line for line before any variant is read. The day's cap of eight
+  reviews is not modelled (the instruments are replayed one after the other): a variant answers
+  at every moment, which is the most that answer can do.
+  Compared with the untouched run as in R1: the R of each UTC fill day under the variant minus
+  under the untouched run, over the days either has a fill; t = mean over its standard error, p
+  one-sided from the normal distribution; training 2018-2022, validation 2023-2024. A variant
+  **passes** only if its daily result is higher with p < 0.05 in training and higher in
+  validation; an intraday variant that passes is then replayed on the seven cloned pairs and with
+  --sessions london,new-york-open and must not be lower there in both periods. A variant is
+  **harmful** if it is lower with p < 0.05 in training (one-sided, for "leaving the trade alone
+  is better") and lower in validation. Twenty comparisons: one in twenty is past p < 0.05 in
+  training by chance alone, which is what the validation years are for.
+- U2, how right a reviewer has to be (a description from the same files; fills are paired one to
+  one, which is not how a variant is judged). For every fill that is in both the untouched run
+  and the variant (same instrument, side, fill time and entry) and at which the answer changed
+  something: its R under the answer minus its R untouched. Reported per variant and period: the
+  number of such fills, the share where the answer was better, the same and worse, the mean gain
+  where it was better (G) and the mean loss where it was worse (L), the share of right calls at
+  which acting breaks even, L / (G + L), and what a reviewer with perfect foresight (acting only
+  where it was better) would add in R a year. Also how often each moment fires at all, per 100
+  fills.
+- U3, the reviews the bot has made (a count, no effect): the reviews of positions in the order
+  records readable here, by trigger and answer, and how many changed a trade. The measurement of
+  R4 stands as registered: nothing is computed about their effect before there are 100.
+- Decisions fixed now. (1) A variant that passes is proposed to the owner as a rule for that
+  moment (an answer by the record, as "out of reach" has one); this addendum switches nothing on.
+  (2) For every moment measured here, the question the AI is put carries the record of that
+  moment: how many trades, what each fixed answer did against leaving the trade alone, and the
+  share of right calls an answer needs. For a harmful variant it also says that leaving the trade
+  alone is the answer unless the closed bars show the turn, to be named with its levels. That is
+  a change of the question only: its effect on the answers is not measured and is labelled so.
+  (3) No answer is refused by a guard on the strength of an average alone: an average says what
+  acting every time does, not what a reviewer that picks its cases does. (4) Whatever the numbers
+  say, a position is reviewed only with the review enabled and "AI review mode" on, as the owner
+  asked and as it is now.
+
+### Addendum U — results (17 Dec 2026 01:56 +07, system clock)
+Checks before any variant was read. The regression (scalp 2024, `--scalp-flat off`): 335 fills,
++3.7R, as before. Without `--review` the tool reproduces `runs/r/traded-current.jsonl` (3,542
+lines) and `runs/r/swing-live.jsonl` (17,967 lines) byte for byte. Outputs:
+`.local/research/runs/u/` (`run.sh`, `run-swing-parallel.sh`, one trade file per variant,
+`review-moments.txt`, `moment-record.json`). Analysis: `tools/replay/review_moments.py`.
+One departure from "one replay at a time": the look of the review makes a swing replay take 2 min
+20 s, so the last seven swing replays ran four at a time (half of the cores; the one that was
+running when the runner was stopped was run again from the start). The results do not depend on it.
+- **U1: no answer passes, and none is harmful.** A fixed answer at one moment against the replay
+  that leaves the trade alone, by fill day: total in training / validation, with the one-sided p
+  for "the answer is better".
+
+  | Moment = answer | Intraday, London open | Swing |
+  |---|---|---|
+  | opposite_signal = close | -3.8R (0.782) / -3.5R (0.841) | -0.8R (0.641) / +1.7R (0.084) |
+  | opposite_signal = tight | -6.6R (0.908) / +0.6R (0.078) | +0.1R (0.159) / +0.7R (0.120) |
+  | opposite_signal = half, = lock | no trade changed | no trade changed |
+  | gave_back = close | -21.9R (0.750) / -32.1R (0.939) | -28.0R (0.833) / +29.5R (0.036) |
+  | gave_back = tight | +4.7R (0.427) / -16.1R (0.829) | -24.2R (0.832) / +24.8R (0.024) |
+  | gave_back = lock | +24.6R (0.007) / -4.5R (0.714) | -15.8R (0.840) / +11.3R (0.049) |
+  | near_stop = close | -25.0R (0.854) / -30.9R (0.959) | +2.5R (0.455) / -6.4R (0.676) |
+  | profit_1r = tight | -9.3R (0.678) / -8.0R (0.735) | -4.2R (0.600) / +5.9R (0.284) |
+  | profit_1r = half | -1.2R (0.534) / -3.3R (0.635) | +14.2R (0.115) / +6.4R (0.201) |
+
+  One of the twenty is past p < 0.05 in training (intraday, the lock given at `gave_back`), which
+  is the number chance alone gives, and it is lower in validation: it does not pass. The three
+  swing `gave_back` answers are lower in training and higher in validation: opposite signs, no
+  finding. Closing an intraday trade 0.3R before its first stop is lower in both periods (-55.9R
+  over the seven years) but not past p < 0.05 in training (p for "leaving it alone is better"
+  0.146, then 0.041): not harmful by the registered rule, and nothing to recommend.
+- **The rule proposing the other side comes too late to keep a profit.** It fires in 1 of 100
+  trades (intraday 24 in seven years, swing 12), and by then the trade is losing: -0.51R open on
+  average (intraday), -0.66R (swing). A stop at half of the open profit, or the lock, was never
+  possible at that moment: there was no open profit. Closing there: -7.3R over seven years
+  (intraday), +0.9R (swing): too few trades to say anything.
+- **U2: how right a reviewer has to be** (2018-2024 together; the same fill with and without the
+  answer, one to one; a description). "Right" is the share of the trades whose result the answer
+  changed in which it was the better call; "needs" is the share at which acting breaks even.
+
+  | Intraday | Trades in 100 | Open when asked | Changed | Right | A right call | A wrong call | Needs | Every time, 7 years |
+  |---|---|---|---|---|---|---|---|---|
+  | gave_back = close | 38 | +0.35R | 1,271 | 61% | +0.66R | -1.16R | 64% | -54.0R |
+  | gave_back = tight | 38 | +0.35R | 1,202 | 67% | +0.55R | -1.13R | 68% | -11.5R |
+  | gave_back = lock | 38 | +0.39R | 186 | 64% | +1.10R | -1.35R | 55% | +20.1R |
+  | near_stop = close | 44 | -0.77R | 1,463 | 87% | +0.22R | -1.83R | 89% | -55.9R |
+  | profit_1r = tight | 43 | +1.11R | 1,437 | 55% | +0.52R | -0.67R | 56% | -17.3R |
+  | profit_1r = half | 43 | +1.10R | 1,375 | 64% | +0.42R | -0.75R | 64% | -4.5R |
+
+  | Swing | Trades in 100 | Open when asked | Changed | Right | A right call | A wrong call | Needs | Every time, 7 years |
+  |---|---|---|---|---|---|---|---|---|
+  | gave_back = close | 45 | +0.41R | 509 | 63% | +0.73R | -1.16R | 61% | +1.5R |
+  | gave_back = tight | 45 | +0.40R | 497 | 68% | +0.59R | -1.18R | 67% | +0.6R |
+  | gave_back = lock | 46 | +0.40R | 144 | 54% | +1.10R | -1.39R | 56% | -4.6R |
+  | near_stop = close | 54 | -0.74R | 595 | 87% | +0.26R | -1.71R | 87% | -3.9R |
+  | profit_1r = tight | 46 | +1.04R | 515 | 58% | +0.53R | -0.73R | 58% | +1.6R |
+  | profit_1r = half | 46 | +1.04R | 512 | 75% | +0.37R | -0.81R | 68% | +20.6R |
+
+  At every moment the share of right calls of "act every time" sits at the share the answer needs:
+  the market gives nothing away there. A wrong call costs two to eight times what a right one
+  gains, because the wrong ones are the trades that went on to their target. So a reviewer adds
+  only by being right more often than the "needs" column: about 2 in 3 when half of the open
+  profit has gone, about 9 in 10 near the first stop, a little over half at the first +1R.
+  The prize for getting it right is large (intraday, training / validation, R a year with perfect
+  foresight): `gave_back` close +76 / +68, tight +51 / +46; `near_stop` close +41 / +40;
+  `profit_1r` tight +45 / +42. Nothing here says the AI has that skill; that is the measurement of
+  R4, still to come.
+- **U3: 0 of 100.** The order records readable here hold 78 orders and no review; the server's
+  records are not readable from here. Nothing can be said about the AI's own answers yet.
+- **Decisions, as registered.** (1) Nothing passed: no rule is proposed, and no moment is
+  answered by a record. (2) The question the AI is put carries the record of its moment
+  (`MOMENT_RECORD` and `momentRecordLines()` in `src/gold/domain/trade-review.ts`, the figures of
+  the two tables above): unmeasured in its effect on the answers. No variant was harmful, so no
+  moment gets the line "leave the trade alone unless". (3) No answer is refused by a guard. (4) A
+  position is reviewed only with the review enabled and "AI review mode" on, as before.
+
+### Addendum U — what was built afterwards (17 Dec 2026 02:17 +07, system clock)
+No number above changes. Decision (2) is in the code: the review's question about an open position
+quotes the record of its own moment (`momentRecordLines()`; nothing for a moment that was not
+measured or for a waiting order), and its instructions say that none of the twenty fixed answers
+beat leaving the trade alone. Its effect on the answers is unmeasured.
+The owner then asked for every worry about the review to be an option of its own, set in the web
+app after sign-in and not in the server's environment. Built, each with the bot's earlier
+behaviour as its default, none measured:
+- the moments reviewed, one switch each: eight of an open position, four of a waiting order;
+- what a review may do to an open position: tighten, close, both or neither (neither: positions
+  are not reviewed); an answer that is off is not offered to the AI and not applied;
+- the AI confidence from which an answer is applied (0 = any); the record of an order out of
+  reach is not held back by it;
+- the room a tightened stop keeps from the price, 0.25R to 3R;
+- per mode that has windows (scalp, intraday): cancel the waiting orders at the close of the
+  window, or keep them (the default).
+The last one changes which orders can fill, and the replay does not model it: it keeps a waiting
+order until its expiry. Measuring it needs an addendum of its own, registered before it is run
+(`TODO.md`). The other four only narrow a review whose effect is itself unmeasured (R4).

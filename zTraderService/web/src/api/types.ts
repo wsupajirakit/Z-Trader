@@ -419,6 +419,13 @@ export interface BotSettings {
   ai_gate: AiGate;
   /** trade review: an open trade or a waiting order is looked at again when a trigger fires, with or without the AI (absent on an older service) */
   trade_review?: TradeReviewState;
+  /** the owner's switches on the trade review, each by itself (absent on a server from before them) */
+  review_options?: ReviewOptionsState;
+  /**
+   * modes whose waiting orders are cancelled once the mode's window has closed; none = a window
+   * stops new orders only (absent on a server from before the setting)
+   */
+  cancel_at_window_close?: WindowMode[];
   /**
    * day trend: "off", or instruments whose intraday breaks are traded on the side of the daily
    * trend only, each with its lookback in days ("XAUUSD=60"). Absent on an older service.
@@ -479,12 +486,43 @@ export interface TradeReviewState {
   ai?: boolean;
 }
 
+/** what a review may do to an open position */
+export type ReviewAction = 'tighten' | 'close';
+/** the modes that trade in windows of the day */
+export type WindowMode = 'scalp' | 'intraday';
+
+/**
+ * The owner's switches on the trade review. They are settings of this app alone: saved here,
+ * never read from the server's environment. The defaults are what the review did before they
+ * existed: every moment, both answers, any confidence, 0.25R.
+ */
+export interface ReviewOptionsState {
+  /** the moments of an open position that are reviewed (with the AI only) */
+  position_moments: string[];
+  /** the moments of a waiting order that are reviewed */
+  order_moments: string[];
+  /** what a review may do to an open position; none = positions are not reviewed */
+  actions: ReviewAction[];
+  /** the AI's confidence (0-10) from which its answer is applied; 0 = any */
+  min_confidence: number;
+  /** how far a stop moved by a review stays from the price, in R (0.25 to 3) */
+  min_stop_gap_r: number;
+}
+
 export type SettingsUpdate = RiskSettingsUpdate &
   AiSettingsUpdate & {
     trade_review?: TradeReviewMode;
     trade_review_max_per_day?: number;
     /** "AI review mode": true = with the AI, false = without */
     trade_review_ai?: boolean;
+    /** the review's switches: a list replaces the whole list ([] = none) */
+    review_position_moments?: string[];
+    review_order_moments?: string[];
+    review_actions?: ReviewAction[];
+    review_min_confidence?: number;
+    review_min_stop_gap_r?: number;
+    /** modes whose waiting orders are cancelled at the close of their window ([] = none) */
+    cancel_at_window_close?: WindowMode[];
     /** "off" or a list like "XAUUSD=60" (5-250 days) */
     day_trend?: string;
   };

@@ -317,6 +317,7 @@ describe('AI settings: every group folds away', () => {
     'Strictness',
     'Trade review',
     'AI review mode',
+    'Review moments',
     'AI quota',
   ];
 
@@ -387,6 +388,7 @@ describe('AI settings: every group folds away', () => {
       'ai:strictness',
       'ai:review',
       'ai:review-ai',
+      'ai:review-moments',
       'ai:quota',
     ]);
     // saved with the other preferences of the terminal

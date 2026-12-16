@@ -54,6 +54,20 @@ export function sessionBlockInfo(
     return null;
 }
 
+/** the modes that trade in windows of the day */
+export const WINDOW_MODES = ['scalp', 'intraday'] as const;
+export type WindowMode = (typeof WINDOW_MODES)[number];
+
+/**
+ * Whether ET minute `min` lies outside every window of a mode that has windows. A news blackout
+ * and the Friday cutoff are not windows: inside one of those the window itself is still open.
+ */
+export function outsideWindows(mode: string, s: SessionSpec, min: number): boolean {
+    if (mode === 'scalp') return !s.scalpWindows.some(([a, b]) => min >= a && min < b);
+    if (mode === 'intraday') return !intradayHours(s).some(([a, b]) => min >= a && min < b);
+    return false;
+}
+
 /** why this mode may not open a trade at ET minute `min` of weekday `dow` (0 = Sunday), or null */
 export function sessionBlock(mode: GoldMode, s: SessionSpec, min: number, dow: number): string | null {
     return sessionBlockInfo(mode, s, min, dow)?.reason ?? null;
