@@ -317,12 +317,27 @@ export function TradeStats({
         }}
       >
         <span>{summary.open} running</span>
-        <span>
-          {summary.closed} closed · {summary.wins} won
-          {summary.closed
-            ? ` (${Math.round((summary.wins / summary.closed) * 100)}%)`
-            : ''}
-        </span>
+        {s ? (
+          <span aria-label="Closed trades">
+            {s.closed} closed ·{' '}
+            <Box component="span" sx={{ color: UP }}>
+              {s.wins} won
+            </Box>{' '}
+            ·{' '}
+            <Box component="span" sx={{ color: DOWN }}>
+              {s.losses} lost
+            </Box>
+            {s.breakeven ? ` · ${s.breakeven} even` : ''}
+            {s.closed ? ` (${pct(s.win_rate)} won)` : ''}
+          </span>
+        ) : (
+          <span>
+            {summary.closed} closed · {summary.wins} won
+            {summary.closed
+              ? ` (${Math.round((summary.wins / summary.closed) * 100)}%)`
+              : ''}
+          </span>
+        )}
         {summary.cancelled ? (
           <Tooltip title="Waiting orders the bot cancelled before they filled: no position was opened, so they are in none of the other figures">
             <span>{summary.cancelled} cancelled before filling</span>

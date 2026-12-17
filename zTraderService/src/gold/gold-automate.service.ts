@@ -564,7 +564,12 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
         this.settingsLoaded = true;
         this.restoreDayState();
         this.restoreTally();
-        if (this.restoreLoopState()) {
+        const resumed = this.restoreLoopState();
+        // what was decided about the loop and why, every start: the owner can read it in the System log
+        const resumeLine = this.resumeLine(resumed);
+        this.logger.log(resumeLine);
+        this.activity.push(resumed ? 'warn' : 'info', resumeLine);
+        if (resumed) {
             const what = `${this.enabledModes().join(', ')} on ${this.enabledInstruments()
                 .map((p) => p.key)
                 .join(', ')}`;
@@ -1944,11 +1949,17 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
      * it comes back, and one that was stopped stays stopped. Meant for a server, where a restart
      * (a deploy, a crash, a reboot) happens with nobody at the dashboard. Off by default: without
      * it the loop is off after every restart unless GOLD_AUTOMATE_ENABLED=true. Read from the
-     * environment only; the dashboard cannot switch it.
+     * environment only; the dashboard cannot switch it. "true" in any case, with spaces or quotes
+     * around it (a value typed as "true" in a deploy tool keeps its quotes), counts as on.
      */
     private resumeLoop(): boolean {
+        const raw = this.configService?.get<string>('GOLD_RESUME_LOOP', 'false') ?? 'false';
         return (
-            (this.configService?.get<string>('GOLD_RESUME_LOOP', 'false') ?? 'false').trim().toLowerCase() === 'true'
+            String(raw)
+                .trim()
+                .replace(/^(['"])(.*)\1$/, '$2')
+                .trim()
+                .toLowerCase() === 'true'
         );
     }
 
@@ -1957,9 +1968,16 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
         return path.join(path.dirname(this.settingsFile), 'loop-state.json');
     }
 
+    /**
+     * Every start and stop is written down, whether GOLD_RESUME_LOOP is on or not: the file is read
+     * only with the setting on. Written only while the setting was on, as it was until 17 Dec 2026,
+     * a loop that was running when the setting was added came back off after the deploy that brought
+     * the setting, and stayed off until Start was pressed once more. A shutdown writes nothing, so a
+     * deploy is never taken for a stop.
+     */
     private persistLoopState(running: boolean) {
         // a service built outside the app (unit tests) never writes
-        if (!this.settingsLoaded || !this.resumeLoop()) return;
+        if (!this.settingsLoaded) return;
         try {
             const f = this.loopStateFile;
             fs.mkdirSync(path.dirname(f), { recursive: true });
@@ -1969,6 +1987,55 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                 `Failed to save the loop state (${errorMessage(e)}) — after a restart the loop will be ${running ? 'off' : 'as the environment says'}`,
             );
         }
+    }
+
+    /** what the last start or stop wrote, read without changing anything: null = nothing written yet */
+    private savedLoopState(): { running: boolean | null; at: string | null } | null {
+        try {
+            const f = this.loopStateFile;
+            if (!fs.existsSync(f)) return null;
+            const raw = JSON.parse(fs.readFileSync(f, 'utf8')) as { running?: unknown; at?: unknown } | null;
+            return {
+                running: typeof raw?.running === 'boolean' ? raw.running : null,
+                at: typeof raw?.at === 'string' ? raw.at : null,
+            };
+        } catch {
+            return { running: null, at: null };
+        }
+    }
+
+    /**
+     * What happens to the loop after a restart (a deploy, a crash), for the dashboard: whether
+     * GOLD_RESUME_LOOP is on in this service's environment, and what the last start or stop wrote.
+     * `saved`: running / stopped; null = nothing written yet, or a file that cannot be read.
+     */
+    resumeState(): { on: boolean; saved: 'running' | 'stopped' | null; saved_at: string | null } {
+        const s = this.savedLoopState();
+        return {
+            on: this.resumeLoop(),
+            saved: s?.running == null ? null : s.running ? 'running' : 'stopped',
+            saved_at: s?.at ?? null,
+        };
+    }
+
+    /** the start-up line: what was decided about the loop and why, in the log and the System log */
+    private resumeLine(resumed: boolean): string {
+        const s = this.savedLoopState();
+        if (!this.resumeLoop()) {
+            return (
+                'After this restart the loop is off: GOLD_RESUME_LOOP is not "true" in this service\'s environment' +
+                (s?.running
+                    ? ' (it was running before the restart; press Start, or set GOLD_RESUME_LOOP=true and redeploy)'
+                    : '')
+            );
+        }
+        if (resumed) return 'GOLD_RESUME_LOOP is on: the loop was running before the restart and runs again';
+        if (!s) {
+            return 'GOLD_RESUME_LOOP is on, but no start or stop has been saved on this server yet: the loop stays off. Press Start once; from then on a restart brings it back';
+        }
+        if (s.running == null)
+            return 'GOLD_RESUME_LOOP is on, but the saved loop state cannot be read: the loop stays off';
+        return 'GOLD_RESUME_LOOP is on: the loop was stopped before the restart, so it stays off';
     }
 
     /** start-up, after the saved settings (and so the selection) are back; true when the loop was switched back on */
@@ -3606,6 +3673,8 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
         }
         return {
             enabled: this.isEnabled(),
+            // after a restart (a deploy, a crash): does the loop come back? GOLD_RESUME_LOOP and what was saved
+            resume_after_restart: this.resumeState(),
             modes: this.enabledModes(),
             // the intraday sessions the loop trades, and every session there is to pick from
             intraday_sessions: this.intradaySessions(),

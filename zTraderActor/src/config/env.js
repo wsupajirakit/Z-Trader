@@ -90,9 +90,18 @@ export function loadConfig(env = process.env) {
 
     // RESUME_ENGINE=true: a loop that was running when the process stopped runs again when it comes
     // back, and one that was stopped stays stopped. For a server, where a redeploy or a crash happens
-    // with nobody at the dashboard. Off by default: the loop is off after every restart.
-    const resume = (str('RESUME_ENGINE') ?? 'false').toLowerCase() === 'true';
-    const stateFile = resume ? (str('ENGINE_STATE_FILE') ?? 'data/engine-state.json') : null;
+    // with nobody at the dashboard. Off by default: the loop is off after every restart. "true" in
+    // any case, with quotes around it or not, is on.
+    // Start and stop are written to ENGINE_STATE_FILE whenever it is given (the server's compose file
+    // gives it), with the setting on or off: the file is read only with it on. Written only with the
+    // setting on, a loop that was running when the setting was added came back off after the deploy
+    // that brought it. Without either, nothing is written (the laptop's data/ is not ignored by git).
+    const resume =
+        (str('RESUME_ENGINE') ?? 'false')
+            .replace(/^(['"])(.*)\1$/, '$2')
+            .trim()
+            .toLowerCase() === 'true';
+    const stateFile = str('ENGINE_STATE_FILE') ?? (resume ? 'data/engine-state.json' : null);
 
     if (problems.length) throw new ConfigError(problems);
 

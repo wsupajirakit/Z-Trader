@@ -214,6 +214,16 @@ export interface IntradaySessionOption {
 
 export interface BotStatus {
   enabled: boolean;
+  /**
+   * after a restart (a deploy, a crash): `on` = GOLD_RESUME_LOOP is "true" in the server's
+   * environment; `saved` = what the last Start or Stop wrote (null = nothing yet, or unreadable).
+   * The loop runs again only when both say so. Absent on a server from before 17 Dec 2026.
+   */
+  resume_after_restart?: {
+    on: boolean;
+    saved: 'running' | 'stopped' | null;
+    saved_at: string | null;
+  };
   modes: GoldMode[];
   /** the intraday sessions the loop trades (absent from servers that only know London open) */
   intraday_sessions?: string[];

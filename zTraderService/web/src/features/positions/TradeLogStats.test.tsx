@@ -195,10 +195,10 @@ describe('trade log: the figures follow the days and the instruments picked', ()
         name: 'Running net result after each closed trade: from $0 to -$8.00, lowest -$14.00, highest +$10.00',
       }),
     ).toBeInTheDocument();
-    // the line on top is as it was
-    expect(
-      within(panel).getByText('4 closed · 2 won (50%)'),
-    ).toBeInTheDocument();
+    // the line on top: closed, won and lost
+    expect(within(panel).getByLabelText('Closed trades')).toHaveTextContent(
+      '4 closed · 2 won · 2 lost (50% won)',
+    );
   });
 
   it('picking an instrument sends it to the server, and the figures and the rows are those of it', async () => {
@@ -226,7 +226,16 @@ describe('trade log: the figures follow the days and the instruments picked', ()
     expect(figure('Win rate').getByText('50%')).toBeInTheDocument();
     expect(figure('Profit factor').getByText('0.30')).toBeInTheDocument();
     expect(screen.getByText('All days · XAUUSD')).toBeInTheDocument();
-    expect(screen.getByText('2 closed · 1 won (50%)')).toBeInTheDocument();
+    expect(screen.getByLabelText('Closed trades')).toHaveTextContent(
+      '2 closed · 1 won · 1 lost (50% won)',
+    );
+    // won and lost each in its own colour, side by side
+    expect(
+      within(screen.getByLabelText('Closed trades')).getByText('1 lost'),
+    ).toBeInTheDocument();
+    expect(
+      within(screen.getByLabelText('Closed trades')).getByText('1 won'),
+    ).toBeInTheDocument();
     expect(
       within(screen.getByRole('group', { name: 'By symbol' })).queryByText(
         'EURUSD',
@@ -451,6 +460,9 @@ describe('the figures panel', () => {
         scope="All days · every instrument"
       />,
     );
+    expect(screen.getByLabelText('Closed trades')).toHaveTextContent(
+      '2 closed · 1 won · 1 lost (50% won)',
+    );
     expect(figure('Longest wins').getByText('4')).toBeInTheDocument();
     expect(figure('Longest losses').getByText('3')).toBeInTheDocument();
     expect(figure('Now').getByText('2 lost')).toBeInTheDocument();
@@ -504,5 +516,26 @@ describe('what the figures are of, in words', () => {
     expect(holdText(60)).toBe('1h 00m');
     expect(holdText(185)).toBe('3h 05m');
     expect(holdText(1500)).toBe('1d 1h');
+  });
+});
+
+describe('the line on top', () => {
+  it('says how many were lost, and how many broke even when any did', () => {
+    const rows = [
+      trade(1, 'EURUSD', 'BUY', 5, '2026-12-01'),
+      trade(2, 'EURUSD', 'BUY', -3, '2026-12-02'),
+      trade(3, 'EURUSD', 'BUY', 0, '2026-12-03'),
+    ];
+    renderCard(
+      <TradeStats
+        summary={{ open: 2, closed: 3, wins: 1, net_usd: 2, gross_usd: 2 }}
+        stats={statsOf(rows)}
+        scope="All days · every instrument"
+      />,
+    );
+    expect(screen.getByLabelText('Closed trades')).toHaveTextContent(
+      '3 closed · 1 won · 1 lost · 1 even (33.3% won)',
+    );
+    expect(screen.getByText('2 running')).toBeInTheDocument();
   });
 });

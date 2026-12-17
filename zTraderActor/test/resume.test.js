@@ -94,5 +94,25 @@ describe('RESUME_ENGINE: a loop that was running comes back after a restart', ()
         const on = loadConfig({ ...base, RESUME_ENGINE: 'true', ENGINE_STATE_FILE: '/app/data/x.json' });
         assert.equal(on.resume, true);
         assert.equal(on.stateFile, '/app/data/x.json');
+        // on with no file named: the default place
+        assert.equal(loadConfig({ ...base, RESUME_ENGINE: 'true' }).stateFile, 'data/engine-state.json');
+        // quotes and case, as a deploy tool may keep them
+        for (const v of ['"true"', "'true'", 'TRUE', ' True '])
+            assert.equal(loadConfig({ ...base, RESUME_ENGINE: v }).resume, true, v);
+        for (const v of ['false', '"false"', '1', 'yes'])
+            assert.equal(loadConfig({ ...base, RESUME_ENGINE: v }).resume, false, v);
+    });
+
+    test('off but with a file named (the server): start and stop are written all the same, so turning the setting on later keeps a running loop', () => {
+        const base = { API_TRADER_URL: 'http://service:6500', API_KEY: 'k'.repeat(40) };
+        const off = loadConfig({ ...base, ENGINE_STATE_FILE: '/app/data/x.json' });
+        assert.equal(off.resume, false);
+        assert.equal(off.stateFile, '/app/data/x.json');
+        // the loop runs and the setting is off: it is written down; a deploy that brings the setting resumes it
+        const first = boot();
+        first.start(['XAUUSD'], 'Sonic');
+        assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).running, true);
+        first.close(); // the deploy that brings the setting
+        assert.equal(resumeEngine(boot()), true);
     });
 });

@@ -11,6 +11,7 @@ import type { GoldMode } from '../../api/types';
 import { capsLabel } from '../../theme/theme';
 import { DayTrend } from './DayTrend';
 import { IntradaySessions } from './IntradaySessions';
+import { ResumeNote } from './ResumeNote';
 import { WindowClose } from './WindowClose';
 import type { LoopControl } from './useLoopControl';
 
@@ -54,6 +55,7 @@ export function LoopSettings({ loop }: { loop: LoopControl }) {
     .filter(([, b]) => b.length);
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+      <ResumeNote resume={status?.resume_after_restart} />
       <Box>
         <Box
           sx={{ ...capsLabel, fontSize: 10, color: 'text.secondary', mb: 0.5 }}

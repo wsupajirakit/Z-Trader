@@ -386,14 +386,64 @@ function tmpSettingsFile() {
     return { dir, file: path.join(dir, 'runtime-settings.json'), state: path.join(dir, 'loop-state.json') };
 }
 
-test('without GOLD_RESUME_LOOP nothing about the running loop is written, and a restart leaves it off', () => {
+test('without GOLD_RESUME_LOOP a restart leaves the loop off, but every start and stop is written down', () => {
     const t = tmpSettingsFile();
     const o = bot({ file: t.file });
     o.setAutomate(true, ['intraday'], ['EURUSD']);
-    assert.equal(fs.existsSync(t.state), false);
+    // written, not read: the file is read only with the setting on
+    assert.equal(JSON.parse(fs.readFileSync(t.state, 'utf8')).running, true);
     const next = bot({ file: t.file });
     assert.equal(next.restoreLoopState(), false);
     assert.equal(next.isEnabled(), false);
+    assert.deepEqual(
+        { on: next.resumeState().on, saved: next.resumeState().saved },
+        { on: false, saved: 'running' },
+    );
+    assert.match(next.resumeLine(false), /^After this restart the loop is off: GOLD_RESUME_LOOP is not "true" in this service's environment \(it was running before the restart; press Start, or set GOLD_RESUME_LOOP=true and redeploy\)$/);
+    fs.rmSync(t.dir, { recursive: true });
+});
+
+test('the setting added while the loop runs: the deploy that brings it resumes the loop (until 17 Dec it came back off)', () => {
+    const t = tmpSettingsFile();
+    // the loop is started while GOLD_RESUME_LOOP is not set
+    bot({ file: t.file }).setAutomate(true, ['intraday'], ['EURUSD']);
+    // the owner sets GOLD_RESUME_LOOP=true and redeploys, without pressing anything
+    const deployed = bot({ env: { GOLD_RESUME_LOOP: 'true' }, file: t.file });
+    assert.equal(deployed.restoreLoopState(), true);
+    assert.equal(deployed.isEnabled(), true);
+    assert.equal(deployed.resumeLine(true), 'GOLD_RESUME_LOOP is on: the loop was running before the restart and runs again');
+    assert.equal(deployed.resumeState().on, true);
+    assert.equal(deployed.resumeState().saved, 'running');
+    assert.match(deployed.resumeState().saved_at, /^\d{4}-\d\d-\d\dT/);
+    fs.rmSync(t.dir, { recursive: true });
+});
+
+test('GOLD_RESUME_LOOP is read as on with quotes, spaces or capitals around "true", and off for anything else', () => {
+    for (const v of ['true', 'TRUE', ' True ', '"true"', "'true'", ' "true" ']) {
+        assert.equal(bot({ env: { GOLD_RESUME_LOOP: v } }).resumeState().on, true, JSON.stringify(v));
+    }
+    for (const v of ['', 'false', '"false"', '1', 'yes', 'on', '"true', 'truee']) {
+        assert.equal(bot({ env: { GOLD_RESUME_LOOP: v } }).resumeState().on, false, JSON.stringify(v));
+    }
+});
+
+test('the start-up line says why the loop is off: nothing saved yet, stopped before, or a state that cannot be read', () => {
+    const t = tmpSettingsFile();
+    const env = { GOLD_RESUME_LOOP: 'true' };
+    assert.equal(
+        bot({ env, file: t.file }).resumeLine(false),
+        'GOLD_RESUME_LOOP is on, but no start or stop has been saved on this server yet: the loop stays off. Press Start once; from then on a restart brings it back',
+    );
+    assert.deepEqual(bot({ env, file: t.file }).resumeState(), { on: true, saved: null, saved_at: null });
+    bot({ file: t.file }).setAutomate(false);
+    assert.equal(bot({ env, file: t.file }).resumeLine(false), 'GOLD_RESUME_LOOP is on: the loop was stopped before the restart, so it stays off');
+    assert.equal(bot({ env, file: t.file }).resumeState().saved, 'stopped');
+    assert.equal(bot({ file: t.file }).resumeLine(false), 'After this restart the loop is off: GOLD_RESUME_LOOP is not "true" in this service\'s environment');
+    fs.writeFileSync(t.state, '{"running": "yes"');
+    assert.equal(bot({ env, file: t.file }).resumeLine(false), 'GOLD_RESUME_LOOP is on, but the saved loop state cannot be read: the loop stays off');
+    assert.deepEqual(bot({ env, file: t.file }).resumeState(), { on: true, saved: null, saved_at: null });
+    fs.writeFileSync(t.state, 'not json');
+    assert.equal(bot({ env, file: t.file }).resumeState().saved, null);
     fs.rmSync(t.dir, { recursive: true });
 });
 

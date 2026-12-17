@@ -1801,3 +1801,57 @@ tests) and `vite build`.
 **Not checked:** the panel was not looked at in a browser: its layout (the tiles, the line, how a
 narrow window wraps it) is tested by what it contains and does, not by eye. Not committed and not
 pushed: the request did not say push. Nothing was started or restarted; the loop is as it was.
+
+## 30. Update of 17 Dec 2026 (12:26): lost on the trade log's top line; a loop that was running is kept across the deploy that brings GOLD_RESUME_LOOP
+
+**What the owner asked for:** the trade log's top line should say how many were lost as well; and
+the owner set GOLD_RESUME_LOOP on the server so that a deploy does not stop the loop, yet after the
+last deploy the loop was stopped: is that a bug?
+
+**The top line** of the trade log's totals now reads "13 closed · 9 won · 4 lost (69% won)", won in
+green and lost in red, with "· N even" when a trade broke even. A server without the figures keeps
+the old line.
+
+**The loop after a deploy: what the code did, and the gap.** With GOLD_RESUME_LOOP=true the service
+resumes the loop at start-up when `loop-state.json` (in the data volume) says it was running. That
+file was written only by a Start or a Stop pressed **while the setting was already in the running
+container**. So a loop started before the setting reached the server left nothing behind: the
+deploy that brought the setting, and every deploy after it, came up with the loop off, until Start
+was pressed once more under the setting. The notes said "press Start once afterwards"; nothing on
+the page said it. Whether that is what happened on the server cannot be seen from here (no access to
+its log or its volume); it is the one way in the code that a deploy with the setting on leaves a
+running loop off, apart from the setting not reaching the container.
+
+**Fixed:**
+- Every Start and Stop is written down whether the setting is on or not; the file is still read
+  only with the setting on, so the laptop (where it is never set) never resumes anything. A loop
+  running when the setting is added now keeps running across the deploy that brings it.
+- The setting is read as on with quotes around "true" as well (a value typed as `"true"` in a deploy
+  tool can keep its quotes), besides capitals and spaces. Anything else is off.
+- At every start one line in the service log and the System log says what was decided and why: the
+  setting is not "true" (and whether the loop was running before), on and resumed, on but stopped
+  before, on but nothing saved yet (press Start once), on but the saved state cannot be read.
+- `GET /gold/status` reports `resume_after_restart: { on, saved, saved_at }`, and the Bot page shows it
+  under Execution control as "After a deploy or restart: runs again / stays off / off: GOLD_RESUME_LOOP
+  is not "true" in this server's environment". That is how the owner can see the setting reached the
+  server without its log.
+- The Actor (Sonic/Scalper) had the same gap with `RESUME_ENGINE`: it now writes its state whenever
+  `ENGINE_STATE_FILE` is given (the compose file gives it on the server; on the laptop nothing is
+  written, as its `data/` is not ignored by git), and reads `"true"` with quotes too.
+
+**What the next deploy does:** if the last Start on the server was pressed while the setting was
+already in the container, the loop comes back; if not, it is off this one time, the Bot page says why,
+and after one Start every later deploy keeps it running.
+
+**Files.** Service: `src/gold/gold-automate.service.ts`, `README.md`, `docs/deploy.md`,
+`docs/go-live.md`. Web: `features/bot/ResumeNote.tsx` (new), `features/bot/ExecutionControl.tsx`,
+`features/positions/TradeStats.tsx`, `api/types.ts`. Actor: `src/config/env.js`. Tests:
+`test/profile-bundles.test.js` (the resume tests rewritten: written without the setting, resumed after
+the setting is added, quotes, the start-up line), `zTraderActor/test/resume.test.js`,
+`ResumeNote.test.tsx` (new), `TradeLogStats.test.tsx`.
+
+**Checked**, on a build of a copy of the tree: service build, typecheck, eslint (no error), prettier on
+the changed file, `test:instruments` (395 tests in its node runs, none failed), `test:e2e` (178 of
+178); web `tsc -b`, eslint, vitest (40 files, 239 tests), `vite build`; the Actor's `npm test` (99 of
+99) and `npm run lint`. Not checked: the server itself (its environment, its volume, its log) and the
+page in a browser. Not committed and not pushed: the request did not say push. Nothing was started.

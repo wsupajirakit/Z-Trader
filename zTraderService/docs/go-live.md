@@ -102,8 +102,10 @@ least once on the server, in the log, the ledger and the cTrader app:
       That is the default: every restart, crash or server reboot leaves the loop off until someone
       presses Start. With `GOLD_RESUME_LOOP=true` in the environment a loop that was running when the
       service stopped runs again when it comes back, and one you stopped stays stopped (the state is
-      `loop-state.json` in the data volume). It says so in the log (`Loop resumed after a restart`), in
-      the activity feed and on Telegram. Decide which of the two you want for the real account, and see
+      `loop-state.json` in the data volume, written at every Start and Stop whether the setting is on
+      or not). It says so in the log (`Loop resumed after a restart`), in the activity feed and on
+      Telegram; when the loop stays off, the start-up line in the System log says why, and the Bot
+      page shows "After a deploy or restart" under Execution control. Decide which of the two you want for the real account, and see
       it happen once on DEMO.
 - [ ] The account floor: set it above the balance for a moment and see `below the account floor` instead of
       a new trade; set it back.
