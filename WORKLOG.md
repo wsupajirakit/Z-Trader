@@ -1746,5 +1746,58 @@ what they contain and save, not by eye); no order was sent to a broker and no AI
 tests use stand-ins for both); the 2025-2026 bars were not read; the server's records and log
 cannot be read from here. No local build of the live folder and no start, as the owner said.
 
-**Not committed and not pushed:** the request did not say push. After this update the loop is as
-it was: nothing was started, stopped or restarted.
+**Pushed** on 17 Dec 2026 at 02:24, when the owner said so (this section was written before that,
+unpushed): one commit, the same tree on both repositories. After this update the local loop is as
+it was: nothing was started, stopped or restarted here. A push redeploys the server; what the
+server did after it cannot be seen from here.
+
+## 29. Update of 17 Dec 2026 (11:15): the trade log has figures, and a symbol filter that moves them with the days
+
+**What the owner asked for:** on the Trade log (all) tab, win and loss, profit and loss, the win
+rate and the other figures of a trade log, taken from the filters, with a symbol filter added next
+to the days; in the place where the net result was shown, but better, more detailed and bigger, and
+folding away as it did before. And: the figures change with the days and the symbol.
+
+**What was built.**
+- **The service.** `GET /api/dashboard/trades` takes `symbol=EURUSD,XAUUSD` beside `from` and
+  `to`. The rows, `summary`, the cancelled orders and the new `stats` are all of the days and the
+  symbols together, for every trade of them and not for one page (the first page of 200 is not what
+  the figures are made of). `symbols` lists every instrument of the ledger whatever is picked, so
+  the choices do not disappear when one is chosen. `stats` comes from `src/trades/ledger-stats.ts`,
+  a plain function of the closed trades: wins, losses, breakeven, win rate, the money (net, gross,
+  commission, swap), profit factor, average win and loss, payoff, net per trade, best and worst,
+  how long a trade is held (mean and median), lots, the longest runs of wins and losses and the
+  run the log ends on, the deepest dip of the running net, the running net after each close (at
+  most 160 points) and the same split by symbol, side, mode and what closed the trade. A win is a net
+  result above zero (the broker's own figure, fees inside); a breakeven ends a run. A cancelled
+  order is no trade and is in none of the figures.
+- **The page** (Trades, Trade log (all)). The line of totals is now a panel: the net result and the
+  win rate at 34 px with a bar of won, even and lost, the running net as a line, fifteen figures
+  with what each means on hover, and four splits with the share won as a bar. It still folds with
+  the "Totals" button, and what is folded is remembered. A tall panel scrolls on its own and never
+  pushes the table out. Next to the days there is a row of symbol buttons ("All symbols" and one
+  for every instrument of the ledger, any number at once); every change goes to the server, and the
+  panel says in words what it is of ("Opened from 2 Dec 2026 · XAUUSD"). While another pick loads
+  the last figures stay on screen, dimmed. With nothing closed in a pick the panel says so in one
+  line. The line on top (running, closed and won, cancelled before filling) is as it was.
+- **An older server** that sends no `stats` or `symbols` gets the old line with the net result and
+  no symbol buttons (it would ignore the pick).
+
+**Files.** Service: `src/trades/ledger-stats.ts` (new), `src/trades/trades.service.ts`,
+`src/trades/dto/trades.dto.ts`, `src/dashboard/dashboard.controller.ts`, `docs/api.md`. Web:
+`features/positions/TradeStats.tsx` and `tradeStatsText.ts` (new), `TradeLog.tsx`, `api/types.ts`,
+`api/dashboard.ts`, `api/queryKeys.ts`, `data/queries.ts`. Tests: `test/ledger-stats.test.js` (new, 9;
+added to `test:instruments`), `test/e2e/trades-ledger.e2e.test.mts` (2 new: the pick narrows the
+rows, the totals and the figures with the range; it holds for the cancelled orders too),
+`TradeLogStats.test.tsx` (new, 12: the figures follow the days and the symbols, folding, an older
+server, the edge cases).
+
+**Checked**, on a build of a copy of the tree (never in the live folder): service build, typecheck,
+eslint (no error), prettier on the changed files, `test:instruments` (392 tests in its node runs,
+none failed), `test:e2e` (178 of 178); web `tsc -b`, eslint with no warning allowed, prettier on
+the changed files (the one file it flags was not touched), the whole vitest suite (39 files, 234
+tests) and `vite build`.
+
+**Not checked:** the panel was not looked at in a browser: its layout (the tiles, the line, how a
+narrow window wraps it) is tested by what it contains and does, not by eye. Not committed and not
+pushed: the request did not say push. Nothing was started or restarted; the loop is as it was.

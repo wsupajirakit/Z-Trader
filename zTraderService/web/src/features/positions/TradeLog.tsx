@@ -1,5 +1,6 @@
 import Box from '@mui/material/Box';
 import Button from '@mui/material/Button';
+import Chip from '@mui/material/Chip';
 import Tooltip from '@mui/material/Tooltip';
 import { useQuery } from '@tanstack/react-query';
 import { useCallback, useId, useMemo, useRef, useState } from 'react';
@@ -24,6 +25,8 @@ import {
   useTerminalPrefs,
 } from '../../shell/terminalStore';
 import { capsLabel } from '../../theme/theme';
+import { TradeStats } from './TradeStats';
+import { scopeText } from './tradeStatsText';
 import { OrderWhyDialog, TradeWhyDialog } from './TradeWhyDialog';
 import { cancelBrief, reviewHint, whyLine } from './tradeWhyText';
 
@@ -112,7 +115,7 @@ const REASON: Record<string, { label: string; color: string; hint: string }> = {
 const when = (iso?: string) =>
   iso ? new Date(iso).toLocaleString('en-GB', { hour12: false }) : '—';
 
-/** the line of totals above the table: folded away it is in the list of what is minimized */
+/** the totals above the table: folded away they are in the list of what is minimized */
 const TOTALS = 'trades.log.totals';
 
 /**
@@ -121,8 +124,10 @@ const TOTALS = 'trades.log.totals';
  * own figures. The rows come a page at a time; the server sends 200 and the next 200 are asked for
  * when a page reaches past them. The first 200 refresh every 30 s.
  *
- * A range of opening days (the viewer's clock) narrows the list at the server, so the totals and
- * the number of pages are those of the range. The line of totals folds away on its own.
+ * A range of opening days (the viewer's clock) and a pick of instruments narrow the list at the
+ * server, so the totals, the figures and the number of pages are those of the range and the pick.
+ * The totals (net result, wins and losses, profit factor, the dip, the runs, the splits) fold away
+ * on their own.
  *
  * A waiting order the bot cancelled before it filled never became a position: it is listed all the
  * same, at the time it was sent, with why it was cancelled (a trade review, the rule dropping the
@@ -130,9 +135,12 @@ const TOTALS = 'trades.log.totals';
  */
 export function TradeLog() {
   const [days, setDays] = useState<DayRange>(NO_RANGE);
+  /** the instruments picked; none = every one */
+  const [picked, setPicked] = useState<string[]>([]);
   const range = useMemo(() => localDayRange(days), [days]);
-  const rangeKey = `${String(range.from)}-${String(range.to)}`;
-  const q = useQuery(tradesQuery('all', range));
+  const symbol = picked.join(',');
+  const rangeKey = `${String(range.from)}-${String(range.to)}-${symbol}`;
+  const q = useQuery(tradesQuery('all', range, symbol || undefined));
   /** the pages after the first, of one range */
   const [older, setOlder] = useState<{
     key: string;
@@ -173,6 +181,7 @@ export function TradeLog() {
         before: next,
         from: range.from,
         to: range.to,
+        ...(symbol ? { symbol } : {}),
         cancelled: 1,
       })
       .then(
@@ -196,7 +205,7 @@ export function TradeLog() {
         busy.current = false;
         setLoading(false);
       });
-  }, [next, range.from, range.to, rangeKey]);
+  }, [next, range.from, range.to, symbol, rangeKey]);
 
   const columns = useMemo<Column<LogRow>[]>(
     () => [
@@ -438,6 +447,11 @@ export function TradeLog() {
       <LoadingState />
     );
   const s = q.data.summary;
+  // what can be picked: every instrument of the ledger, and any picked one the server no longer lists.
+  // An older server sends no list and ignores the pick: then there is nothing to pick from
+  const symbols = q.data.symbols
+    ? [...new Set([...q.data.symbols, ...picked])].sort()
+    : [];
   return (
     <Box
       sx={{
@@ -459,43 +473,23 @@ export function TradeLog() {
           id={totalsId}
           aria-label="Trade log summary"
           sx={{
-            ...capsLabel,
-            fontSize: 10,
-            display: 'flex',
-            flexWrap: 'wrap',
-            columnGap: 2,
             px: 1.5,
-            py: 0.75,
+            py: 1,
             borderBottom: 1,
             borderColor: 'divider',
-            flexShrink: 0,
+            // a tall set of figures never pushes the table out of the panel: it scrolls on its own
+            flexShrink: 1,
+            minHeight: 0,
+            maxHeight: '62%',
+            overflowY: 'auto',
           }}
         >
-          <span>{s.open} running</span>
-          <span>
-            {s.closed} closed · {s.wins} won
-            {s.closed ? ` (${Math.round((s.wins / s.closed) * 100)}%)` : ''}
-          </span>
-          {s.cancelled ? (
-            <Tooltip title="Waiting orders the bot cancelled before they filled: no position was opened, so they are in none of the other figures">
-              <span>{s.cancelled} cancelled before filling</span>
-            </Tooltip>
-          ) : null}
-          <Box sx={{ flex: 1 }} />
-          <span>
-            Net{' '}
-            <Box
-              component="span"
-              className="num"
-              sx={{
-                color: s.net_usd >= 0 ? 'terminal.up' : 'terminal.down',
-                fontSize: 13,
-                fontWeight: 700,
-              }}
-            >
-              {fmtUsd(s.net_usd)}
-            </Box>
-          </span>
+          <TradeStats
+            summary={s}
+            stats={q.data.stats}
+            scope={scopeText(days, picked)}
+            refreshing={!settled}
+          />
         </Box>
       ) : null}
       {failed ? (
@@ -532,9 +526,11 @@ export function TradeLog() {
           getRowId={rowKey}
           caption="Trade log"
           empty={
-            days.from || days.to
-              ? 'No trade was opened in these days'
-              : 'No trades yet'
+            picked.length
+              ? 'No trade matches these filters'
+              : days.from || days.to
+                ? 'No trade was opened in these days'
+                : 'No trades yet'
           }
           pagination={{
             ...paging,
@@ -562,6 +558,44 @@ export function TradeLog() {
                 controls={totalsId}
               />
               <DateRange label="Opened" value={days} onChange={setDays} />
+              {symbols.length ? (
+                <Box
+                  role="group"
+                  aria-label="Symbol filter"
+                  sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5 }}
+                >
+                  <Chip
+                    size="small"
+                    label="All symbols"
+                    color={picked.length ? 'default' : 'primary'}
+                    variant={picked.length ? 'outlined' : 'filled'}
+                    aria-pressed={!picked.length}
+                    onClick={() => {
+                      setPicked([]);
+                    }}
+                  />
+                  {symbols.map((k) => {
+                    const on = picked.includes(k);
+                    return (
+                      <Chip
+                        key={k}
+                        size="small"
+                        label={k}
+                        color={on ? 'primary' : 'default'}
+                        variant={on ? 'filled' : 'outlined'}
+                        aria-pressed={on}
+                        onClick={() => {
+                          setPicked((p) =>
+                            p.includes(k)
+                              ? p.filter((x) => x !== k)
+                              : [...p, k].sort(),
+                          );
+                        }}
+                      />
+                    );
+                  })}
+                </Box>
+              ) : null}
             </Box>
           }
         />

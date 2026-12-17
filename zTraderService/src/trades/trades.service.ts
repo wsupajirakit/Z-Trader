@@ -13,6 +13,7 @@ import { CloseReason, Trade, TradeDocument } from './schemas/trade.schema';
 import { GoldActivityService } from '../gold/records/gold-activity.service';
 import { closeLine, openLine, type JournalOrder, type JournalTrade } from './trade-journal';
 import { tradeWhy, tradeWhyBrief, type TradeWhy, type TradeWhyBrief } from './trade-why';
+import { ledgerStats } from './ledger-stats';
 
 /** ProtoOAExecutionType ORDER_FILLED (3) and ORDER_PARTIAL_FILL (11), by name or number */
 const FILL_EVENTS = new Set<unknown>(['ORDER_FILLED', 'ORDER_PARTIAL_FILL', 3, 11]);
@@ -35,6 +36,8 @@ export interface TradeListQuery {
     to?: number;
     /** with status "all": also the bot's waiting orders that were cancelled before they filled */
     cancelled?: boolean;
+    /** only these instruments: the rows, the totals, the figures and the cancelled orders are of them */
+    symbols?: string[];
 }
 
 /**
@@ -407,14 +410,19 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
         const opened = { ...range };
         if (q.before) opened.$lt = new Date(Math.min(q.before, q.to || q.before));
         if (Object.keys(opened).length) filter.openedAt = opened;
-        const inRange = Object.keys(range).length ? [{ $match: { openedAt: range } }] : [];
+        // the instruments the caller asked for hold for everything below, like the range
+        const picked = q.symbols?.length ? { $in: q.symbols } : null;
+        const only = picked ? { symbol: picked } : {};
+        if (picked) filter.symbol = picked;
+        const scope = { ...(Object.keys(range).length ? { openedAt: range } : {}), ...only };
+        const inRange = Object.keys(scope).length ? [{ $match: scope }] : [];
         const limit = Math.max(1, Math.min(500, q.limit ?? 200));
         // waiting orders the bot cancelled before they filled, by the time they were sent: the same
         // range and the same cursor as the trades, so a page holds what happened in its stretch of time
         const withCancelled = !!q.cancelled && (q.status ?? 'all') === 'all';
         const sent = Object.keys(opened).length ? { createdAt: opened } : {};
         const sentInRange = Object.keys(range).length ? { createdAt: range } : {};
-        const [found, totals, gone, goneCount] = await Promise.all([
+        const [found, totals, gone, goneCount, closedRows, tradedSymbols, cancelledSymbols] = await Promise.all([
             this.trades
                 .find(filter, { _id: 0, __v: 0, closeDealIds: 0 })
                 .sort({ openedAt: -1 })
@@ -443,7 +451,7 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
             withCancelled
                 ? this.orders
                       .find(
-                          { ...CANCELLED_UNFILLED, ...sent },
+                          { ...CANCELLED_UNFILLED, ...sent, ...only },
                           {
                               ...ORDER_BRIEF,
                               orderId: 1,
@@ -467,8 +475,32 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
                       .exec()
                 : Promise.resolve([]),
             withCancelled
-                ? this.orders.countDocuments({ ...CANCELLED_UNFILLED, ...sentInRange }).exec()
+                ? this.orders.countDocuments({ ...CANCELLED_UNFILLED, ...sentInRange, ...only }).exec()
                 : Promise.resolve(0),
+            // the figures of the log: every closed trade of the range and the instruments, not one page of them
+            this.trades
+                .find(
+                    { ...scope, status: 'CLOSED' },
+                    {
+                        _id: 0,
+                        symbol: 1,
+                        side: 1,
+                        lots: 1,
+                        openedAt: 1,
+                        closedAt: 1,
+                        mode: 1,
+                        closeReason: 1,
+                        grossUsd: 1,
+                        commissionUsd: 1,
+                        swapUsd: 1,
+                        netUsd: 1,
+                    },
+                )
+                .lean()
+                .exec(),
+            // what there is to pick from: every instrument of the ledger, whatever the range and the picks
+            this.trades.distinct('symbol').exec(),
+            withCancelled ? this.orders.distinct('symbol', CANCELLED_UNFILLED).exec() : Promise.resolve([]),
         ]);
         // one page of both, newest first: the page is cut at `limit` rows, and the next one starts
         // before the time of its last row. Whatever of either kind is at or after that time is in
@@ -503,6 +535,11 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
                 gross_usd: round2(t?.gross ?? 0),
                 ...(withCancelled ? { cancelled: goneCount } : {}),
             },
+            // the same range and instruments as the totals; closed trades only
+            stats: ledgerStats(closedRows),
+            symbols: [...new Set([...tradedSymbols, ...(cancelledSymbols as unknown[])])]
+                .filter((s): s is string => typeof s === 'string' && s !== '')
+                .sort(),
             next_before: more && page.length ? page[page.length - 1].at : null,
         };
     }

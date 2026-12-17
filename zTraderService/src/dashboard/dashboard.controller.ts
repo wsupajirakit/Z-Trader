@@ -182,7 +182,12 @@ export class DashboardController {
     /** the trade ledger: every position of every instrument, open and closed, newest first */
     @Get('trades')
     async tradeLedger(@Query() q: TradesQuery) {
-        return this.trades.list({ ...q, cancelled: q.cancelled === '1' || q.cancelled === 'true' });
+        const { symbol, ...rest } = q;
+        return this.trades.list({
+            ...rest,
+            cancelled: q.cancelled === '1' || q.cancelled === 'true',
+            ...(symbol ? { symbols: [...new Set(symbol.split(',').map((s) => s.trim().toUpperCase()))] } : {}),
+        });
     }
 
     /** why a position was opened: the rule, its score, the AI's answer, the sizing, the guards and the settings of that round */

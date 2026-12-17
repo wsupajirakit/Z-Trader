@@ -217,6 +217,118 @@ describe('trade ledger', () => {
         assert.deepEqual(symbols(capped), ['XAUUSD']);
     });
 
+    it('the instruments picked narrow the rows, the totals and the figures together with the range', async () => {
+        await ledger.onExecution(XAU_OPEN);
+        await ledger.onExecution(XAU_CLOSE_TP);
+        await ledger.onExecution(EUR_OPEN);
+        const xauOpened = Number(XAU_OPEN.deal.executionTimestamp);
+        const eurOpened = Number(EUR_OPEN.deal.executionTimestamp);
+        const symbols = (out: unknown) => (out as { trades: { symbol: string }[] }).trades.map((t) => t.symbol);
+        // the figures: the one closed gold trade, in every view that holds it
+        const all = await ledger.list({ status: 'all' });
+        assert.equal(all.stats.closed, 1);
+        assert.equal(all.stats.wins, 1);
+        assert.equal(all.stats.net_usd, 9.6);
+        assert.equal(all.stats.win_rate, 100);
+        assert.deepEqual(all.stats.by_symbol, [
+            { key: 'XAUUSD', closed: 1, wins: 1, losses: 0, win_rate: 100, net_usd: 9.6 },
+        ]);
+        // the totals line and the figures agree
+        assert.equal(all.summary.closed, all.stats.closed);
+        assert.equal(all.summary.wins, all.stats.wins);
+        assert.equal(all.summary.net_usd, all.stats.net_usd);
+        // what there is to pick from is the whole ledger, whatever is picked
+        assert.deepEqual(all.symbols, ['EURUSD', 'XAUUSD']);
+
+        const gold = await ledger.list({ status: 'all', symbols: ['XAUUSD'] });
+        assert.deepEqual(symbols(gold), ['XAUUSD']);
+        assert.deepEqual(gold.summary, { open: 0, closed: 1, wins: 1, net_usd: 9.6, gross_usd: 10.08 });
+        assert.equal(gold.stats.closed, 1);
+        assert.deepEqual(gold.symbols, ['EURUSD', 'XAUUSD']);
+
+        const eur = await ledger.list({ status: 'all', symbols: ['EURUSD'] });
+        assert.deepEqual(symbols(eur), ['EURUSD']);
+        assert.deepEqual(eur.summary, { open: 1, closed: 0, wins: 0, net_usd: 0, gross_usd: 0 });
+        assert.equal(eur.stats.closed, 0);
+        assert.equal(eur.stats.win_rate, null);
+        assert.deepEqual(eur.stats.by_symbol, []);
+
+        // both, and one the ledger has never seen
+        assert.deepEqual(symbols(await ledger.list({ status: 'all', symbols: ['XAUUSD', 'EURUSD'] })), [
+            'EURUSD',
+            'XAUUSD',
+        ]);
+        const none = await ledger.list({ status: 'all', symbols: ['GBPUSD'] });
+        assert.deepEqual(symbols(none), []);
+        assert.deepEqual(none.summary, { open: 0, closed: 0, wins: 0, net_usd: 0, gross_usd: 0 });
+        assert.equal(none.stats.closed, 0);
+
+        // the instrument and the range together: the figures are those of both
+        const goldEarly = await ledger.list({ status: 'all', symbols: ['XAUUSD'], from: xauOpened, to: eurOpened });
+        assert.equal(goldEarly.stats.closed, 1);
+        const goldLate = await ledger.list({ status: 'all', symbols: ['XAUUSD'], from: eurOpened });
+        assert.deepEqual(symbols(goldLate), []);
+        assert.equal(goldLate.stats.closed, 0);
+        assert.equal(goldLate.stats.net_usd, 0);
+        // a page inside the pick: the cursor cuts the rows, the figures stay those of the pick
+        const paged = await ledger.list({ status: 'all', symbols: ['XAUUSD'], limit: 1, before: eurOpened });
+        assert.deepEqual(symbols(paged), ['XAUUSD']);
+        assert.equal(paged.stats.closed, 1);
+        // the figures count closed trades only: a closed-only list and the whole list say the same
+        assert.equal((await ledger.list({ status: 'closed' })).stats.closed, all.stats.closed);
+    });
+
+    it('a pick of instruments holds for the cancelled orders too, and the instruments of those can be picked', async () => {
+        const orders = conn.model('Order', OrderSchema);
+        await orders.deleteMany({});
+        await ledger.onExecution(XAU_OPEN);
+        await ledger.onExecution(XAU_CLOSE_TP);
+        const sent = new Date(Number(XAU_OPEN.deal.executionTimestamp) + 3_600_000);
+        const base = {
+            orderType: 'LIMIT',
+            side: 'SELL',
+            strategy: 'GOLD_AI',
+            mode: 'SWING',
+            volume: 0.02,
+            status: 'CANCELLED',
+        };
+        await orders.collection.insertMany([
+            {
+                ...base,
+                uuid: 'gold-swing-eur',
+                symbol: 'EURUSD',
+                price: 1.08,
+                createdAt: sent,
+                updatedAt: sent,
+                cancelledAt: sent,
+            },
+            {
+                ...base,
+                uuid: 'gold-swing-gbp',
+                symbol: 'GBPUSD',
+                price: 1.27,
+                createdAt: sent,
+                updatedAt: sent,
+                cancelledAt: sent,
+            },
+        ]);
+        const all = await ledger.list({ status: 'all', cancelled: true });
+        assert.equal(all.summary.cancelled, 2);
+        // a symbol only a cancelled order has is still there to pick
+        assert.deepEqual(all.symbols, ['EURUSD', 'GBPUSD', 'XAUUSD']);
+        const eur = await ledger.list({ status: 'all', cancelled: true, symbols: ['EURUSD'] });
+        assert.deepEqual(
+            eur.cancelled.map((o: { orderUuid: string }) => o.orderUuid),
+            ['gold-swing-eur'],
+        );
+        assert.equal(eur.summary.cancelled, 1);
+        assert.equal(eur.stats.closed, 0, 'a cancelled order is no trade, and counts in no figure');
+        const gold = await ledger.list({ status: 'all', cancelled: true, symbols: ['XAUUSD'] });
+        assert.deepEqual(gold.cancelled, []);
+        assert.equal(gold.summary.cancelled, 0);
+        await orders.deleteMany({});
+    });
+
     it('says what closed each position asked for; one the ledger has no reason for is left out', async () => {
         const xau = Number(XAU_OPEN.deal.positionId);
         const eur = Number(EUR_OPEN.deal.positionId);

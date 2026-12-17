@@ -819,8 +819,65 @@ export interface LedgerResponse {
     /** when asked for: every such cancelled order of the range */
     cancelled?: number;
   };
+  /**
+   * the figures of the closed trades of the same range and instruments as `summary`, not of one
+   * page (absent on a server from before them)
+   */
+  stats?: LedgerStats;
+  /** every instrument of the ledger, whatever the range and the instruments picked: what can be picked */
+  symbols?: string[];
   /** cursor for the next page (the time of the last row), null on the last page */
   next_before: number | null;
+}
+
+/** one split of the closed trades: an instrument, a side, a mode or what closed the trade */
+export interface LedgerStatGroup {
+  key: string;
+  closed: number;
+  wins: number;
+  losses: number;
+  /** 0-100, one decimal; null = nothing closed */
+  win_rate: number | null;
+  net_usd: number;
+}
+
+/** the figures of the trade log (src/trades/ledger-stats.ts); a win is a net result above zero */
+export interface LedgerStats {
+  closed: number;
+  wins: number;
+  losses: number;
+  breakeven: number;
+  win_rate: number | null;
+  net_usd: number;
+  gross_usd: number;
+  commission_usd: number;
+  swap_usd: number;
+  profit_usd: number;
+  /** negative */
+  loss_usd: number;
+  /** null = no losing trade to divide by */
+  profit_factor: number | null;
+  avg_win_usd: number | null;
+  avg_loss_usd: number | null;
+  payoff: number | null;
+  expectancy_usd: number | null;
+  best_usd: number | null;
+  worst_usd: number | null;
+  avg_hold_min: number | null;
+  median_hold_min: number | null;
+  lots: number;
+  max_win_streak: number;
+  max_loss_streak: number;
+  /** the run the log ends on; null = none (nothing closed, or the last trade broke even) */
+  current_streak: { kind: 'win' | 'loss'; n: number } | null;
+  /** the deepest fall of the running net from its own peak, positive */
+  max_drawdown_usd: number;
+  /** the running net after each close, oldest first */
+  curve: { t: number; v: number }[];
+  by_symbol: LedgerStatGroup[];
+  by_side: LedgerStatGroup[];
+  by_mode: LedgerStatGroup[];
+  by_reason: LedgerStatGroup[];
 }
 
 export interface TradeRow {

@@ -39,9 +39,19 @@ export const qk = {
     history: (instrument: string, days: number) =>
       ['dashboard', 'history', instrument, days] as const,
     positionsAll: ['dashboard', 'positions'] as const,
-    /** the ledger's first page; `from`/`to` = a range of opening times (ms), none = every trade */
-    trades: (status: string, from?: number, to?: number) =>
-      ['dashboard', 'trades', status, from ?? null, to ?? null] as const,
+    /**
+     * the ledger's first page; `from`/`to` = a range of opening times (ms), none = every trade;
+     * `symbol` = the instruments picked ("EURUSD,XAUUSD"), none = every instrument
+     */
+    trades: (status: string, from?: number, to?: number, symbol?: string) =>
+      [
+        'dashboard',
+        'trades',
+        status,
+        from ?? null,
+        to ?? null,
+        symbol ?? null,
+      ] as const,
     tradeWhy: (positionId: number) =>
       ['dashboard', 'trade-why', positionId] as const,
     orderWhy: (uuid: string) => ['dashboard', 'order-why', uuid] as const,

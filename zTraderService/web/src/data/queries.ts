@@ -61,15 +61,18 @@ export const positionsQuery = queryOptions({
 export const tradesQuery = (
   status: 'open' | 'closed' | 'all',
   range: { from?: number; to?: number } = {},
+  /** the instruments picked ("EURUSD,XAUUSD"); none = every one */
+  symbol?: string,
 ) =>
   queryOptions({
-    queryKey: qk.dashboard.trades(status, range.from, range.to),
+    queryKey: qk.dashboard.trades(status, range.from, range.to, symbol),
     queryFn: ({ signal }) =>
       dashboardApi.trades(
         {
           status,
           from: range.from,
           to: range.to,
+          ...(symbol ? { symbol } : {}),
           ...(status === 'all' ? { cancelled: 1 as const } : {}),
         },
         signal,

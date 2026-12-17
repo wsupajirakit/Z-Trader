@@ -84,6 +84,8 @@ export const dashboardApi = {
       to?: number;
       /** 1 = with the waiting orders the bot cancelled before they filled */
       cancelled?: 1;
+      /** only these instruments, comma separated: the rows, the totals and the figures are of them */
+      symbol?: string;
     },
     signal?: AbortSignal,
   ) => api.get<LedgerResponse>(`${base}/trades`, { query: { ...q }, signal }),
