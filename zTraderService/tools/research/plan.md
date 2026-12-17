@@ -1732,3 +1732,141 @@ behaviour as its default, none measured:
 The last one changes which orders can fill, and the replay does not model it: it keeps a waiting
 order until its expiry. Measuring it needs an addendum of its own, registered before it is run
 (`TODO.md`). The other four only narrow a review whose effect is itself unmeasured (R4).
+
+## Addendum V — registered 17 Dec 2026 13:01 +07 (system clock), before any of these numbers was computed
+Reason: the owner (17 Dec) asks which other symbols have a chance of winning when traded: "find
+out for real, and research".
+Known before this: 115 rules from the literature on 31 instruments, none passed, and none on
+indices, metals, energy or crypto. The bot's own rules on the four traded instruments (no edge)
+and on seven other pairs taken together (AUDUSD, NZDUSD, USDCAD, USDCHF, EURGBP, EURJPY, GBPJPY:
+-0.05R intraday, -0.07R swing). Tuning a rule per instrument is ruled out (fits noise). Not done
+before: the bot's rules as they trade, on each of the other 27 instruments of the broker history
+by itself. Seven of them were only ever read as a group; the other twenty (AUDJPY, CADJPY, AUDNZD,
+EURAUD, EURCHF, GBPAUD, XAGUSD, XTIUSD, XBRUSD, US500, USTEC, US30, US2000, DE40, UK100, JP225,
+AUS200, HK50, BTCUSD, ETHUSD) never met the bot's rules at all.
+- V1, the search. Each of the 27 instruments replayed alone (`ta_replay.js`, full replay, costs
+  on, `--max-open 4`, `--to 2024-12-31`; 2025-2026 is not read) under four rules, none tuned:
+    london     --modes intraday --sessions london         (the rule as the bot trades it)
+    new-york   --modes intraday --sessions new-york-open
+    asia       --modes intraday --sessions asia-open
+    swing      --modes swing --cancel-stale swing,position --max-wait swing=720  (as it trades)
+  108 cells. Not run: scalp (the one setup measured as losing), the day-trend filter (built for
+  gold, addendum S), the other five session blocks (P: none passed on the traded instruments).
+  How an instrument without a profile is replayed, fixed now:
+    - the rules, sessions and series of a profile the bot has (`--clone`): EURUSD for AUDUSD,
+      NZDUSD, USDCAD, USDCHF, EURGBP, AUDNZD, EURAUD, EURCHF, GBPAUD; USDJPY for EURJPY, GBPJPY,
+      AUDJPY, CADJPY; XAUUSD for XAGUSD, XTIUSD, XBRUSD, the nine indices, BTCUSD and ETHUSD;
+    - for the instruments cloned from XAUUSD the price format is their own: decimals as in their
+      bars (XAGUSD, XTIUSD, XBRUSD 3; US2000, BTCUSD, ETHUSD 2; US500, USTEC, US30, DE40, UK100,
+      AUS200, HK50 1; JP225 0) and a pip of the power of ten at or under 0.01% of the last close
+      (the rule that gives the bot's own three pips): 0.001 for XAGUSD, XTIUSD, XBRUSD; 0.1 for
+      US500, US2000, AUS200, ETHUSD; 1 for USTEC, US30, DE40, UK100, JP225, HK50, BTCUSD. The pip
+      is used by the duplicate guard only (3 pips). The round-number adjustment of stops and
+      targets is off for them (the bot has gold's $50 figures only; inventing figures for 16
+      markets would be tuning). The pairs keep the format and figures of their base pair;
+    - the 15m and 30m series are built from the 5m bars and the 4h series from the 1h bars where
+      the history has no file (the twenty new instruments have 5m, 1h and 1d only);
+    - costs from `tools/research/lib/costs.js`, as the 115 rules used: the assumed raw spread of
+      each instrument, commission 0.006% a round trip for pairs and metals and none for index,
+      energy and crypto CFDs. No financing in the replay.
+  Checks before any cell is read: the regression (scalp 2024, `--scalp-flat off`: 335 fills,
+  +3.7R); without the new options the tool reproduces `runs/u/intraday-none.jsonl` and
+  `runs/u/swing-none.jsonl` byte for byte; the series built from 5m and 1h bars are compared with
+  the broker's own files on EURUSD (bars that differ, counted), and EURUSD replayed on built
+  series must give at least 99% of the fills of the run on the broker's files under london and
+  under swing. If it does not, the cells of the twenty new instruments are reported as "on built
+  series, not comparable" and no candidate is named among them.
+  Judged per cell on the R of its filled trades, training 2018-2022 and validation 2023-2024: a
+  cell is a **candidate** only with a mean above zero and t >= 2.33 in training, and a mean above
+  zero and t >= 1.65 in validation. With no edge anywhere, 108 cells give 0.05 such cells by
+  chance. Everything else is no candidate, whatever its sign; cells positive in both periods
+  short of that are listed as such and nothing follows from them.
+- V2, a candidate is then checked three ways, each fixed now, each run once:
+    (a) at twice the spread (the spreads of the new instruments are assumed, not measured): the
+        mean must stay above zero in both periods;
+    (b) on 2025-01-01 to the end of the history, the same command: the mean must be above zero.
+        Those years were opened before for other questions; for this instrument and rule they
+        have not been read, and the run is labelled as one run on years that are no longer blind;
+    (c) for a swing cell, the assumed financing of `costs.js` for the nights each trade was held,
+        taken off its R: the mean must stay above zero in both periods.
+  A candidate that passes all of them is a **lead**: reported to the owner as worth a profile on
+  DEMO, with what is still unknown (the real spread, the lot step against the risk a trade, the
+  symbol on the account). It is not called an edge. One that fails any of them is not a lead.
+- V3, a description from the same files, no decision: every cell (fills, mean R, t, both
+  periods); the classes taken together (pairs, metals, energy, indices, crypto) per rule; and the
+  fills a week of each cell.
+- Decisions fixed now. (1) This addendum switches nothing on and adds no instrument: an
+  instrument reaches the bot only on the owner's word. (2) No rule value is changed for any
+  instrument on the strength of this search. (3) If no cell is a candidate, the answer is that
+  the search found no other symbol, and it is said that way.
+
+### Addendum V — results (17 Dec 2026 13:24 +07, system clock)
+Checks before any cell was read. The regression (scalp 2024, `--scalp-flat off`): 335 fills,
++3.7R. Without the new options the tool reproduces `runs/u/intraday-none.jsonl` (3,542 lines) and
+`runs/u/swing-none.jsonl` (17,967 lines) byte for byte. The built series against the broker's own
+files: EURUSD 15m 2 bars of 221,687 with other prices, 30m 1 of 110,854, 4h 1 of 13,867 (gold the
+same); EURUSD replayed on built series gives 959 of 959 fills under london and 379 of 379 under
+swing, each with the same R. Two cells (AUDJPY london, US500 swing) were run once before the rest
+to try the runner; nothing was changed after them. A first start of all cells failed on the
+runner's own arguments before any replay ran. 108 of 108 cells then ran (three at a time).
+Outputs: `.local/research/runs/v/` (`run.sh`, one trade file a cell, `symbol-search.txt`,
+`cells.json`). Analysis: `tools/replay/symbol_search.py`.
+- **V1: no cell is a candidate.** 24 of 108 cells have a mean above zero in training and 23 in
+  validation; 9 in both, none of them at the registered thresholds.
+- The classes taken together, mean R a trade in training / validation:
+
+  | Rule | pairs (13) | silver | oil (2) | indices (9) | crypto (2) |
+  |---|---|---|---|---|---|
+  | london | -0.047 / -0.102 | -0.339 / -0.265 | -0.057 / -0.126 | -0.047 / -0.047 | -0.272 / -0.042 |
+  | new-york | -0.062 / -0.122 | -0.355 / -0.131 | -0.061 / -0.164 | -0.011 / -0.057 | -0.183 / -0.018 |
+  | asia | -0.094 / -0.123 | -0.343 / -0.165 | +0.023 / -0.063 | -0.112 / +0.047 | -0.340 / -0.156 |
+  | swing | -0.088 / -0.103 | -0.028 / -0.146 | +0.017 / +0.040 | -0.083 / -0.024 | +0.124 / -0.178 |
+
+  Every class loses under every intraday rule except single cells; silver, the crosses AUDNZD,
+  EURCHF and EURGBP, UK100 and ETHUSD lose with t below -3 in several cells.
+- Positive in both periods, short of the test (training / validation, mean R and t):
+  USTEC swing +0.201 (2.2) / +0.240 (1.9); GBPAUD swing +0.138 (1.7) / +0.056 (0.4); US30 swing
+  +0.078 (0.8) / +0.048 (0.5); XTIUSD swing +0.037 (0.4) / +0.002 (0.0); DE40 london +0.029 (0.6) /
+  +0.063 (1.0); USTEC new-york +0.034 (0.8) / +0.019 (0.3); USTEC asia +0.045 (0.5) / +0.311 (2.0);
+  US500 asia +0.031 (0.4) / +0.295 (1.7); XBRUSD asia +0.001 (0.0) / +0.047 (0.2).
+- The nearest miss is USTEC under the swing rule: 0.13 short of the training threshold. A
+  description of it from the same file, not a test: longs +0.155R (n 127) / +0.291R (n 98), shorts
+  +0.291R (n 66) / 4 trades; by year -1.0, -6.0, +14.7, +2.9, +28.2, -5.4, +29.8R: three years carry
+  it. Held 4 days at the median, stop 2.0% of the price; with the assumed financing +0.166R (t 1.8) /
+  +0.179R (t 1.4).
+- V2 was not run: there is no candidate. V3 is the table of `symbol-search.txt`.
+- **Decision (3) applies: the search found no other symbol.** Nothing is switched on, no
+  instrument is added, no rule value changes.
+
+## Addendum W — registered 17 Dec 2026 13:24 +07 (system clock), before the run it describes
+Reason: V names no candidate, and by V nothing follows from its near miss. One thing can still be
+learned about it without choosing anything further: USTEC under the swing rule has years that V
+never read. This addendum is that one run, on a cell picked after V was read, and says so.
+- W1, one run: `run.sh one USTEC swing` with `--from 2025-01-01` instead of `--to 2024-12-31`
+  (the swing rule as it trades, the clone and the costs of V), to the end of the history
+  (27 Nov 2026). Those years were opened before for other questions; for this cell they were not
+  read. Reported: fills, mean R, t, by side, and the same with the assumed financing (7% a year
+  long, 2% short, on the days held).
+- W2, the same cell at twice the spread (`--spread-x 2`), 2018-2024 and 2025-2026.
+- Verdict, fixed now: a **lead** only if, on 2025-2026 and with the assumed financing, the mean is
+  above zero with t >= 1.65, and at twice the spread the mean is above zero in 2018-2022,
+  2023-2024 and 2025-2026. Anything less closes the cell: it is then one more rule that looked
+  good in the years it was found in. Under no edge a pass here happens about once in twenty.
+- No other cell of V gets such a run: eight more runs would hand chance four passes.
+- A lead is reported to the owner as worth a profile on DEMO, with what is unknown (whether the
+  account offers the symbol, its real spread and lot step, the financing the broker charges). It
+  switches nothing on.
+
+### Addendum W — results (17 Dec 2026 13:25 +07, system clock)
+One run of each, as registered. Outputs: `.local/research/runs/v/w-test/`, `w-spread2/`,
+`w-test-spread2/`.
+- **W1: USTEC under the swing rule on 2025-2026 is not a lead.** 106 fills, +10.4R, mean +0.098R,
+  t 0.8; with the assumed financing +0.044R, t 0.4 (needed: above zero with t >= 1.65). Longs, the
+  side that carried 2023-2024: 85 trades at +0.002R. Shorts: 21 trades at +0.483R (t 1.5). 2025
+  +13.7R, 2026 -3.4R.
+- W2, twice the spread: +0.190R (t 2.1) in 2018-2022, +0.234R (t 1.8) in 2023-2024, +0.055R (t 0.5)
+  in 2025-2026. Above zero in all three, as that part asked; the spread is not what decides this
+  cell (its stop is 2% of the price).
+- **Verdict: the cell is closed.** In the years it was found in it made +0.20R and +0.24R a
+  trade; in the years after, +0.04R with financing. That is the usual fate of the best of 108.
+  No instrument is added and nothing is switched on.

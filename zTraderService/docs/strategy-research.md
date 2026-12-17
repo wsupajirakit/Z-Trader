@@ -104,6 +104,14 @@ read. It records the method, the results and how to re-run every number.
   only fits noise.
 - **More instruments do not help.** None of the rules passed on indices, metals, energy or crypto,
   and their CFD costs are higher than those of the major FX pairs.
+- **No other symbol has a measured chance of winning under the bot's rules (addenda V and W, 17
+  Dec).** The owner asked which other symbols could win. The bot's rules as they trade (intraday
+  at the London, New York and Asia opens, and swing) on each of the 27 other instruments of the
+  history by itself, 108 full replays, 2018-2024: no cell passes; two in three lose in both
+  periods. Silver, ether, the FTSE and the crosses AUDNZD, EURCHF and EURGBP lose clearly (down to
+  -0.36R a trade). The nearest miss, the Nasdaq-100 under the swing rule (+0.20R and +0.24R a
+  trade), got one registered run on 2025-2026 and made +0.04R after financing: closed. Nothing was
+  added to the bot.
 - **No regime filter was supported.** Prior-day range percentile, 5/60-day range ratio, efficiency
   ratio, NR7, a high-volatility gate and a relative-volume gate were tried. Every split that looked
   better on the traded pairs had the opposite sign, or no effect, on the other pairs.
@@ -1186,6 +1194,65 @@ window ("What changed on the bot", 17 Dec). All of it is control over a review w
 unmeasured; none of it is a gain. Day's report:
 [`docs/backtests/2026-12-17-reviewing-a-running-position.md`](backtests/2026-12-17-reviewing-a-running-position.md).
 
+### Is there another symbol worth trading (addenda V and W, 17 Dec)
+
+The owner asked which other symbols have a chance of winning when traded, "find out for real, and
+research". Until then the bot's own rules had met the four traded instruments and seven other
+pairs as a group; twenty instruments of the history had only ever met the 115 literature rules.
+Registered before any number (plan, addendum V).
+
+**The search.** Each of the 27 other instruments replayed alone under four rules, none tuned:
+the intraday rule at the London open (as it trades), at the New York open and at the Asia open,
+and the swing rule as it trades; 108 cells, 2018-2024, costs on. An instrument without a profile
+borrows the rules of one the bot has (`--clone`): EURUSD for the dollar and cross pairs, USDJPY for
+the yen crosses, XAUUSD for silver, oil, the nine indices and the two crypto pairs, those with
+their own decimals and pip and without gold's round-number figures. Where the history has no
+15-minute, 30-minute or 4-hour file the series is built from the smaller bars; on EURUSD the built
+series give the same fills as the broker's own files, 959 of 959 and 379 of 379. A cell is a
+candidate only with a mean above zero and t >= 2.33 in 2018-2022, and a mean above zero and
+t >= 1.65 in 2023-2024.
+
+**V1: no candidate.** Mean R a trade, training / validation, the classes taken together:
+
+| Rule | 13 pairs | silver | 2 oil | 9 indices | 2 crypto |
+|---|---|---|---|---|---|
+| london | -0.047 / -0.102 | -0.339 / -0.265 | -0.057 / -0.126 | -0.047 / -0.047 | -0.272 / -0.042 |
+| new-york | -0.062 / -0.122 | -0.355 / -0.131 | -0.061 / -0.164 | -0.011 / -0.057 | -0.183 / -0.018 |
+| asia | -0.094 / -0.123 | -0.343 / -0.165 | +0.023 / -0.063 | -0.112 / +0.047 | -0.340 / -0.156 |
+| swing | -0.088 / -0.103 | -0.028 / -0.146 | +0.017 / +0.040 | -0.083 / -0.024 | +0.124 / -0.178 |
+
+24 cells are above zero in training, 23 in validation, 9 in both (a coin would give 27), none at
+the thresholds; 69 lose in both. The clear losers (t below -3 in a period): silver at the London
+and New York opens, ETHUSD, UK100 under every rule, AUDNZD, EURCHF, EURGBP.
+
+**The nearest miss and its one run (W).** USTEC (Nasdaq-100) under the swing rule: +0.201R (t 2.2)
+and +0.240R (t 1.9), 0.13 short of the training threshold. Addendum W, registered before it ran
+and labelled as a cell picked after V was read, gave it the years V never opened, with the
+verdict fixed: a lead only with t >= 1.65 on 2025-2026 after the assumed financing.
+
+| USTEC swing | Fills | Mean R | t | With assumed financing |
+|---|---|---|---|---|
+| 2018-2022 | 193 | +0.201 | 2.2 | +0.166 (1.8) |
+| 2023-2024 | 102 | +0.240 | 1.9 | +0.179 (1.4) |
+| 2025-2026 | 106 | +0.098 | 0.8 | +0.044 (0.4) |
+
+Not a lead: the cell is closed. Its longs, which carried 2023-2024, made +0.002R a trade in
+2025-2026. Twice the spread changes little (the stop is 2% of the price). No other cell got such
+a run: eight more would have handed chance four passes.
+
+**Published evidence, opened the same day.** The intraday momentum in print is in US equity
+indices: the first half-hour return of the S&P 500 ETF forecasts the last (Gao, Han, Li and Zhou,
+*J. Financial Economics* 2018, data 1993-2013), and a 5-minute opening range breakout on QQQ
+(Zarattini and Aziz, SSRN 4416622) whose independent replication finds that "net PnL crosses zero
+at ~2.2¢/share" of slippage. In this search the US indices at the New York open are the least bad
+intraday cells (-0.011R in training) and still below zero after costs.
+
+**Verdict.** The list of instruments is not where a gain is. Adding a symbol adds trades without
+adding an expectation, and the ones most often reached for (silver, ether, the FTSE) are measured
+as worse than what the bot trades. Not measured: the real spread and lot step of the twenty new
+symbols on the account (the spreads are assumed). Day's report:
+[`docs/backtests/2026-12-17-other-symbols.md`](backtests/2026-12-17-other-symbols.md).
+
 ### A day without a trade (addendum L, 8 Dec)
 
 On 7 Dec the loop ran on the server for a day with "Port $50 · high risk", sent no order, and the
@@ -1544,6 +1611,13 @@ instruments held out (-0.03 to -0.06R).
 - **Gotobi.** Bessho, Sugimoto & Suzuki (arXiv 2301.13204): "the USD/JPY rate tends to rise toward
   9:55 every morning in the Gotobi days". Here it was positive in the training years and failed
   validation.
+- **Intraday momentum in US equity indices (opened 17 Dec).** Gao, Han, Li & Zhou, "Market intraday
+  momentum", J. Financial Economics 129 (2018): on S&P 500 ETF data of 1993-2013 the first half-hour
+  return forecasts the last half-hour return. Zarattini & Aziz (SSRN 4416622), a 5-minute opening
+  range breakout on QQQ, 2016-2023; an independent replication
+  (github.com/giovannibrusco/zarattini-2023-orb-qqq) recovers "1,775 trades vs the paper's 1,795"
+  and finds that "net PnL crosses zero at ~2.2¢/share" of slippage and that "2022 alone is 76% of
+  the filtered PnL".
 - **Decay after publication.** McLean & Pontiff (J. Finance 2016), 97 stock-return predictors:
   "Portfolio returns are 26% lower out-of-sample and 58% lower post-publication". This is evidence
   from equities, not FX.
@@ -1711,6 +1785,14 @@ python3 -I tools/replay/window_hours.py /tmp/k
 #  into one directory; --scalp-flat off is the management of before 1 Dec that M0 reproduces)
 node tools/replay/mgmt_ablation.js . $F0 /tmp/e1.json && python3 -I tools/replay/mgmt_table.py /tmp/e1.json
 python3 -I tools/replay/gate_check.py . $F0 /tmp/e2.json
+
+# addendum V: the bot's rules on an instrument it does not trade (one instrument, one rule a file)
+node tools/replay/ta_replay.js $H --symbols USTEC --clone USTEC=XAUUSD:1:1 --modes swing \
+     --cancel-stale swing,position --max-wait swing=720 --max-open 4 --to 2024-12-31 --out /tmp/v/USTEC-swing.jsonl --quiet
+node tools/replay/ta_replay.js $H --symbols AUDJPY --clone AUDJPY=USDJPY --modes intraday --sessions london \
+     --max-open 4 --to 2024-12-31 --out /tmp/v/AUDJPY-london.jsonl --quiet
+python3 -I tools/replay/symbol_search.py /tmp/v          # every <SYMBOL>-<london|new-york|asia|swing>.jsonl there
+node tools/replay/ta_replay.js $H --check-built EURUSD   # the built 15m / 30m / 4h series against the broker's files
 ```
 
 A new rule belongs in the bot only after it has been registered first, has passed the training and

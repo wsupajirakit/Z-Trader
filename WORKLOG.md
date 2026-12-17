@@ -1855,3 +1855,52 @@ the changed file, `test:instruments` (395 tests in its node runs, none failed), 
 178); web `tsc -b`, eslint, vitest (40 files, 239 tests), `vite build`; the Actor's `npm test` (99 of
 99) and `npm run lint`. Not checked: the server itself (its environment, its volume, its log) and the
 page in a browser. Not committed and not pushed: the request did not say push. Nothing was started.
+
+## 31. Update of 17 Dec 2026 (13:26): is there another symbol worth trading? No (addenda V and W)
+
+**What the owner asked for:** which other symbols have a chance of winning when traded; find out
+for real, with research.
+
+**The answer: none.** The bot's rules as they trade, on each of the 27 other instruments of the
+broker history by itself (13 pairs, silver, two oil, nine indices, two crypto), under four rules
+(intraday at the London, New York and Asia opens; swing), 108 full replays over 2018-2024.
+- No cell passes the test fixed before the run (above zero with t >= 2.33 in 2018-2022 and with
+  t >= 1.65 in 2023-2024). 24 cells are above zero in training, 23 in validation, 9 in both; 69 lose
+  in both.
+- Clear losers: silver (-0.27 to -0.36R a trade intraday), ETHUSD, UK100 under every rule, and the
+  crosses AUDNZD, EURCHF, EURGBP.
+- The nearest miss, the Nasdaq-100 (USTEC) under the swing rule: +0.20R a trade in 2018-2022 and
+  +0.24R in 2023-2024, just short of the test. It got one run on 2025-2026, registered before it
+  ran (addendum W): +0.10R a trade, +0.04R after the assumed financing, t 0.4. Not a lead; closed.
+- Published evidence opened the same day points the same way: the intraday momentum in print is
+  in US equity indices, and its replication loses its profit at about two cents a share of
+  slippage.
+- **Nothing was changed on the bot:** no instrument added, no rule value touched.
+
+**The replay tool** (`tools/replay/ta_replay.js`) got what the search needed; without the new
+options its output is byte for byte what it was:
+- `--clone NAME=BASE:decimals:pip`: an instrument of another price scale borrows a profile's rules
+  with its own price format, and without the base's round-number figures;
+- a 15-minute, 30-minute or 4-hour series the history has no file for is built from the 5-minute or
+  1-hour bars (4-hour bars start at 17:00 New York, as the broker's); `--built-series` forces it
+  and `--check-built EURUSD` compares the built series with the broker's files;
+- the spread and commission of an instrument outside the bot's own table come from
+  `tools/research/lib/costs.js`; `--spread-x 2` multiplies every spread.
+New: `tools/replay/symbol_search.py` (the table of cells and the registered test).
+
+**Checked before any cell was read:** the regression (scalp 2024: 335 fills, +3.7R); the two
+reference runs reproduced byte for byte; the built series against the broker's own on EURUSD and
+gold (1 or 2 bars of up to 221,687 differ); EURUSD on built series gives 959 of 959 and 379 of 379
+of the fills, each with the same result.
+
+**Not done:** the spreads of the twenty new instruments are assumed and were not measured on the
+account; whether the account offers each symbol, and at which lot step, was not looked up (the
+service was not started); no rule was fitted to an instrument; scalp and the day-trend filter were
+not run on the 27. The service's own code was not changed, so its tests were not run again.
+
+**Files.** `tools/replay/ta_replay.js`, `tools/replay/symbol_search.py` (new),
+`tools/research/plan.md` (addenda V and W with their results), `docs/strategy-research.md`,
+`docs/backtests/2026-12-17-other-symbols.md` (new). Runs: `.local/research/runs/v/` (not in git).
+
+**Not committed and not pushed:** the request did not say push. Nothing was started; the loop is
+as it was.

@@ -71,6 +71,16 @@
  *   --rr swing=1.5,position=2               override a mode's minimum R:R
  *   --clone AUDUSD=EURUSD,EURJPY=USDJPY     replay a pair the bot has no profile for with another
  *                                           pair's rules (does the rule hold on pairs it was not tuned on?)
+ *           US500=XAUUSD:1:0.1              ... with a price format of its own (addendum V): decimals and pip
+ *                                           (the pip is the duplicate guard's). The round-number adjustment of
+ *                                           stops and targets is then off: the base's figures are not this market's
+ *   --built-series                          research (addendum V): the 15m and 30m series are built from the 5m
+ *                                           bars and the 4h series from the 1h bars (4h bars start at 17:00 New
+ *                                           York, as the broker's) even where the history has the file. Without it
+ *                                           a series is built only where there is no file
+ *   --check-built EURUSD                    prints how the built series compare with the broker's files, and stops
+ *   --spread-x 2                            research: every spread times this (the spreads of the instruments
+ *                                           without a profile are assumed, tools/research/lib/costs.js)
  *   --out trades.jsonl                      one line per order (signal, fill, exit, R)
  *   --accounts accounts.json                the account mode (below) instead of the report per mode
  *   --accounts-out summary.json             its figures as JSON     --accounts-trades <dir>   its orders, one file each
@@ -226,13 +236,22 @@ if (opt('tune')) {
     }
 }
 for (const kv of (opt('clone', '') || '').split(',').filter(Boolean)) {
-    const [name, like] = kv.split('=');
+    const [name, spec] = kv.split('=');
+    const [like, digits, pip] = spec.split(':');
     const base = INSTRUMENTS[like];
+    if (!base) throw new Error(`--clone ${kv}: no profile ${like}`);
     const modes = {};
     for (const [m, spec] of Object.entries(base.modes)) {
         modes[m] = { ...spec, sets: spec.sets.map((x) => (x.symbol === base.key ? { ...x, symbol: name } : x)) };
     }
     INSTRUMENTS[name] = { ...base, key: name, symbolName: name, tradableModes: undefined, session: { ...base.session }, modes };
+    if (digits !== undefined) {
+        // a market of another price scale: its own decimals and pip, and no round figures (the base's are not its own)
+        const d = Number(digits);
+        const p = Number(pip);
+        if (!Number.isInteger(d) || d < 0 || d > 6 || !(p > 0)) throw new Error(`--clone ${kv}: expected NAME=BASE:decimals:pip`);
+        Object.assign(INSTRUMENTS[name], { digits: d, pip: p, round: { ...base.round, buffer: 0, tpBuffer: 0 } });
+    }
 }
 const windows = (s) => s.split(',').map((w) => w.split('-').map(Number));
 const SESSIONS = opt('sessions') ? sessions_mod.parseIntradaySessions(opt('sessions')) : null;
@@ -273,18 +292,94 @@ const SPREAD = {
     GBPJPY: 0.01,
 };
 const COMMISSION = 0.00006; // of the price, per round trip (trade ledger: ~6.6 USD per 100k EURUSD)
+// instruments the table above does not have (addendum V): the costs the 115 research rules used
+// (tools/research/lib/costs.js: assumed raw spreads; no commission on index, energy and crypto CFDs)
+const { COSTS } = require(path.join(ROOT, 'tools/research/lib/costs'));
+const COMMISSION_OF = {};
+for (const s of SYMBOLS) {
+    if (!(s in SPREAD)) {
+        if (!COSTS[s]) throw new Error(`no spread known for ${s}`);
+        SPREAD[s] = COSTS[s].spread;
+        COMMISSION_OF[s] = COSTS[s].commission;
+    }
+}
+const SPREAD_X = Number(opt('spread-x', '1'));
+if (!(SPREAD_X > 0)) throw new Error(`--spread-x ${opt('spread-x')}: expected a number above 0`);
+if (SPREAD_X !== 1) for (const s of Object.keys(SPREAD)) SPREAD[s] *= SPREAD_X;
+const BUILT_SERIES = flag('built-series');
 const M5 = INTERVAL_MS[BASE]; // duration of the bars the replay steps and fills on
 
 const ta = new GoldTaService();
 ta.logger = { log() {}, warn() {}, error() {}, debug() {} };
 
 // ---------- data ----------
-function load(symbol, tf) {
+/** the series a missing one is built from: 15m and 30m from the 5m bars, 4h from the 1h bars */
+const BUILT_FROM = { '15m': '5m', '30m': '5m', '4h': '1h' };
+const HOUR_MS = 3_600_000;
+/**
+ * The start of the bar of `tf` that holds a smaller bar opened at `ts`. 15m and 30m bars start on the
+ * clock (UTC). The broker's 4h bars start at 17:00 New York (21:00 UTC in summer, 22:00 in winter),
+ * the start of its trading day.
+ */
+function bucketStart(ts, tf) {
+    if (tf !== '4h') return Math.floor(ts / INTERVAL_MS[tf]) * INTERVAL_MS[tf];
+    const utcMin = Math.floor(ts / 60_000) % 1440;
+    // New York's offset from UTC at that time, in hours (-5 or -4)
+    const off = Math.round((((etParts(new Date(ts)).min - utcMin + 2160) % 1440) - 720) / 60);
+    const local = ts + (off - 17) * HOUR_MS; // 17:00 New York becomes midnight
+    return Math.floor(local / (4 * HOUR_MS)) * 4 * HOUR_MS - (off - 17) * HOUR_MS;
+}
+function build(symbol, tf) {
+    const out = [];
+    let cur = null;
+    for (const b of load(symbol, BUILT_FROM[tf], true)) {
+        const start = bucketStart(b.ts, tf);
+        if (!cur || cur.ts !== start) {
+            cur = { ts: start, open: b.open, high: b.high, low: b.low, close: b.close, volume: b.volume };
+            out.push(cur);
+        } else {
+            if (b.high > cur.high) cur.high = b.high;
+            if (b.low < cur.low) cur.low = b.low;
+            cur.close = b.close;
+            cur.volume += b.volume;
+        }
+    }
+    return out;
+}
+function load(symbol, tf, fromFile = false) {
     // <SYMBOL>_<TF>.json (fetch_history.py) or <SYMBOL>_<TF>.json.gz (tools/research/fetch_deep.py)
     const file = path.join(HIST, `${symbol}_${TF_FILE[tf]}.json`);
+    const has = fs.existsSync(file) || fs.existsSync(`${file}.gz`);
+    // no file for it, or the built series was asked for: made from the smaller bars
+    if (!fromFile && BUILT_FROM[tf] && (BUILT_SERIES || !has)) return build(symbol, tf);
     const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : zlib.gunzipSync(fs.readFileSync(`${file}.gz`)).toString('utf8');
     const rows = JSON.parse(text);
     return rows.map((r) => ({ ts: r[0], open: r[1], high: r[2], low: r[3], close: r[4], volume: r[5] || 0 }));
+}
+// --check-built EURUSD: how the built series compare with the broker's own files, then stop
+if (opt('check-built')) {
+    const sym = opt('check-built');
+    for (const tf of Object.keys(BUILT_FROM)) {
+        const real = new Map(load(sym, tf, true).map((b) => [b.ts, b]));
+        const made = build(sym, tf);
+        let same = 0;
+        let differ = 0;
+        let extra = 0;
+        const near = (a, b) => Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(a));
+        for (const b of made) {
+            const r = real.get(b.ts);
+            if (!r) extra++;
+            else if (near(r.open, b.open) && near(r.high, b.high) && near(r.low, b.low) && near(r.close, b.close)) same++;
+            else differ++;
+        }
+        const madeTs = new Set(made.map((b) => b.ts));
+        const missing = [...real.keys()].filter((t) => !madeTs.has(t)).length;
+        console.log(
+            `${sym} ${tf}: broker ${real.size} bars, built ${made.length}; same prices ${same}, other prices ${differ}, ` +
+                `built only ${extra}, broker only ${missing}`,
+        );
+    }
+    process.exit(0);
 }
 const LOADED = new Map();
 /** the account mode replays the same history many times: each file is read once */
@@ -362,7 +457,7 @@ function seriesAt(data, tf, nBars, t) {
 
 // ---------- order + position simulation on 5m bid bars ----------
 function costOf(symbol, price) {
-    return SPREAD[symbol] + COMMISSION * price;
+    return SPREAD[symbol] + (COMMISSION_OF[symbol] ?? COMMISSION) * price;
 }
 /** when a position filled at fillTs is closed for time (live: timeExit() in gold-automate.service); null = never */
 function flatTime(mode, fillTs) {
