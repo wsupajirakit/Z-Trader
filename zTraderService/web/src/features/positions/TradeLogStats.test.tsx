@@ -13,7 +13,7 @@ import { json, stubFetch } from '../../test/fetchStub';
 import { renderCard } from '../../test/renderWithProviders';
 import { TradeLog } from './TradeLog';
 import { TradeStats } from './TradeStats';
-import { holdText, scopeText } from './tradeStatsText';
+import { holdText, scopeText, symbolLabel } from './tradeStatsText';
 
 afterEach(() => {
   terminalStore.reset();
@@ -487,6 +487,69 @@ describe('the figures panel', () => {
     expect(
       figure('Net result').getByText('$0.00').closest('[aria-busy]'),
     ).toHaveAttribute('aria-busy', 'true');
+  });
+});
+
+describe('a symbol the ledger could not name yet', () => {
+  it('reads "Unnamed #3", not a bare number: on its button, in its row, in the split and in the scope', async () => {
+    const rows = [
+      trade(9, '#3', 'BUY', 4, '2026-11-27'),
+      trade(1, 'EURUSD', 'BUY', 10, '2026-12-01'),
+    ];
+    const calls = stubFetch({
+      ...baseRoutes(),
+      [GET]: (req: { url: string }) => {
+        const picked = new URL(req.url, 'http://x').searchParams.get('symbol');
+        const shown = picked ? rows.filter((t) => t.symbol === picked) : rows;
+        return json({
+          trades: shown,
+          summary: {
+            open: 0,
+            closed: shown.length,
+            wins: shown.length,
+            net_usd: shown.reduce((n, t) => n + t.netUsd, 0),
+            gross_usd: 0,
+          },
+          stats: statsOf(shown),
+          symbols: ['#3', 'EURUSD'],
+          next_before: null,
+        } satisfies LedgerResponse);
+      },
+    });
+    renderCard(<TradeLog />, 'viewer');
+    const picks = await screen.findByRole('group', { name: 'Symbol filter' });
+    expect(
+      within(picks)
+        .getAllByRole('button')
+        .map((b) => b.textContent),
+    ).toEqual(['All symbols', 'Unnamed #3', 'EURUSD']);
+    // nothing is picked until it is pressed
+    expect(
+      within(picks).getByRole('button', { name: 'Unnamed #3' }),
+    ).toHaveAttribute('aria-pressed', 'false');
+    const table = screen.getByRole('table', { name: 'Trade log' });
+    expect(within(table).getByText('Unnamed #3')).toBeInTheDocument();
+    expect(within(table).queryByText('#3')).toBeNull();
+    expect(
+      within(screen.getByRole('group', { name: 'By symbol' })).getByText(
+        'Unnamed #3',
+      ),
+    ).toBeInTheDocument();
+    // picked, the server is asked for the id as the ledger holds it
+    await userEvent.click(
+      within(picks).getByRole('button', { name: 'Unnamed #3' }),
+    );
+    expect(
+      await screen.findByText('All days · Unnamed #3'),
+    ).toBeInTheDocument();
+    expect(askedFor(calls).get('symbol')).toBe('#3');
+  });
+
+  it('a named symbol is shown as it is', () => {
+    expect(symbolLabel('EURJPY')).toBe('EURJPY');
+    expect(symbolLabel('US500.cash')).toBe('US500.cash');
+    expect(symbolLabel('#3')).toBe('Unnamed #3');
+    expect(symbolLabel('#x')).toBe('#x');
   });
 });
 

@@ -1904,3 +1904,38 @@ not run on the 27. The service's own code was not changed, so its tests were not
 
 **Not committed and not pushed:** the request did not say push. Nothing was started; the loop is
 as it was.
+
+## 32. Update of 17 Dec 2026 (15:29): "#3" in the trade log's symbol filter was EURJPY booked under the broker's id
+
+**What the owner saw:** a button "#3" among the symbols of the trade log, and asked what bug that is.
+
+**What it was.** The trade ledger lists every position of the account, also one the bot did not
+open. A position of an instrument the bot has no profile for (the bot knows XAUUSD, EURUSD, GBPUSD
+and USDJPY) was booked under the broker's id of the symbol, "#3", because nothing looked the name
+up, and with five decimals whatever the instrument. In the ledger read here that is one trade:
+symbol id 3, entry 174.867, opened 27 Nov 2026: EURJPY, not a trade of the gold loop. The row was
+always there; the symbol filter added on 17 Dec put its odd name on a button.
+
+**Fixed.**
+- The service asks the broker for the name and the price decimals of such a symbol
+  (`brokerSymbol()` in `gold-instrument.service.ts`: the symbol list it already reads, and the
+  symbol's details) and, at its once-a-minute look, renames every row booked under an id
+  (`nameUnnamed()` in `trades.service.ts`). Old rows are repaired the first time the service is
+  signed in after this update. A symbol the broker does not name keeps its id and is asked about
+  again at the next look.
+- Until then, and for a symbol that cannot be named, the page reads "Unnamed #3" on the button, in
+  the row, in the split by symbol and in the line that says what the figures are of, with what it
+  is on hover.
+- The lot size of such a row is still worked out as for a currency pair (100,000 units a lot):
+  right for EURJPY, not checked for an index or a metal the bot has no profile for.
+
+**Files.** `src/gold/gold-instrument.service.ts`, `src/trades/trades.service.ts`,
+`web/src/features/positions/tradeStatsText.ts`, `TradeLog.tsx`, `TradeStats.tsx`. Tests:
+`test/e2e/trades-ledger.e2e.test.mts` (booked under the id, renamed with the broker's decimals, the
+broker asked once, a symbol without a name kept), `TradeLogStats.test.tsx` ("Unnamed #3").
+
+**Checked**, on a build of a copy of the tree: build, typecheck, eslint and prettier on the changed
+files, the ledger's end-to-end tests (16 of 16), `test:instruments` (395, none failed), the web's
+positions tests (45 of 45) with `tsc -b` and eslint. Not run: the whole end-to-end and web suites
+(a small change). Not checked: the rename against the real broker (the service was not started);
+the page in a browser. Not committed and not pushed: the request did not say push.

@@ -26,7 +26,7 @@ import {
 } from '../../shell/terminalStore';
 import { capsLabel } from '../../theme/theme';
 import { TradeStats } from './TradeStats';
-import { scopeText } from './tradeStatsText';
+import { UNNAMED_HINT, scopeText, symbolLabel } from './tradeStatsText';
 import { OrderWhyDialog, TradeWhyDialog } from './TradeWhyDialog';
 import { cancelBrief, reviewHint, whyLine } from './tradeWhyText';
 
@@ -266,7 +266,14 @@ export function TradeLog() {
       {
         id: 'symbol',
         header: 'Symbol',
-        cell: (t) => <b>{t.symbol}</b>,
+        cell: (t) =>
+          symbolLabel(t.symbol) === t.symbol ? (
+            <b>{t.symbol}</b>
+          ) : (
+            <Tooltip title={UNNAMED_HINT}>
+              <b>{symbolLabel(t.symbol)}</b>
+            </Tooltip>
+          ),
         sortValue: (t) => t.symbol,
       },
       {
@@ -580,7 +587,8 @@ export function TradeLog() {
                       <Chip
                         key={k}
                         size="small"
-                        label={k}
+                        label={symbolLabel(k)}
+                        title={symbolLabel(k) === k ? undefined : UNNAMED_HINT}
                         color={on ? 'primary' : 'default'}
                         variant={on ? 'filled' : 'outlined'}
                         aria-pressed={on}

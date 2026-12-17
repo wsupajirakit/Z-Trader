@@ -21,6 +21,18 @@ const dayText = (d: string) => {
   return y && m && day ? `${day} ${MONTHS[m - 1] ?? ''} ${y}` : d;
 };
 
+/**
+ * A symbol as it is shown. A position of an instrument the bot has no profile for is booked under
+ * the broker's id ("#3") until the service has asked the broker for its name: such a row reads
+ * "Unnamed #3" rather than a bare number.
+ */
+export const symbolLabel = (symbol: string): string =>
+  /^#\d+$/.test(symbol) ? `Unnamed ${symbol}` : symbol;
+
+/** said on hover of an unnamed symbol */
+export const UNNAMED_HINT =
+  "A position of an instrument the bot has no profile for (opened by hand or by another program on this account). The ledger booked it under the broker's id; it gets the broker's own name the next time the service has signed in.";
+
 /** what the totals are of, in words: the opening days and the instruments picked */
 export function scopeText(days: DayRange, picked: readonly string[]): string {
   const when =
@@ -33,7 +45,7 @@ export function scopeText(days: DayRange, picked: readonly string[]): string {
         : days.to
           ? `Opened up to ${dayText(days.to)}`
           : 'All days';
-  return `${when} · ${picked.length ? picked.join(', ') : 'every instrument'}`;
+  return `${when} · ${picked.length ? picked.map(symbolLabel).join(', ') : 'every instrument'}`;
 }
 
 /** a hold time in minutes: "45m", "3h 05m", "2d 4h"; null = not known */

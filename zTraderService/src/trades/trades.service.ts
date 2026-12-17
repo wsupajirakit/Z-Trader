@@ -154,8 +154,16 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
         }
     }
 
+    /**
+     * A position of a symbol the bot has no profile for (opened by hand, or by another program on
+     * the same account) is booked under the broker's id, "#3", because its name is not known at
+     * the moment of the fill. nameUnnamed() gives such rows the broker's own name afterwards.
+     */
+    private unnamed = true; // the first pass looks once: rows of an earlier run may wait for a name
+
     private profile(symbolId: number) {
         const p = this.instruments.profileBySymbolId(symbolId);
+        if (!p) this.unnamed = true;
         return {
             symbol: p?.key ?? `#${symbolId}`,
             digits: p?.digits ?? 5,
@@ -368,9 +376,38 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
                 const from = Math.min(...orphans.map((o) => new Date(o.openedAt).getTime())) - 60_000;
                 await this.importDeals(from, Date.now());
             }
+            await this.nameUnnamed();
         } catch (err) {
             this.logger.warn(`Trade ledger reconcile failed: ${errorMessage(err)}`);
         }
+    }
+
+    /**
+     * Rows booked under a broker id ("#3") get the broker's own name for that id ("EURJPY") and its
+     * price decimals. Asked only while such rows may exist; a symbol the broker does not name stays
+     * as it is and is asked again at the next pass.
+     */
+    private async nameUnnamed() {
+        if (!this.unnamed) return;
+        const ids = (await this.trades.distinct('symbolId', { symbol: /^#\d+$/ }).exec()) as unknown[];
+        let left = 0;
+        for (const raw of ids) {
+            const id = Number(raw);
+            // a stand-in for the instruments in a test may not have the lookup
+            const found = Number.isFinite(id) ? await this.instruments.brokerSymbol?.(id) : null;
+            if (!found) {
+                left++;
+                continue;
+            }
+            const res = await this.trades.updateMany(
+                { symbolId: id, symbol: `#${id}` },
+                { $set: { symbol: found.name, ...(found.digits == null ? {} : { digits: found.digits }) } },
+            );
+            this.logger.log(
+                `Trade ledger: symbol #${id} is ${found.name} at the broker: ${res.modifiedCount} trade(s) renamed`,
+            );
+        }
+        this.unnamed = left > 0;
     }
 
     private async backfill() {

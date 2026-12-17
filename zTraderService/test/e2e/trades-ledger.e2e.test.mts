@@ -329,6 +329,100 @@ describe('trade ledger', () => {
         await orders.deleteMany({});
     });
 
+    it("a position of a symbol the bot has no profile for is booked under the broker id, then gets the broker's own name", async () => {
+        // EURJPY, opened by hand or by another program on the account: symbol id 3, no profile
+        const JPY_OPEN = {
+            executionType: 'ORDER_FILLED',
+            deal: {
+                dealId: '957000001',
+                positionId: '692500001',
+                symbolId: '3',
+                tradeSide: 'BUY',
+                volume: '100000',
+                filledVolume: '100000',
+                executionPrice: 174.867,
+                executionTimestamp: '1795766557857',
+                moneyDigits: 2,
+                dealStatus: 'FILLED',
+            },
+            order: { orderType: 'MARKET', closingOrder: false },
+            position: { positionId: '692500001', price: 174.867, positionStatus: 'POSITION_STATUS_OPEN' },
+        };
+        await ledger.onExecution(JPY_OPEN);
+        await ledger.onExecution(EUR_OPEN);
+        // at the fill the name is not known: the broker's id stands in for it
+        let rows = await trades.find({}).sort({ symbolId: 1 }).lean().exec();
+        assert.deepEqual(
+            rows.map((r: { symbol: string }) => r.symbol),
+            ['EURUSD', '#3'],
+        );
+        // the instruments in this test cannot name it: a pass leaves the row as it is and does not fail
+        ctrader.positions = [JPY_OPEN.position, EUR_OPEN.position].map((p) => ({
+            ...p,
+            tradeData: { symbolId: p === JPY_OPEN.position ? '3' : '1', tradeSide: 'BUY', volume: '100000' },
+        }));
+        await ledger.reconcile();
+        assert.equal((await trades.findOne({ symbolId: 3 }).lean().exec()).symbol, '#3');
+
+        // a service that can ask the broker: the next pass renames the row and takes the broker's decimals
+        const asked: number[] = [];
+        const named = new TradesService(
+            trades,
+            conn.model('Order', OrderSchema),
+            ctrader,
+            {
+                profileBySymbolId: (id: number) => PROFILES[id] ?? null,
+                brokerSymbol: (id: number) => {
+                    asked.push(id);
+                    return Promise.resolve(id === 3 ? { name: 'EURJPY', digits: 3 } : null);
+                },
+            },
+            { push() {} },
+        );
+        named.backfilled = true;
+        await named.reconcile();
+        rows = await trades.find({}).sort({ symbolId: 1 }).lean().exec();
+        assert.deepEqual(
+            rows.map((r: { symbol: string; digits: number }) => [r.symbol, r.digits]),
+            [
+                ['EURUSD', 5],
+                ['EURJPY', 3],
+            ],
+        );
+        assert.deepEqual(asked, [3], 'only the unnamed symbol is asked about');
+        // what there is to pick from no longer holds the id
+        assert.deepEqual((await named.list({ status: 'all' })).symbols, ['EURJPY', 'EURUSD']);
+        assert.deepEqual(
+            (await named.list({ status: 'all', symbols: ['EURJPY'] })).trades.map((t: { symbol: string }) => t.symbol),
+            ['EURJPY'],
+        );
+        // nothing left to name: the broker is not asked again
+        await named.reconcile();
+        assert.deepEqual(asked, [3]);
+        // a symbol the broker does not name stays under its id and is asked about again at the next pass
+        await trades.updateOne({ symbolId: 3 }, { $set: { symbol: '#77', symbolId: 77 } });
+        const again = new TradesService(
+            trades,
+            conn.model('Order', OrderSchema),
+            {
+                ...ctrader,
+                positions: [],
+                getPositions: () => Promise.resolve({ position: [] }),
+                getDealList: () => Promise.resolve({ deal: [] }),
+            },
+            {
+                profileBySymbolId: (id: number) => PROFILES[id] ?? null,
+                brokerSymbol: (id: number) => (asked.push(id), Promise.resolve(null)),
+            },
+            { push() {} },
+        );
+        again.backfilled = true;
+        await again.reconcile();
+        await again.reconcile();
+        assert.deepEqual(asked, [3, 77, 77]);
+        assert.equal((await trades.findOne({ symbolId: 77 }).lean().exec()).symbol, '#77');
+    });
+
     it('says what closed each position asked for; one the ledger has no reason for is left out', async () => {
         const xau = Number(XAU_OPEN.deal.positionId);
         const eur = Number(EUR_OPEN.deal.positionId);

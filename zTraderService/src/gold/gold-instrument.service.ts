@@ -219,6 +219,43 @@ export class GoldInstrumentService {
         this.idByNumber.set(id, key);
     }
 
+    /** what the broker calls a symbol id, asked once per id */
+    private readonly brokerNames = new Map<number, { name: string; digits: number | null }>();
+
+    /**
+     * The broker's own name and price decimals of a symbol the bot has no profile for (a position
+     * opened by hand or by another program on the same account: the trade ledger lists those too).
+     * null = not signed in, the broker does not list the id, or it could not be asked.
+     */
+    async brokerSymbol(symbolId: number): Promise<{ name: string; digits: number | null } | null> {
+        const known = this.brokerNames.get(symbolId);
+        if (known) return known;
+        if (!this.ctraderService.isAuthorized) return null;
+        try {
+            const hit = (await this.symbolList()).find((s) => Number(s.symbolId) === symbolId);
+            // letters, digits, dot, dash and underscore only: the name is also a filter value
+            const name = String(hit?.symbolName ?? '')
+                .trim()
+                .replace(/[^A-Za-z0-9._-]/g, '')
+                .slice(0, 24);
+            if (!name) return null;
+            let digits: number | null = null;
+            try {
+                const res: any = await this.ctraderService.getSymbolById(symbolId);
+                const d = Number((res?.symbol ?? [])[0]?.digits);
+                if (Number.isInteger(d) && d >= 0 && d <= 8) digits = d;
+            } catch {
+                // the name alone is worth having; the decimals stay as they were
+            }
+            const out = { name, digits };
+            this.brokerNames.set(symbolId, out);
+            return out;
+        } catch (e) {
+            this.logger.warn(`Could not ask the broker for the name of symbol ${symbolId}: ${errorMessage(e)}`);
+            return null;
+        }
+    }
+
     private symbolList(): Promise<any[]> {
         if (!this.listPromise) {
             this.listPromise = this.ctraderService

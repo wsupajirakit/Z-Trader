@@ -8,7 +8,7 @@ import type {
 } from '../../api/types';
 import { fmtUsd } from '../../lib/pnl';
 import { capsLabel } from '../../theme/theme';
-import { holdText } from './tradeStatsText';
+import { holdText, symbolLabel } from './tradeStatsText';
 
 const UP = 'terminal.up';
 const DOWN = 'terminal.down';
@@ -582,7 +582,11 @@ export function TradeStats({
                   gap: 1,
                 }}
               >
-                <Split title="By symbol" groups={s.by_symbol} />
+                <Split
+                  title="By symbol"
+                  groups={s.by_symbol}
+                  name={symbolLabel}
+                />
                 <Split title="By side" groups={s.by_side} />
                 <Split
                   title="By mode"
