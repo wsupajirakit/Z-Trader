@@ -1220,6 +1220,8 @@ export interface CtraderSignIn {
   authorized: boolean;
   /** why the service is not signing in; null = it signs in */
   held: string | null;
+  /** what to do while it is held, in order (absent from a server from before them) */
+  steps?: string[];
 }
 
 /** a token as the server shows it: whether it is there, and its last four characters */
@@ -1269,10 +1271,18 @@ export interface CtraderAccounts {
   running: string | null;
   /** the selection differs from what runs: the service is signed out until it is restarted */
   restartRequired: boolean;
+  /** what is left to do while `restartRequired`, in order */
+  pendingSteps?: string[];
   signIn: CtraderSignIn;
 }
 
-export interface CtraderActivateResult extends CtraderAccounts {
+/** what is left to do after a change that worked, in order; empty = nothing */
+export interface CtraderFollowUp {
+  next?: string[];
+}
+
+export interface CtraderActivateResult
+  extends CtraderAccounts, CtraderFollowUp {
   changed: boolean;
   unchecked: string[];
 }

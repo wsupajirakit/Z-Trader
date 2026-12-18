@@ -103,6 +103,7 @@ describe('a start with a saved LIVE account selected', () => {
             accountId: 888,
             authorized: false,
             held: null,
+            steps: [],
         });
         assert.equal((await a.agent.get('/api/dashboard/account').expect(200)).body.mode, 'LIVE');
         assert.equal(ctrader().accountScope, 'LIVE:888');

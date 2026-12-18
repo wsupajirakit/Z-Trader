@@ -62,6 +62,8 @@ export interface CtraderAccountStatus {
     authorized: boolean;
     /** why the service is not signing in (a switch waits for a restart, or the selection cannot be used); null = it signs in */
     held: string | null;
+    /** what to do while it is held, in order; empty when it signs in */
+    steps: string[];
 }
 
 export const ENVIRONMENT_ACCOUNT_LABEL = 'Server environment';
@@ -84,6 +86,8 @@ export class CtraderService implements OnModuleInit, OnModuleDestroy {
     private signedInWith: string | null = null;
     /** set = the service stays signed out and does not reconnect (see holdSignIn); null = it signs in */
     private held: string | null = null;
+    /** what to do while it is held, in order (account-guidance.ts) */
+    private heldSteps: string[] = [];
     /** spaces out historical-data requests (cTrader allows ~5/s per app) */
     private readonly historyLimiter = new RequestLimiter(HISTORY_MIN_INTERVAL_MS);
 
@@ -117,6 +121,7 @@ export class CtraderService implements OnModuleInit, OnModuleDestroy {
             await this.identity.ready();
             if (this.identity.blocked) {
                 this.held = this.identity.blocked;
+                this.heldSteps = this.identity.blockedSteps ?? [];
                 return;
             }
         }
@@ -153,6 +158,7 @@ export class CtraderService implements OnModuleInit, OnModuleDestroy {
             accountId: saved ? saved.accountId : (env?.accountId ?? null),
             authorized: this.isAccountAuthorized,
             held: this.held,
+            steps: this.held === null ? [] : [...this.heldSteps],
         };
     }
 
@@ -161,8 +167,9 @@ export class CtraderService implements OnModuleInit, OnModuleDestroy {
      * or a restart. Used when another account was selected in the app: this process keeps the
      * state of the account it started with, so it must not touch the broker again as that account.
      */
-    public holdSignIn(reason: string): void {
+    public holdSignIn(reason: string, steps: readonly string[] = []): void {
         this.held = reason;
+        this.heldSteps = [...steps];
         if (this.reconnectTimeout) clearTimeout(this.reconnectTimeout);
         this.logger.warn(`Signed out of cTrader and staying out: ${reason}`);
         this.isAccountAuthorized = false;
@@ -179,6 +186,7 @@ export class CtraderService implements OnModuleInit, OnModuleDestroy {
         // an account that cannot be used at all stays held: only a restart reads the selection again
         if (this.identity?.blocked) return;
         this.held = null;
+        this.heldSteps = [];
         this.reconnectAttempts = 0;
         this.logger.log('Signing in to cTrader again');
         // a socket still closing reconnects from its close handler

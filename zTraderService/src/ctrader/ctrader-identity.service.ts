@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { errorMessage } from '../common/utils/errors';
+import { blockedGuide, stepsLine, type Guidance } from './account-guidance';
 import { deriveAccountKey, openSecret, sealSecret } from './account-secrets';
 import {
     CtraderAccount,
@@ -72,6 +73,7 @@ export class CtraderIdentityService implements OnModuleInit {
     private done = false;
     private account: RunningAccount | null = null;
     private why: string | null = null;
+    private whySteps: string[] = [];
     private pair: AccountTokenPair | null = null;
     private app: OpenApiApplication | null = null;
     private key: Buffer | null = null;
@@ -105,6 +107,16 @@ export class CtraderIdentityService implements OnModuleInit {
     /** why the service must not sign in; null = it may */
     get blocked(): string | null {
         return this.why;
+    }
+
+    /** what to do about it, in order (account-guidance.ts); empty when nothing blocks */
+    get blockedSteps(): string[] {
+        return this.why ? [...this.whySteps] : [];
+    }
+
+    private block(g: Guidance): void {
+        this.why = g.message;
+        this.whySteps = g.steps;
     }
 
     /** the account the environment describes (no secret) */
@@ -250,9 +262,7 @@ export class CtraderIdentityService implements OnModuleInit {
                 .lean()
                 .exec();
             if (!doc) {
-                this.why =
-                    'the cTrader account selected in the app no longer exists. Select an account under ' +
-                    'Settings, cTrader account, then restart the service';
+                this.block(blockedGuide.recordGone());
                 return;
             }
             const id = String(doc._id);
@@ -268,10 +278,7 @@ export class CtraderIdentityService implements OnModuleInit {
             if (application === 'own') {
                 // tokens are issued to one application: the server's tokens cannot sign in under another
                 if (doc.tokens !== 'own') {
-                    this.why =
-                        `the cTrader account "${doc.label}" has its own application but no tokens of its own, and the ` +
-                        "server's tokens belong to the server's application. Enter its tokens under Settings, " +
-                        'cTrader account, or select another account, then restart the service';
+                    this.block(blockedGuide.applicationWithoutTokens(doc.label));
                     return;
                 }
                 try {
@@ -282,10 +289,7 @@ export class CtraderIdentityService implements OnModuleInit {
                     };
                 } catch {
                     // the reason is not echoed: it could only describe key material
-                    this.why =
-                        `the application saved with the cTrader account "${doc.label}" cannot be read (API_KEY was ` +
-                        'changed after it was saved, or the record is damaged). Enter its application and tokens ' +
-                        'again under Settings, cTrader account, or select another account, then restart the service';
+                    this.block(blockedGuide.applicationUnreadable(doc.label));
                     return;
                 }
             }
@@ -300,10 +304,7 @@ export class CtraderIdentityService implements OnModuleInit {
                     };
                 } catch {
                     // the reason is not echoed: it could only describe key material
-                    this.why =
-                        `the tokens saved with the cTrader account "${doc.label}" cannot be read (API_KEY was ` +
-                        'changed after they were saved, or the record is damaged). Enter its tokens again under ' +
-                        'Settings, cTrader account, or select another account, then restart the service';
+                    this.block(blockedGuide.tokensUnreadable(doc.label));
                     return;
                 }
             }
@@ -318,12 +319,13 @@ export class CtraderIdentityService implements OnModuleInit {
             this.app = null;
             // the driver's message stays in the log: it can name hosts, and `blocked` is shown in the app
             this.logger.error(`could not read the cTrader account selection: ${errorMessage(e)}`);
-            this.why =
-                'the cTrader account selected in the app could not be read from the database. ' +
-                'Restart the service once the database answers';
+            this.block(blockedGuide.databaseUnread());
         } finally {
             this.done = true;
-            if (this.why) this.logger.error(`Not signing in to cTrader: ${this.why}`);
+            if (this.why) {
+                this.logger.error(`Not signing in to cTrader: ${this.why}`);
+                this.logger.error(`What to do: ${stepsLine(this.whySteps)}`);
+            }
         }
     }
 }

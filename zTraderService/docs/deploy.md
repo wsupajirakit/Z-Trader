@@ -417,7 +417,12 @@ there, the service signs in with the account of the environment exactly as befor
   balance of the account before starting the loop.
 - **When the selection cannot be used** (its record is gone, its tokens do not open, the database cannot be
   read at start-up) the service does not sign in at all and says why. It never falls back to another
-  account. Select an account in the app and restart.
+  account. The panel, the System log and the start-up log say what to do, step by step; an account whose
+  tokens or application cannot be read is mended in place ("Change", enter them again, restart).
+- **Every refusal says what to do.** A change the app refuses comes with numbered steps to get there (which
+  tab, which button, when to restart, when to press Start), shown in the form or in a window that stays
+  open. The form checks what it can before anything is sent. After a change that worked, the steps that
+  remain (restart the service, then press Start on the Bot page) stay on the panel until they are done.
 - **`CTRADER_ALLOW_LIVE`** still guards `CTRADER_ACCOUNT_MODE=LIVE` in the environment, unchanged. A LIVE
   account saved in the app is guarded by the admin role, the typed word, the audit entry and the restart.
 

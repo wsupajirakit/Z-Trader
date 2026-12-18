@@ -1,9 +1,10 @@
-import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { ACTOR_NOT_CONFIGURED, ActorBridgeService } from '../actor-bridge/actor-bridge.service';
 import { demoContext } from '../common/demo/demo-context';
 import { errorMessage } from '../common/utils/errors';
+import { guide, next, refusal, stepsLine } from '../ctrader/account-guidance';
 import { CtraderIdentityService, type SealedField } from '../ctrader/ctrader-identity.service';
 import { CtraderTokenService } from '../ctrader/ctrader-token.service';
 import { CtraderService, ENVIRONMENT_ACCOUNT_LABEL, type CtraderAccountStatus } from '../ctrader/ctrader.service';
@@ -77,6 +78,8 @@ export interface CtraderAccountsView {
     running: string | null;
     /** the selection differs from what runs: the service is signed out until it is restarted */
     restartRequired: boolean;
+    /** what is left to do while `restartRequired`, in order; empty otherwise */
+    pendingSteps: string[];
     signIn: CtraderAccountStatus;
 }
 
@@ -111,9 +114,10 @@ const num = (v: Num) => (typeof v === 'number' ? v : Number(v?.toString?.() ?? v
 
 const SEALED = '+accessTokenSealed +refreshTokenSealed +clientIdSealed +clientSecretSealed';
 
-const OWN_APPLICATION_NEEDS_OWN_TOKENS =
-    "An account with its own application needs its own tokens: the server's tokens were issued to the server's " +
-    'application and do not sign in under another';
+/** what is left to do after a change that worked, in order; empty = nothing */
+export interface FollowUp {
+    next: string[];
+}
 
 const applicationOf = (d: { application?: string | null }): ApplicationSource =>
     d.application === 'own' ? 'own' : 'server';
@@ -147,7 +151,7 @@ const applicationOf = (d: { application?: string | null }): ApplicationSource =>
  * counts only.
  */
 @Injectable()
-export class CtraderAccountsService {
+export class CtraderAccountsService implements OnApplicationBootstrap {
     private readonly logger = new Logger(CtraderAccountsService.name);
 
     constructor(
@@ -163,6 +167,17 @@ export class CtraderAccountsService {
         private readonly actor: ActorBridgeService,
     ) {}
 
+    /** a start-up at which the service does not sign in: said in the System log with what to do */
+    onApplicationBootstrap() {
+        const why = this.identity.blocked;
+        if (!why) return;
+        const steps = this.identity.blockedSteps;
+        this.activity.push(
+            'error',
+            `The service is not signing in to cTrader: ${why}.${steps.length ? ` What to do: ${stepsLine(steps)}` : ''}`,
+        );
+    }
+
     // ---------------- reads ----------------
 
     async list(): Promise<CtraderAccountsView> {
@@ -173,6 +188,9 @@ export class CtraderAccountsService {
         const running = this.runningKey();
         const env = this.identity.environment();
         const selected = selectedId ?? ENVIRONMENT_TARGET;
+        const picked = docs.find((d) => String(d._id) === selected);
+        const selectedLabel = picked?.label ?? ENVIRONMENT_ACCOUNT_LABEL;
+        const selectedMode = picked?.mode ?? env.mode;
         return {
             environment: {
                 label: ENVIRONMENT_ACCOUNT_LABEL,
@@ -186,6 +204,7 @@ export class CtraderAccountsService {
             selected,
             running,
             restartRequired: selected !== running,
+            pendingSteps: selected !== running ? next.afterSwitch(selectedLabel, selectedMode) : [],
             signIn: this.ctrader.accountStatus(),
         };
     }
@@ -209,12 +228,12 @@ export class CtraderAccountsService {
 
     // ---------------- changes (admin) ----------------
 
-    async create(dto: CreateCtraderAccountDto, by: string): Promise<SavedAccountView> {
+    async create(dto: CreateCtraderAccountDto, by: string): Promise<SavedAccountView & FollowUp> {
         demoContext.assertNotDemo('Saving a cTrader account');
         const app = this.checkedApplication(dto.label, dto.clientId, dto.clientSecret);
         const own = this.checkedTokens(dto.label, dto.accessToken, dto.refreshToken);
         if (app) {
-            if (!own) throw new BadRequestException(OWN_APPLICATION_NEEDS_OWN_TOKENS);
+            if (!own) throw refusal(400, guide.ownApplicationNeedsOwnTokens());
         } else this.assertServerApplication();
         if (own) await this.assertChainIsFree(own, null, app?.clientId ?? null);
         const id = new Types.ObjectId();
@@ -241,27 +260,31 @@ export class CtraderAccountsService {
             });
         } catch (e) {
             if ((e as { code?: number } | null)?.code === 11000) {
-                throw new ConflictException(`A ${dto.mode} account with this account id is saved already`);
+                throw refusal(409, guide.accountSavedAlready(dto.mode));
             }
             throw e;
         }
         this.logger.log(
             `cTrader account saved in the app: "${dto.label}" (${dto.mode}, account ${dto.accountId}${app ? ', its own application' : ''})`,
         );
-        return this.one(String(id));
+        return { ...(await this.one(String(id))), next: next.afterAdd(dto.label, dto.mode === 'LIVE') };
     }
 
-    async update(id: string, dto: UpdateCtraderAccountDto): Promise<SavedAccountView> {
+    async update(id: string, dto: UpdateCtraderAccountDto): Promise<SavedAccountView & FollowUp> {
         demoContext.assertNotDemo('Changing a cTrader account');
         const doc = (await this.accounts.findById(id).select(SEALED).lean().exec()) as SealedDoc | null;
-        if (!doc) throw new NotFoundException('No such saved account');
+        if (!doc) throw refusal(404, guide.notFound());
         const label = dto.label ?? doc.label;
         const runs = this.identity.saved?.id === id;
+        // what the process holds of the account it started with cannot change under it. An account
+        // that could not sign in at all (see CtraderIdentityService.blocked) holds nothing: it is
+        // mended in place and read again at the restart
+        const fixed = runs && !this.identity.blocked;
         const had = applicationOf(doc);
 
         // ---- the application it signs in under from now on ----
         if (dto.application === 'server' && (dto.clientId || dto.clientSecret)) {
-            throw new BadRequestException("The server's application has no client id or secret to enter here");
+            throw refusal(400, guide.serverApplicationHasNoFields());
         }
         const wants = dto.application ?? (dto.clientId ? 'own' : had);
         let app: { clientId: string; clientSecret: string } | null = null;
@@ -272,49 +295,46 @@ export class CtraderAccountsService {
             if (dto.clientId || dto.clientSecret) {
                 // a secret alone replaces the secret of the application it has
                 const clientId = dto.clientId ?? storedClientId;
-                if (!clientId)
-                    throw new BadRequestException('Its own application needs a client id and a client secret');
+                if (!clientId) throw refusal(400, guide.applicationNeedsBoth());
                 app = this.checkedApplication(label, clientId, dto.clientSecret);
                 anotherApplication = had !== 'own' || clientId !== storedClientId;
             } else if (had !== 'own') {
-                throw new BadRequestException('Its own application needs a client id and a client secret');
+                throw refusal(400, guide.applicationNeedsBoth());
             }
         } else if (dto.clientSecret) {
-            throw new BadRequestException("The server's application has no client id or secret to enter here");
+            throw refusal(400, guide.serverApplicationHasNoFields());
         }
         const applicationTouched = anotherApplication || app !== null;
         // fixed for the life of the process, like the account: the session, every reconnect and every
         // renewal of this process belong to the application it started with
-        if (runs && applicationTouched) {
-            throw new ConflictException(
-                `"${doc.label}" is the account this service started with, and its application is fixed until the ` +
-                    'service stops. Select another account, restart the service, then change its application',
-            );
-        }
+        if (fixed && applicationTouched) throw refusal(409, guide.fixedWhileRunning(doc.label, 'application'));
         if (wants === 'server' && anotherApplication) this.assertServerApplication();
 
         // ---- its tokens ----
         if (dto.useServerTokens && (dto.accessToken || dto.refreshToken)) {
-            throw new BadRequestException("Either the server's tokens or tokens of its own, not both");
+            throw refusal(400, guide.eitherServerTokensOrOwn());
         }
         const own = this.checkedTokens(label, dto.accessToken, dto.refreshToken);
         const tokens = own ? 'own' : dto.useServerTokens ? 'server' : doc.tokens;
-        if (wants === 'own' && tokens !== 'own') throw new BadRequestException(OWN_APPLICATION_NEEDS_OWN_TOKENS);
+        if (wants === 'own' && tokens !== 'own') throw refusal(400, guide.ownApplicationNeedsOwnTokens());
         // tokens are issued to one application: those it keeps would be another application's
         if (anotherApplication && tokens === 'own' && !own) {
-            throw new BadRequestException(
+            throw refusal(
+                400,
                 wants === 'own'
-                    ? 'Tokens are issued to one application: enter the access token and the refresh token that were ' +
-                          'issued to this application together with it'
-                    : "Tokens are issued to one application: enter tokens issued to the server's application, or " +
-                          "choose the server's tokens",
+                    ? guide.newApplicationNeedsItsTokens(doc.label)
+                    : guide.backToServerNeedsTokens(doc.label),
             );
         }
         // the account this process started with keeps the kind of tokens it started with
-        if (runs && tokens !== doc.tokens) {
-            throw new ConflictException(
-                `"${doc.label}" is the account in use and signs in with ${doc.tokens === 'own' ? 'its own tokens' : "the server's tokens"}: ` +
-                    'select another account and restart before changing that',
+        if (fixed && tokens !== doc.tokens) {
+            throw refusal(
+                409,
+                guide.fixedWhileRunning(
+                    doc.label,
+                    'tokens',
+                    doc.tokens === 'own' ? 'its own tokens' : "the server's tokens",
+                ),
             );
         }
         if (own) {
@@ -350,7 +370,7 @@ export class CtraderAccountsService {
             set.expiresAt = null;
             set.refreshedAt = null;
         }
-        if (!Object.keys(set).length && !Object.keys(unset).length) throw new BadRequestException('Nothing to change');
+        if (!Object.keys(set).length && !Object.keys(unset).length) throw refusal(400, guide.nothingToChange());
         await this.accounts
             .updateOne(
                 { _id: doc._id },
@@ -362,7 +382,7 @@ export class CtraderAccountsService {
             .exec();
         if (runs) {
             // in force at once: the next sign-in (or the next heartbeat of a live session) uses the new pair
-            if (own) this.identity.usePair({ ...own, expiresAt: null, refreshedAt: null });
+            if (own && fixed) this.identity.usePair({ ...own, expiresAt: null, refreshedAt: null });
             if (dto.label !== undefined) this.identity.renameRunning(dto.label);
         }
         const what = [
@@ -377,24 +397,22 @@ export class CtraderAccountsService {
             dto.label !== undefined && dto.label !== doc.label ? `renamed from "${doc.label}"` : '',
         ].filter(Boolean);
         this.logger.log(`cTrader account "${label}" changed in the app${what.length ? `: ${what.join(', ')}` : ''}`);
-        return this.one(id);
+        // what is left to do: nothing, unless a restart is waiting for this account (it is read again then)
+        const awaited = (runs && !fixed) || (!runs && (await this.selectedId()) === id);
+        return { ...(await this.one(id)), next: awaited ? next.afterChangeOfSelected() : [] };
     }
 
-    async remove(id: string): Promise<{ removed: true; label: string }> {
+    async remove(id: string): Promise<{ removed: true; label: string } & FollowUp> {
         demoContext.assertNotDemo('Removing a cTrader account');
         const doc = await this.accounts.findById(id).lean().exec();
-        if (!doc) throw new NotFoundException('No such saved account');
+        if (!doc) throw refusal(404, guide.notFound());
         if ((await this.selectedId()) === id) {
-            throw new ConflictException(`"${doc.label}" is the selected account: select another account first`);
+            throw refusal(409, guide.removeSelected(doc.label));
         }
-        if (this.identity.saved?.id === id) {
-            throw new ConflictException(
-                `"${doc.label}" is the account this service started with: restart the service before removing it`,
-            );
-        }
+        if (this.identity.saved?.id === id) throw refusal(409, guide.removeRunning(doc.label));
         await this.accounts.deleteOne({ _id: doc._id }).exec();
         this.logger.log(`cTrader account "${doc.label}" removed from the app`);
-        return { removed: true, label: doc.label };
+        return { removed: true, label: doc.label, next: [] };
     }
 
     /**
@@ -404,47 +422,38 @@ export class CtraderAccountsService {
     async activate(
         dto: ActivateCtraderAccountDto,
         by: string,
-    ): Promise<CtraderAccountsView & { changed: boolean; unchecked: string[] }> {
+    ): Promise<CtraderAccountsView & FollowUp & { changed: boolean; unchecked: string[] }> {
         demoContext.assertNotDemo('Changing the cTrader account');
         const target = dto.target === ENVIRONMENT_TARGET ? null : dto.target;
         let label = ENVIRONMENT_ACCOUNT_LABEL;
         let mode: string = this.identity.environment().mode;
         if (target) {
             const doc = (await this.accounts.findById(target).select(SEALED).lean().exec()) as SealedDoc | null;
-            if (!doc) throw new NotFoundException('No such saved account');
-            if (!this.readable(doc)) {
-                throw new ConflictException(
-                    applicationOf(doc) === 'own'
-                        ? `The application or the tokens saved with "${doc.label}" can no longer be read (API_KEY was ` +
-                              'changed after they were saved): enter them again first'
-                        : `The tokens saved with "${doc.label}" can no longer be read (API_KEY was changed after they were ` +
-                              'saved): enter its tokens again first',
-                );
-            }
+            if (!doc) throw refusal(404, guide.notFound());
+            if (!this.readable(doc)) throw refusal(409, guide.unreadable(doc.label, applicationOf(doc) === 'own'));
             if (applicationOf(doc) === 'own' && doc.tokens !== 'own') {
-                throw new ConflictException(`"${doc.label}": ${OWN_APPLICATION_NEEDS_OWN_TOKENS}`);
+                const g = guide.ownApplicationNeedsOwnTokens();
+                throw refusal(409, {
+                    message: `"${doc.label}": ${g.message}`,
+                    steps: [`Settings, cTrader account: press "Change" on "${doc.label}".`, ...g.steps],
+                });
             }
             if (applicationOf(doc) === 'server') this.assertServerApplication();
             // real money: the admin types the word, and the server checks it was typed
             if (doc.mode === 'LIVE' && dto.confirm !== LIVE_CONFIRMATION) {
-                throw new BadRequestException(
-                    `"${doc.label}" is a LIVE account (real money): type ${LIVE_CONFIRMATION} to confirm`,
-                );
+                throw refusal(400, guide.liveNeedsTheWord(doc.label, LIVE_CONFIRMATION));
             }
             label = doc.label;
             mode = doc.mode;
         }
-        if (target === (await this.selectedId())) return { ...(await this.list()), changed: false, unchecked: [] };
+        if (target === (await this.selectedId())) {
+            return { ...(await this.list()), changed: false, unchecked: [], next: [] };
+        }
 
         // what the account in use must satisfy; a service already signed out for a switch has nothing running
-        const unchecked = this.ctrader.signInHeld === null ? await this.assertSafeToLeave(by) : [];
+        const unchecked = this.ctrader.signInHeld === null ? await this.assertSafeToLeave(by, label) : [];
         if (unchecked.length && dto.acknowledgeUnchecked !== true) {
-            throw new ConflictException({
-                statusCode: 409,
-                error: 'Conflict',
-                message: `Not checked: ${unchecked.join('; ')}. Confirm to change the account all the same.`,
-                unchecked,
-            });
+            throw refusal(409, guide.notChecked(unchecked), { unchecked });
         }
 
         await this.selection
@@ -461,6 +470,7 @@ export class CtraderAccountsService {
         else {
             this.ctrader.holdSignIn(
                 `the cTrader account "${label}" (${mode}) was selected in the app: restart the service to sign in with it`,
+                next.afterSwitch(label, mode),
             );
         }
         const line = back
@@ -468,7 +478,12 @@ export class CtraderAccountsService {
             : `cTrader account: "${label}" (${mode}) selected by ${by}. The service is signed out and signs in with it after a restart; the loop stays off until it is started`;
         this.logger.warn(line);
         this.activity.push('warn', line);
-        return { ...(await this.list()), changed: true, unchecked };
+        return {
+            ...(await this.list()),
+            changed: true,
+            unchecked,
+            next: back ? next.afterSwitchBack() : next.afterSwitch(label, mode),
+        };
     }
 
     // ---------------- the rules ----------------
@@ -478,19 +493,12 @@ export class CtraderAccountsService {
      * Positions: those the bot has an order record of. Waiting orders: every one, because the
      * broker does not always say which program placed an order.
      */
-    private async assertSafeToLeave(by: string): Promise<string[]> {
+    private async assertSafeToLeave(by: string, to: string): Promise<string[]> {
         const unchecked: string[] = [];
-        if (this.automate.isEnabled()) {
-            throw new ConflictException('Stop the loop first: the account cannot be changed while the loop runs');
-        }
+        if (this.automate.isEnabled()) throw refusal(409, guide.loopRuns(to));
         const actor = await this.actor.state(by);
         if (actor.available) {
-            if (actor.isRunning) {
-                throw new ConflictException(
-                    "Stop the Actor's strategy loop first: it places its orders through this service, on whichever " +
-                        'account is signed in',
-                );
-            }
+            if (actor.isRunning) throw refusal(409, guide.actorLoopRuns(to));
         } else if (actor.reason !== ACTOR_NOT_CONFIGURED) {
             unchecked.push('the Actor does not answer, so it is not known whether its strategy loop runs');
         }
@@ -517,10 +525,7 @@ export class CtraderAccountsService {
                 positions ? `${positions} open position${positions === 1 ? '' : 's'} the bot opened` : '',
                 waiting ? `${waiting} waiting order${waiting === 1 ? '' : 's'}` : '',
             ].filter(Boolean);
-            throw new ConflictException(
-                `The account in use still has ${parts.join(' and ')}. Close and cancel them first: once the ` +
-                    'service signs out, nothing manages them',
-            );
+            throw refusal(409, guide.accountNotFlat(to, parts.join(' and ')));
         }
         return unchecked;
     }
@@ -532,14 +537,14 @@ export class CtraderAccountsService {
         refreshToken?: string,
     ): { accessToken: string; refreshToken: string } | null {
         if (!accessToken && !refreshToken) return null;
-        if (!accessToken) throw new BadRequestException('A refresh token needs its access token');
+        if (!accessToken) throw refusal(400, guide.refreshNeedsAccess());
         const pair = { accessToken, refreshToken: refreshToken ?? '' };
         // a label is shown in logs, messages and the audit log
         if (label.includes(pair.accessToken) || (pair.refreshToken && label.includes(pair.refreshToken))) {
-            throw new BadRequestException('The label must not contain a token');
+            throw refusal(400, guide.labelHoldsToken());
         }
         if (pair.refreshToken && pair.refreshToken === pair.accessToken) {
-            throw new BadRequestException('The access token and the refresh token are two different values');
+            throw refusal(400, guide.tokensAreTheSame());
         }
         return pair;
     }
@@ -551,31 +556,17 @@ export class CtraderAccountsService {
         clientSecret?: string,
     ): { clientId: string; clientSecret: string } | null {
         if (!clientId && !clientSecret) return null;
-        if (!clientId || !clientSecret) {
-            throw new BadRequestException('Its own application needs a client id and a client secret');
-        }
-        if (label.includes(clientSecret)) throw new BadRequestException('The label must not contain the client secret');
-        if (clientId === clientSecret) {
-            throw new BadRequestException('The client id and the client secret are two different values');
-        }
+        if (!clientId || !clientSecret) throw refusal(400, guide.applicationNeedsBoth());
+        if (label.includes(clientSecret)) throw refusal(400, guide.labelHoldsClientSecret());
+        if (clientId === clientSecret) throw refusal(400, guide.applicationValuesAreTheSame());
         // one copy of the server's application, in one place: the environment
-        if (this.identity.isServerApplication(clientId)) {
-            throw new BadRequestException(
-                "This is the client id of the server's own application: choose the server's application instead " +
-                    'of entering it again',
-            );
-        }
+        if (this.identity.isServerApplication(clientId)) throw refusal(400, guide.isTheServersApplication());
         return { clientId, clientSecret };
     }
 
     /** throws when an account is to use the server's application and the server has none */
     private assertServerApplication(): void {
-        if (!this.identity.serverApplication().available) {
-            throw new BadRequestException(
-                'The server has no application of its own (APP_ID / APP_SECRET are not set): enter the ' +
-                    "account's own application",
-            );
-        }
+        if (!this.identity.serverApplication().available) throw refusal(400, guide.serverHasNoApplication());
     }
 
     /**
@@ -591,13 +582,7 @@ export class CtraderAccountsService {
         clientId: string | null,
     ) {
         if (this.tokens.isServerToken(pair.accessToken) || this.tokens.isServerToken(pair.refreshToken)) {
-            throw new BadRequestException(
-                clientId
-                    ? "These are the server's own tokens, issued to the server's application: an account with its " +
-                          'own application needs the tokens issued to that application'
-                    : "These are the server's own tokens. Leave both token fields empty: the account then signs in " +
-                          "with the server's tokens, which stay in one place and renew themselves once",
-            );
+            throw refusal(400, clientId ? guide.serverTokensUnderOwnApplication() : guide.serverTokensLeaveEmpty());
         }
         const others = (await this.accounts.find({ tokens: 'own' }).select(SEALED).lean().exec()) as SealedDoc[];
         for (const o of others) {
@@ -614,12 +599,7 @@ export class CtraderAccountsService {
             if (known.includes(pair.accessToken) || (pair.refreshToken && known.includes(pair.refreshToken))) {
                 const theirApplication =
                     applicationOf(o) === 'own' ? this.opened(id, 'clientId', o.clientIdSealed) : null;
-                throw new ConflictException(
-                    `These tokens are saved with "${o.label}" already` +
-                        (theirApplication !== clientId ? ', under another application' : '') +
-                        '. One set of tokens belongs to one application and can be kept with one account only: a ' +
-                        'renewal replaces them, and the other copy would stop working',
-                );
+                throw refusal(409, guide.tokensSavedElsewhere(o.label, theirApplication !== clientId));
             }
         }
     }
@@ -640,7 +620,7 @@ export class CtraderAccountsService {
 
     private async one(id: string): Promise<SavedAccountView> {
         const doc = (await this.accounts.findById(id).select(SEALED).lean().exec()) as SealedDoc | null;
-        if (!doc) throw new NotFoundException('No such saved account');
+        if (!doc) throw refusal(404, guide.notFound());
         return this.view(doc, (await this.selectedId()) ?? ENVIRONMENT_TARGET, this.runningKey());
     }
 

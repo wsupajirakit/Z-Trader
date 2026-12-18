@@ -167,6 +167,7 @@ describe('reading the accounts', () => {
             accountId: 111,
             authorized: false,
             held: null,
+            steps: [],
         });
     });
 });
@@ -468,7 +469,7 @@ describe('selecting the account in use', () => {
         assert.equal(again.body.changed, false);
         // now the saved one can be removed
         const del = await a.agent.delete(`/api/ctrader-accounts/${id}`).set('x-csrf-token', a.csrf).expect(200);
-        assert.deepEqual(del.body, { removed: true, label: 'Second demo' });
+        assert.deepEqual(del.body, { removed: true, label: 'Second demo', next: [] });
         assert.equal(await t.collection('ctrader_accounts').countDocuments({}), 0);
         assert.ok((await audit()).some((r) => r.action === 'ctrader_account.remove' && r.success));
     });
@@ -817,6 +818,276 @@ describe("the application an account signs in under: the server's, or its own", 
         assert.match(
             String(res.body.message),
             /The application or the tokens saved with "Second demo" can no longer be read/,
+        );
+    });
+});
+
+describe('every refusal says what to do, and every change that worked says what is left', () => {
+    beforeEach(fresh);
+
+    const OWN_APP = { clientId: '20481_ownAppClientId0001xyz9', clientSecret: 'own-app-secret-JJJJ0000' };
+    const patchAccount = (a: Session, id: string, body: object) =>
+        a.agent.patch(`/api/ctrader-accounts/${id}`).set('x-csrf-token', a.csrf).send(body);
+    const remove = (a: Session, id: string) =>
+        a.agent.delete(`/api/ctrader-accounts/${id}`).set('x-csrf-token', a.csrf);
+    /** a refusal: its status, `message` as before, and steps that are sentences and hold no secret */
+    const guided = (res: { status: number; body: Record<string, any> }, status: number, firstStep: RegExp) => {
+        assert.equal(res.status, status, JSON.stringify(res.body));
+        assert.equal(typeof res.body.message, 'string');
+        assert.ok(Array.isArray(res.body.steps) && res.body.steps.length >= 1, `no steps: ${JSON.stringify(res.body)}`);
+        assert.match(String(res.body.steps[0]), firstStep);
+        const text = JSON.stringify(res.body);
+        for (const secret of [
+            ...EVERY_TOKEN,
+            OWN_APP.clientSecret,
+            OWN_APP.clientId,
+            SERVER_APP.clientSecret,
+            SERVER_APP.clientId,
+        ]) {
+            assert.ok(!text.includes(secret), `a secret in a refusal: ${text}`);
+        }
+    };
+
+    it('saving and changing: each thing that cannot work comes back with its steps', async () => {
+        const a = await admin();
+        const id = (await save(a, DEMO2).expect(201)).body.id as string;
+        const other = { label: 'Other', mode: 'DEMO', accountId: 5 };
+        const cases: Array<[string, () => Promise<{ status: number; body: Record<string, any> }>, number, RegExp]> = [
+            [
+                'a refresh token alone',
+                () => save(a, { ...other, refreshToken: T3.refresh }),
+                400,
+                /^Enter the access token in the Access token field/,
+            ],
+            [
+                'a token in the label',
+                () => save(a, { ...other, label: `x ${T3.access}`, accessToken: T3.access }),
+                400,
+                /^Clear the Label field/,
+            ],
+            [
+                'the client secret in the label',
+                () => save(a, { ...other, label: `x ${OWN_APP.clientSecret}`, ...OWN_APP, accessToken: T3.access }),
+                400,
+                /^Clear the Label field/,
+            ],
+            [
+                'the same value twice',
+                () => save(a, { ...other, accessToken: T3.access, refreshToken: T3.access }),
+                400,
+                /^Look at the two values/,
+            ],
+            [
+                'half an application',
+                () => save(a, { ...other, clientId: OWN_APP.clientId, accessToken: T3.access }),
+                400,
+                /keep "Enter my own" and fill in both/,
+            ],
+            [
+                'client id and secret alike',
+                () =>
+                    save(a, {
+                        ...other,
+                        clientId: OWN_APP.clientId,
+                        clientSecret: OWN_APP.clientId,
+                        accessToken: T3.access,
+                    }),
+                400,
+                /^Open the application at cTrader Open API/,
+            ],
+            [
+                "the server's client id",
+                () =>
+                    save(a, {
+                        ...other,
+                        clientId: SERVER_APP.clientId,
+                        clientSecret: OWN_APP.clientSecret,
+                        accessToken: T3.access,
+                    }),
+                400,
+                /choose "From the server's environment"/,
+            ],
+            [
+                'its own application without its own tokens',
+                () => save(a, { ...other, ...OWN_APP }),
+                400,
+                /^Create an access token and a refresh token for this account under its own application/,
+            ],
+            [
+                "the server's tokens as its own",
+                () => save(a, { ...other, accessToken: ENV_TOKENS.access }),
+                400,
+                /^Clear the Access token and Refresh token fields/,
+            ],
+            [
+                "the server's tokens under its own application",
+                () => save(a, { ...other, ...OWN_APP, accessToken: ENV_TOKENS.access }),
+                400,
+                /^Create an access token and a refresh token under the account's own application/,
+            ],
+            [
+                'the same pair twice',
+                () => save(a, { ...other, accessToken: T1.access }),
+                409,
+                /the same tokens are on the row "Second demo"/,
+            ],
+            [
+                'the same account twice',
+                () => save(a, { ...DEMO2, label: 'Again', accessToken: T3.access, refreshToken: T3.refresh }),
+                409,
+                /find the DEMO account with this account id/,
+            ],
+            [
+                'an unknown account',
+                () => patchAccount(a, '64b0000000000000000000ff', { label: 'x' }),
+                404,
+                /reload the page/,
+            ],
+            [
+                'nothing to change',
+                () => patchAccount(a, id, { useServerTokens: false }),
+                400,
+                /^Change the label, enter new tokens/,
+            ],
+            [
+                "fields for the server's application",
+                () => patchAccount(a, id, { application: 'server', ...OWN_APP }),
+                400,
+                /choose "Enter my own", then enter Client id/,
+            ],
+            [
+                'both kinds of tokens',
+                () => patchAccount(a, id, { useServerTokens: true, accessToken: T3.access }),
+                400,
+                /leave the Access token and Refresh token fields empty/,
+            ],
+            [
+                'another application without its tokens',
+                () => patchAccount(a, id, OWN_APP),
+                400,
+                /press "Change" on "Second demo"/,
+            ],
+        ];
+        for (const [what, run, status, first] of cases) {
+            try {
+                guided(await run(), status, first);
+            } catch (e) {
+                throw new Error(`${what}: ${(e as Error).message}`, { cause: e });
+            }
+        }
+        // back to the server's application without saying which tokens
+        await patchAccount(a, id, { ...OWN_APP, accessToken: T3.access, refreshToken: T3.refresh }).expect(200);
+        guided(await patchAccount(a, id, { application: 'server' }), 400, /press "Change" on "Second demo"/);
+        guided(await patchAccount(a, id, { useServerTokens: true }), 400, /^Create an access token/);
+        assert.equal(await t.collection('ctrader_accounts').countDocuments({}), 1);
+    });
+
+    it('selecting and removing: the loop, the Actor, what is open on the account, the word LIVE, the selected account', async () => {
+        const a = await admin();
+        const id = (await save(a, DEMO2).expect(201)).body.id as string;
+        const live = (await save(a, REAL).expect(201)).body.id as string;
+
+        guided(await select(a, { target: '64b0000000000000000000ff' }), 404, /reload the page/);
+        guided(
+            await select(a, { target: live, acknowledgeUnchecked: true }),
+            400,
+            /press "Use this account" on "Real account"/,
+        );
+        const notChecked = await select(a, { target: id });
+        guided(notChecked, 409, /^Read what could not be checked/);
+        assert.equal(notChecked.body.unchecked.length, 1, 'the list of what was not checked is still there');
+
+        automate().setAutomate(true);
+        try {
+            const res = await select(a, { target: id, acknowledgeUnchecked: true });
+            guided(res, 409, /^Bot page: press Stop/);
+            assert.match(String(res.body.steps[2]), /press "Use this account" on "Second demo" again/);
+            assert.match(String(res.body.steps.at(-1)), /^Bot page: press Start/);
+        } finally {
+            automate().setAutomate(false);
+        }
+
+        patch(ctrader(), 'isAuthorized', true);
+        patch(ctrader(), 'getPositions', () => Promise.resolve({ position: [], order: [{ orderId: 1 }] }));
+        const open = await select(a, { target: id });
+        guided(open, 409, /^Trades, Open positions/);
+        assert.equal(open.body.steps.length, 4);
+        patch(ctrader(), 'getPositions', () => Promise.resolve({ position: [], order: [] }));
+        patch(actor(), 'state', () =>
+            Promise.resolve({ available: true, isRunning: true, symbols: [], mode: 'SONIC' }),
+        );
+        guided(await select(a, { target: id }), 409, /^Strategy page: press Stop/);
+        patch(actor(), 'state', () =>
+            Promise.resolve({ available: true, isRunning: false, symbols: [], mode: 'SONIC' }),
+        );
+
+        // tokens that no longer open
+        const otherKey = deriveAccountKey('another-api-key-0123456789abcdef0123456789abcdef');
+        await t.app
+            .get<any>(getConnectionToken())
+            .db.collection('ctrader_accounts')
+            .updateOne(
+                { _id: new Types.ObjectId(live) },
+                { $set: { accessTokenSealed: sealSecret(T2.access, otherKey, `${live}:access`) } },
+            );
+        guided(await select(a, { target: live, confirm: 'LIVE' }), 409, /press "Change" on "Real account"/);
+
+        // it works: what is left to do comes with the answer, stays on the list and in the status until the restart
+        const ok = await select(a, { target: id }).expect(200);
+        const left = ok.body.next as string[];
+        assert.equal(left.length, 4);
+        assert.match(left[0], /^Restart the service \(Coolify/);
+        assert.match(left[1], /check that "Second demo" \(DEMO\) says "in use"/);
+        assert.match(left[2], /^Settings, Risk limits/);
+        assert.match(left[3], /^Bot page: press Start/);
+        for (let i = 0; i < 2; i++) {
+            const view = await list(a);
+            assert.deepEqual(view.pendingSteps, left, 'still there on a later read');
+            assert.deepEqual(view.signIn.steps, left);
+            assert.deepEqual((await a.agent.get('/api/dashboard/status').expect(200)).body.account.steps, left);
+        }
+        // the selected account cannot be removed: how to get there
+        const del = await remove(a, id);
+        guided(del, 409, /press "Use this account" on another account/);
+        assert.match(String(del.body.steps.at(-1)), /press "Remove" on "Second demo"/);
+        guided(await remove(a, '64b0000000000000000000ff'), 404, /reload the page/);
+
+        // back to the account this service started with: nothing to restart, only the loop to start
+        const back = await select(a, { target: 'environment' }).expect(200);
+        assert.deepEqual(back.body.next, [
+            'Bot page: press Start when the loop is to run again. It stays off until you do.',
+        ]);
+        assert.deepEqual(back.body.pendingSteps, []);
+        assert.deepEqual(back.body.signIn.steps, []);
+        // every refused attempt is in the audit log with its message, and none of it holds a secret
+        const trail = JSON.stringify(await audit());
+        for (const secret of [...EVERY_TOKEN, OWN_APP.clientSecret]) assert.ok(!trail.includes(secret));
+    });
+
+    it('a change that worked says what is left: how to use a new account, and nothing after a change of one not in use', async () => {
+        const a = await admin();
+        const made = (await save(a, DEMO2).expect(201)).body;
+        assert.deepEqual(made.next, [
+            'Settings, cTrader account: press "Use this account" on "Second demo".',
+            'Restart the service (Coolify: open the service and press Restart; on your own computer: stop it and start it again).',
+            'Bot page: press Start. The loop stays off until you do.',
+        ]);
+        const real = (await save(a, REAL).expect(201)).body;
+        assert.match(String(real.next[0]), /on "Real account" and type LIVE to confirm\.$/);
+        // an account that is neither selected nor running: saved, nothing more to do
+        const changed = (
+            await patchAccount(a, made.id as string, { accessToken: T3.access, refreshToken: T3.refresh }).expect(200)
+        ).body;
+        assert.deepEqual(changed.next, []);
+        // the selected one, before the restart it is waiting for: the restart and the start are still to do
+        await select(a, { target: made.id as string, acknowledgeUnchecked: true }).expect(200);
+        const waiting = (await patchAccount(a, made.id as string, { label: 'Demo two' }).expect(200)).body;
+        assert.equal(waiting.next.length, 2);
+        assert.match(String(waiting.next[0]), /^Restart the service/);
+        assert.match(
+            (await list(a)).pendingSteps[1] as string,
+            /"Demo two" \(DEMO\)/,
+            'the steps follow the new label',
         );
     });
 });

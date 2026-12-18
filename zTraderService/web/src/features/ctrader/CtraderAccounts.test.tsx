@@ -459,7 +459,7 @@ describe('Settings, cTrader account', () => {
       // an application is its client id and its secret
       await user.click(submit);
       expect(within(dialog).getByRole('alert')).toHaveTextContent(
-        'Enter the client id and the client secret of the application',
+        'Its own application needs a client id and a client secret',
       );
       await user.type(
         within(dialog).getByLabelText('Client id'),
@@ -469,7 +469,7 @@ describe('Settings, cTrader account', () => {
       // ...and it needs the tokens it issued: the server's belong to the server's application
       await user.click(submit);
       expect(within(dialog).getByRole('alert')).toHaveTextContent(
-        'Enter the tokens issued to this application',
+        'An account with its own application needs its own tokens',
       );
       expect(calls.some((c) => c.method === 'POST')).toBe(false);
       await user.type(
@@ -618,6 +618,295 @@ describe('Settings, cTrader account', () => {
         'its application is fixed until the service stops',
       );
       expect(within(dialog).queryByLabelText('Client id')).toBeNull();
+    });
+  });
+
+  describe('what to do, step by step', () => {
+    const RESTART =
+      'Restart the service (Coolify: open the service and press Restart; on your own computer: stop it and start it again).';
+    const START = 'Bot page: press Start. The loop stays off until you do.';
+    const stepsOf = (el: HTMLElement, name = 'What to do') =>
+      within(within(el).getByRole('list', { name }))
+        .getAllByRole('listitem')
+        .map((li) => li.textContent);
+
+    it('the form stops a mistake before it is sent and says what to do, as a numbered list', async () => {
+      const calls = stubFetch(baseRoutes());
+      renderCard(<CtraderAccounts />, 'admin');
+      const user = userEvent.setup();
+      await user.click(
+        await screen.findByRole('button', { name: 'Add account' }),
+      );
+      const dialog = await screen.findByRole('dialog');
+      await user.type(within(dialog).getByLabelText('Label'), 'Second demo');
+      await user.type(within(dialog).getByLabelText('Account id'), '777');
+      await user.type(
+        within(dialog).getByLabelText('Refresh token'),
+        'made-up-refresh-token-5678',
+      );
+      await user.click(
+        within(dialog).getByRole('button', { name: 'Save account' }),
+      );
+      const alert = within(dialog).getByRole('alert');
+      expect(alert).toHaveTextContent('A refresh token needs its access token');
+      expect(stepsOf(alert)).toEqual([
+        'Enter the access token in the Access token field as well: the two were issued together.',
+        'Or clear the Refresh token field, to save the account without tokens of its own.',
+      ]);
+      expect(calls.some((c) => c.method === 'POST')).toBe(false);
+    });
+
+    it('a refusal of the server stays in the form with its steps, and the form is still there to correct', async () => {
+      stubFetch({
+        ...baseRoutes(),
+        'POST /api/ctrader-accounts': () =>
+          json(
+            {
+              statusCode: 409,
+              error: 'Conflict',
+              message:
+                'These tokens are saved with "Real account" already. One set of tokens belongs to one application and can be kept with one account only: a renewal replaces them, and the other copy would stop working',
+              steps: [
+                'Settings, cTrader account: the same tokens are on the row "Real account".',
+                'Create another pair of tokens for this account (cTrader Open API: the application, its tokens) and enter that pair here.',
+                'Or, if this account replaces "Real account": press "Remove" on "Real account" first, then save this one.',
+              ],
+            },
+            409,
+          ),
+      });
+      renderCard(<CtraderAccounts />, 'admin');
+      const user = userEvent.setup();
+      await user.click(
+        await screen.findByRole('button', { name: 'Add account' }),
+      );
+      const dialog = await screen.findByRole('dialog');
+      await user.type(within(dialog).getByLabelText('Label'), 'Second demo');
+      await user.type(within(dialog).getByLabelText('Account id'), '777');
+      await user.type(
+        within(dialog).getByLabelText('Access token'),
+        'made-up-access-token-1234',
+      );
+      await user.click(
+        within(dialog).getByRole('button', { name: 'Save account' }),
+      );
+      const alert = await within(dialog).findByRole('alert');
+      expect(alert).toHaveTextContent(
+        'These tokens are saved with "Real account" already',
+      );
+      const steps = stepsOf(alert);
+      expect(steps).toHaveLength(3);
+      expect(steps[2]).toContain('press "Remove" on "Real account" first');
+      // still open, with what was typed, to be corrected
+      expect(within(dialog).getByLabelText('Label')).toHaveValue('Second demo');
+    });
+
+    it('a refused selection opens a window with the steps, in order, instead of a toast that goes', async () => {
+      stubFetch({
+        ...baseRoutes(),
+        'GET /api/ctrader-accounts': ctraderAccounts({ accounts: [saved()] }),
+        'POST /api/ctrader-accounts/activate': () =>
+          json(
+            {
+              statusCode: 409,
+              error: 'Conflict',
+              message:
+                'Stop the loop first: the account cannot be changed while the loop runs',
+              steps: [
+                'Bot page: press Stop and confirm. Wait until the page says the loop is off.',
+                'Trades, Open positions: check that the account in use has no waiting order and no position of the bot (cancel, close, or wait for them).',
+                'Settings, cTrader account: press "Use this account" on "Second demo" again.',
+                RESTART,
+                START,
+              ],
+            },
+            409,
+          ),
+      });
+      renderCard(<CtraderAccounts />, 'admin');
+      const user = userEvent.setup();
+      await user.click(
+        await screen.findByRole('button', { name: 'Use Second demo' }),
+      );
+      await user.click(
+        within(await screen.findByRole('dialog')).getByRole('button', {
+          name: 'Use this account',
+        }),
+      );
+      const refused = await screen.findByRole('dialog', {
+        name: '"Second demo" was not selected',
+      });
+      expect(refused).toHaveTextContent('Stop the loop first');
+      const steps = stepsOf(refused);
+      expect(steps).toHaveLength(5);
+      expect(steps[0]).toBe(
+        'Bot page: press Stop and confirm. Wait until the page says the loop is off.',
+      );
+      expect(steps[4]).toBe(START);
+    });
+
+    it('after a switch the steps that remain stay on the panel until the service is restarted', async () => {
+      const left = [
+        RESTART,
+        'Settings, cTrader account: check that "Second demo" (DEMO) says "in use".',
+        'Settings, Risk limits: check the risk settings against the balance of this account. They are the same for every account.',
+        START,
+      ];
+      const pending = ctraderAccounts({
+        environment: {
+          label: 'Server environment',
+          mode: 'DEMO',
+          accountId: 1234567,
+          selected: false,
+          running: true,
+        },
+        accounts: [saved({ selected: true })],
+        selected: saved().id,
+        restartRequired: true,
+        pendingSteps: left,
+      });
+      let switched = false;
+      stubFetch({
+        ...baseRoutes(),
+        'GET /api/ctrader-accounts': () =>
+          json(switched ? pending : ctraderAccounts({ accounts: [saved()] })),
+        'POST /api/ctrader-accounts/activate': () => {
+          switched = true;
+          return json({ ...pending, changed: true, unchecked: [], next: left });
+        },
+      });
+      const view = renderCard(<CtraderAccounts />, 'admin');
+      const user = userEvent.setup();
+      await user.click(
+        await screen.findByRole('button', { name: 'Use Second demo' }),
+      );
+      await user.click(
+        within(await screen.findByRole('dialog')).getByRole('button', {
+          name: 'Use this account',
+        }),
+      );
+      // the window is gone: while it is open the page behind it is hidden from the accessibility tree
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog')).toBeNull();
+      });
+      const restartAlert = async () =>
+        (
+          await screen.findByText(/Until then it is signed out of cTrader/)
+        ).closest<HTMLElement>('[role="alert"]')!;
+      expect(stepsOf(await restartAlert(), 'What is left to do')).toEqual(left);
+      expect(
+        within(await rowOf('Second demo')).getByText(
+          /next: restart the service, then press Start on the Bot page/,
+        ),
+      ).toBeVisible();
+      // the page opened again later, before the restart: the steps are still there
+      view.unmount();
+      renderCard(<CtraderAccounts />, 'admin');
+      expect(stepsOf(await restartAlert(), 'What is left to do')).toEqual(left);
+    });
+
+    it('a new account says how to use it; a change of an account that is not in use says nothing more is to do', async () => {
+      const calls = stubFetch({
+        ...baseRoutes(),
+        'GET /api/ctrader-accounts': ctraderAccounts({ accounts: [saved()] }),
+        'POST /api/ctrader-accounts': {
+          ...saved({ label: 'Third', id: '64b0000000000000000000a9' }),
+          next: [
+            'Settings, cTrader account: press "Use this account" on "Third".',
+            RESTART,
+            START,
+          ],
+        },
+        [`PATCH /api/ctrader-accounts/${saved().id}`]: {
+          ...saved(),
+          next: [],
+        },
+      });
+      renderCard(<CtraderAccounts />, 'admin');
+      const user = userEvent.setup();
+      await user.click(
+        await screen.findByRole('button', { name: 'Add account' }),
+      );
+      let dialog = await screen.findByRole('dialog');
+      await user.type(within(dialog).getByLabelText('Label'), 'Third');
+      await user.type(within(dialog).getByLabelText('Account id'), '555');
+      await user.click(
+        within(dialog).getByRole('button', { name: 'Save account' }),
+      );
+      const added = await screen.findByText(
+        /"Third" \(DEMO\) was saved\. To use it:/,
+      );
+      expect(
+        stepsOf(added.closest('[role="alert"]')!, 'What is left to do'),
+      ).toEqual([
+        'Settings, cTrader account: press "Use this account" on "Third".',
+        RESTART,
+        START,
+      ]);
+
+      await user.click(
+        await screen.findByRole('button', { name: 'Change Second demo' }),
+      );
+      dialog = await screen.findByRole('dialog');
+      await user.type(
+        within(dialog).getByLabelText('New access token'),
+        'made-up-access-token-9999',
+      );
+      await user.click(
+        within(dialog).getByRole('button', { name: 'Save changes' }),
+      );
+      await waitFor(() => {
+        expect(calls.some((c) => c.method === 'PATCH')).toBe(true);
+      });
+      expect(
+        await screen.findByText(
+          '"Second demo" was changed. Nothing more to do.',
+        ),
+      ).toBeVisible();
+      expect(
+        screen.queryByRole('list', { name: 'What is left to do' }),
+      ).toBeNull();
+    });
+
+    it('a start at which the service does not sign in: the reason and the steps are on the panel', async () => {
+      stubFetch({
+        ...baseRoutes(),
+        'GET /api/ctrader-accounts': ctraderAccounts({
+          accounts: [saved({ selected: true, running: true, readable: false })],
+          environment: {
+            label: 'Server environment',
+            mode: 'DEMO',
+            accountId: 1234567,
+            selected: false,
+            running: false,
+          },
+          selected: saved().id,
+          running: saved().id,
+          signIn: {
+            source: 'app',
+            label: 'Second demo',
+            mode: 'DEMO',
+            accountId: 777,
+            authorized: false,
+            held: 'the tokens saved with the cTrader account "Second demo" cannot be read',
+            steps: [
+              'Settings, cTrader account: press "Change" on "Second demo".',
+              'Enter its access token and refresh token again. Press "Save changes".',
+              RESTART,
+              START,
+            ],
+          },
+        }),
+      });
+      renderCard(<CtraderAccounts />, 'admin');
+      const alert = await screen.findByRole('alert');
+      expect(alert).toHaveTextContent(
+        'The service is not signing in to cTrader: the tokens saved with the cTrader account "Second demo" cannot be read',
+      );
+      expect(stepsOf(alert)).toHaveLength(4);
+      expect(stepsOf(alert)[0]).toBe(
+        'Settings, cTrader account: press "Change" on "Second demo".',
+      );
     });
   });
 });

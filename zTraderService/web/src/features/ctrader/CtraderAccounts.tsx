@@ -32,6 +32,7 @@ import { ErrorState, LoadingState } from '../../components/States';
 import { useAction } from '../../data/useAction';
 import { dateTime } from '../../lib/format';
 import { useCan } from '../auth/session';
+import { guardAccountForm, guidanceOf, type Guidance } from './accountGuard';
 
 const ENVIRONMENT = 'environment';
 const INVALIDATE = [
@@ -72,6 +73,48 @@ function rowsOf(view: AccountsView): Row[] {
       saved: a,
     })),
   ];
+}
+
+/** steps as a numbered list: what to do, in order */
+function Steps({ steps, label }: { steps: string[]; label?: string }) {
+  if (!steps.length) return null;
+  return (
+    <Box
+      component="ol"
+      aria-label={label ?? 'What to do'}
+      sx={{ m: 0, mt: 0.5, pl: 2.5, fontSize: 12, '& li': { py: 0.25 } }}
+    >
+      {steps.map((step) => (
+        <li key={step}>{step}</li>
+      ))}
+    </Box>
+  );
+}
+
+/** a refusal, of the form itself or of the server: what is wrong, then what to do */
+function Refusal({ refused }: { refused: Guidance }) {
+  return (
+    <Box role="alert" sx={{ fontSize: 12 }}>
+      <Box sx={{ color: 'terminal.down' }}>{refused.message}</Box>
+      {refused.steps.length ? (
+        <>
+          <Box sx={{ color: 'text.secondary', mt: 1 }}>What to do:</Box>
+          <Steps steps={refused.steps} />
+        </>
+      ) : null}
+    </Box>
+  );
+}
+
+/** what a change that worked leaves to do; shown on the panel until the next change or until closed */
+interface Notice {
+  title: string;
+  steps: string[];
+}
+
+/** a refusal of the server as a Guidance (null for anything that is not an answer of the server) */
+function refusedBy(e: unknown): Guidance | null {
+  return e instanceof ApiError ? guidanceOf(e.body, e.message) : null;
 }
 
 /** what the server refused with: the things it could not check */
@@ -174,12 +217,15 @@ function AccountDialog({
   serverApplication,
   open,
   onClose,
+  onSaved,
 }: {
   /** the saved account being changed; null = a new one */
   editing: CtraderSavedAccount | null;
   serverApplication: ServerApplication;
   open: boolean;
   onClose: () => void;
+  /** a change that worked, with what is left to do */
+  onSaved: (notice: Notice) => void;
 }) {
   const [label, setLabel] = useState(editing?.label ?? '');
   const [mode, setMode] = useState<CtraderMode>(editing?.mode ?? 'DEMO');
@@ -195,7 +241,7 @@ function AccountDialog({
   );
   const [clientId, setClientId] = useState('');
   const [clientSecret, setClientSecret] = useState('');
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<Guidance | null>(null);
   /** the account this service started with: its application is fixed until the service stops */
   const fixed = editing?.running === true;
   const typed = {
@@ -234,25 +280,32 @@ function AccountDialog({
     return {};
   };
   const save = useAction({
-    fn: () => {
+    fn: async () => {
       const tokens = {
         ...(typed.access ? { accessToken: typed.access } : {}),
         ...(typed.refresh ? { refreshToken: typed.refresh } : {}),
       };
-      if (editing) {
-        return ctraderAccountsApi.update(editing.id, {
-          ...(label.trim() !== editing.label ? { label: label.trim() } : {}),
+      try {
+        if (editing) {
+          return await ctraderAccountsApi.update(editing.id, {
+            ...(label.trim() !== editing.label ? { label: label.trim() } : {}),
+            ...tokens,
+            ...applicationPart(),
+          });
+        }
+        return await ctraderAccountsApi.create({
+          label: label.trim(),
+          mode,
+          accountId: Number(accountId),
           ...tokens,
           ...applicationPart(),
         });
+      } catch (e) {
+        // what the server refused stays in the form with its steps; the toast alone would vanish
+        const refused = refusedBy(e);
+        if (refused) setProblem(refused);
+        throw e;
       }
-      return ctraderAccountsApi.create({
-        label: label.trim(),
-        mode,
-        accountId: Number(accountId),
-        ...tokens,
-        ...applicationPart(),
-      });
     },
     invalidate: INVALIDATE,
     success: (a) =>
@@ -260,35 +313,31 @@ function AccountDialog({
         ? `cTrader account "${a.label}" changed`
         : `cTrader account "${a.label}" (${a.mode}) saved: select it to use it`,
     failure: (m) => `Could not save the cTrader account: ${m}`,
-    onSuccess: done,
+    onSuccess: (a) => {
+      const steps = a.next ?? [];
+      onSaved({
+        title: editing
+          ? `"${a.label}" was changed.${steps.length ? '' : ' Nothing more to do.'}`
+          : `"${a.label}" (${a.mode}) was saved. To use it:`,
+        steps,
+      });
+      done();
+    },
   });
-  const check = (): string | null => {
-    if (!label.trim()) return 'Enter a label';
-    if (!editing && !/^[1-9]\d{0,15}$/.test(accountId.trim()))
-      return 'Enter the account id: digits only';
-    if (typed.refresh && !typed.access)
-      return 'A refresh token needs its access token';
-    if (application === 'own') {
-      const entering = had !== 'own' || !!typed.id;
-      // a new application is its client id and its secret, with the tokens it issued
-      if (entering && (!typed.id || !typed.secret))
-        return 'Enter the client id and the client secret of the application';
-      if (entering && !typed.access)
-        return 'Enter the tokens issued to this application: the server’s tokens belong to the server’s application';
-    } else if (!serverApplication.available && had !== 'server') {
-      return 'This server has no application of its own: enter the application of the account';
-    }
-    if (
-      label.trim() === editing?.label &&
-      !typed.access &&
-      !typed.refresh &&
-      !typed.id &&
-      !typed.secret &&
-      application === had
-    )
-      return 'Nothing to change';
-    return null;
-  };
+  const check = (): Guidance | null =>
+    guardAccountForm({
+      editing: !!editing,
+      label,
+      labelBefore: editing?.label,
+      accountId,
+      accessToken,
+      refreshToken,
+      application,
+      applicationBefore: had,
+      clientId,
+      clientSecret,
+      serverApplicationAvailable: serverApplication.available,
+    });
   return (
     <Dialog open={open} onClose={done} maxWidth="xs" fullWidth>
       <Box
@@ -432,11 +481,7 @@ function AccountDialog({
                   ? 'Tokens belong to the application that issued them.'
                   : TOKEN_HINT}
           </Box>
-          {problem ? (
-            <Box sx={{ color: 'terminal.down', fontSize: 12 }} role="alert">
-              {problem}
-            </Box>
-          ) : null}
+          {problem ? <Refusal refused={problem} /> : null}
         </DialogContent>
         <DialogActions>
           <Button color="inherit" onClick={done}>
@@ -467,6 +512,25 @@ export function CtraderAccounts() {
     editing: CtraderSavedAccount | null;
     n: number;
   } | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  /** a refusal of a selection or a removal: shown in a window with its steps, not in a toast that goes */
+  const explain = async (title: string, e: unknown): Promise<boolean> => {
+    const refused = refusedBy(e);
+    if (!refused) return false;
+    await dialogs.alert(
+      title,
+      <>
+        <Box>{refused.message}</Box>
+        {refused.steps.length ? (
+          <>
+            <Box sx={{ color: 'text.secondary', mt: 2 }}>What to do:</Box>
+            <Steps steps={refused.steps} />
+          </>
+        ) : null}
+      </>,
+    );
+    return true;
+  };
   const q = useQuery({
     queryKey: qk.ctraderAccounts,
     queryFn: ({ signal }) => ctraderAccountsApi.list(signal),
@@ -480,11 +544,15 @@ export function CtraderAccounts() {
         // typed by the admin in the dialog that led here
         ...(v.row.saved?.mode === 'LIVE' ? { confirm: 'LIVE' } : {}),
       };
+      const refusedTitle = `"${v.row.label}" was not selected`;
       try {
         return await ctraderAccountsApi.activate(body);
       } catch (e) {
         const unchecked = uncheckedOf(e);
-        if (!unchecked) throw e;
+        if (!unchecked) {
+          if (await explain(refusedTitle, e)) return null;
+          throw e;
+        }
         const ok = await dialogs.confirm({
           title: 'Not everything could be checked',
           message:
@@ -500,10 +568,15 @@ export function CtraderAccounts() {
           tone: 'danger',
         });
         if (!ok) return null;
-        return ctraderAccountsApi.activate({
-          ...body,
-          acknowledgeUnchecked: true,
-        });
+        try {
+          return await ctraderAccountsApi.activate({
+            ...body,
+            acknowledgeUnchecked: true,
+          });
+        } catch (again) {
+          if (await explain(refusedTitle, again)) return null;
+          throw again;
+        }
       }
     },
     invalidate: INVALIDATE,
@@ -514,12 +587,37 @@ export function CtraderAccounts() {
           ? `cTrader account "${v.row.label}" (${v.row.mode}) selected: restart the service to sign in with it`
           : `cTrader account "${v.row.label}" (${v.row.mode}) selected`,
     failure: (m) => `The cTrader account was not changed: ${m}`,
+    onSuccess: (r, v) => {
+      if (!r?.changed) return;
+      const steps = r.next ?? [];
+      setNotice({
+        title: r.restartRequired
+          ? `"${v.row.label}" (${v.row.mode}) is selected. What is left to do:`
+          : `"${v.row.label}" (${v.row.mode}) is selected again and the service signs in by itself.`,
+        // while a restart is due the panel shows the steps itself, from the server, until it is done
+        steps: r.restartRequired ? [] : steps,
+      });
+    },
   });
   const remove = useAction({
-    fn: (v: { row: Row }) => ctraderAccountsApi.remove(v.row.key),
+    fn: async (v: { row: Row }) => {
+      try {
+        return await ctraderAccountsApi.remove(v.row.key);
+      } catch (e) {
+        if (await explain(`"${v.row.label}" was not removed`, e)) return null;
+        throw e;
+      }
+    },
     invalidate: INVALIDATE,
-    success: (_r, v) => `cTrader account "${v.row.label}" removed`,
+    success: (r, v) => (r ? `cTrader account "${v.row.label}" removed` : null),
     failure: (m) => `Could not remove the cTrader account: ${m}`,
+    onSuccess: (r, v) => {
+      if (r)
+        setNotice({
+          title: `"${v.row.label}" was removed. Nothing more to do.`,
+          steps: [],
+        });
+    },
   });
 
   if (!canRead)
@@ -582,10 +680,27 @@ export function CtraderAccounts() {
           </b>
           . Until then it is signed out of cTrader: no prices, no orders, and
           the loop stays off.
+          <Steps
+            steps={view.pendingSteps ?? view.signIn.steps ?? []}
+            label="What is left to do"
+          />
         </Alert>
       ) : view.signIn.held ? (
         <Alert severity="error" variant="outlined">
           The service is not signing in to cTrader: {view.signIn.held}
+          <Steps steps={view.signIn.steps ?? []} />
+        </Alert>
+      ) : null}
+      {notice && !(view.restartRequired && !notice.steps.length) ? (
+        <Alert
+          severity="success"
+          variant="outlined"
+          onClose={() => {
+            setNotice(null);
+          }}
+        >
+          {notice.title}
+          <Steps steps={notice.steps} label="What is left to do" />
         </Alert>
       ) : null}
       <Box
@@ -649,6 +764,15 @@ export function CtraderAccounts() {
                       variant="outlined"
                       label="signed out · until restart"
                     />
+                  ) : null}
+                  {row.selected && view.restartRequired ? (
+                    <Box
+                      component="span"
+                      sx={{ color: 'text.secondary', fontSize: 11 }}
+                    >
+                      next: restart the service, then press Start on the Bot
+                      page
+                    </Box>
                   ) : null}
                 </Box>
               </td>
@@ -759,6 +883,7 @@ export function CtraderAccounts() {
           key={dialog.n}
           editing={dialog.editing}
           serverApplication={view.serverApplication}
+          onSaved={setNotice}
           open
           onClose={() => {
             setDialog(null);

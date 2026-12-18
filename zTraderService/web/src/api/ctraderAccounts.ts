@@ -3,6 +3,7 @@ import type {
   ActivateCtraderAccountRequest,
   CtraderAccounts,
   CtraderActivateResult,
+  CtraderFollowUp,
   CtraderSavedAccount,
   SaveCtraderAccountRequest,
   UpdateCtraderAccountRequest,
@@ -15,9 +16,9 @@ const one = (id: string) => `${base}/${encodeURIComponent(id)}`;
 export const ctraderAccountsApi = {
   list: (signal?: AbortSignal) => api.get<CtraderAccounts>(base, { signal }),
   create: (body: SaveCtraderAccountRequest) =>
-    api.post<CtraderSavedAccount>(base, body),
+    api.post<CtraderSavedAccount & CtraderFollowUp>(base, body),
   update: (id: string, body: UpdateCtraderAccountRequest) =>
-    api.patch<CtraderSavedAccount>(one(id), body),
+    api.patch<CtraderSavedAccount & CtraderFollowUp>(one(id), body),
   remove: (id: string) => api.delete<{ removed: true; label: string }>(one(id)),
   activate: (body: ActivateCtraderAccountRequest) =>
     api.post<CtraderActivateResult>(`${base}/activate`, body),

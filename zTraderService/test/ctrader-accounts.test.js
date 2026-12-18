@@ -419,6 +419,7 @@ test('a saved account signs in with its own account id and token, not with the o
             accountId: 777,
             authorized: true,
             held: null,
+            steps: [],
         });
         for (const l of lines) for (const s of EVERY_SECRET) assert.ok(!l.includes(s), l);
     } finally {
@@ -971,5 +972,103 @@ test("an account with its own tokens under the server's application still renews
         assert.equal(await h.svc.renewAfterRejectedSignIn(OWN.access), true);
         assert.equal(sent(h.calls[0]).client_id, 'app-id');
         assert.equal(sent(h.calls[0]).client_secret, APP_SECRET);
+    }
+});
+
+// ---- what to do, step by step ----
+
+const guidance = require(path.join(DIST, 'ctrader/account-guidance'));
+
+test('every refusal and every blocked start-up carries what to do, in order, without numbers of its own and without a secret', () => {
+    const args = ['Real account', 'LIVE', 'LIVE', true];
+    let seen = 0;
+    for (const group of [guidance.guide, guidance.blockedGuide]) {
+        for (const [name, make] of Object.entries(group)) {
+            const g = name === 'notChecked' ? make(['the service is not signed in']) : make(...args);
+            seen++;
+            assert.equal(typeof g.message, 'string', name);
+            assert.ok(g.message.length > 10, name);
+            assert.ok(Array.isArray(g.steps) && g.steps.length >= 1, `${name}: no steps`);
+            for (const step of g.steps) {
+                assert.ok(step.length > 15, `${name}: "${step}"`);
+                assert.ok(!/^\d+[.)]/.test(step), `${name}: the page numbers the steps: "${step}"`);
+                assert.ok(/[.:)"]$/.test(step), `${name}: a step is a sentence: "${step}"`);
+            }
+        }
+    }
+    assert.ok(seen >= 30, `${seen} texts`);
+    // the steps name the tabs and buttons as they are on the pages
+    const fixed = guidance.guide.fixedWhileRunning('Real account', 'application');
+    assert.equal(fixed.steps.length, 6);
+    assert.match(fixed.steps[0], /^Settings, cTrader account: press "Use this account" on another account/);
+    assert.match(fixed.steps[1], /^Restart the service \(Coolify/);
+    assert.match(fixed.steps[2], /press "Change" on "Real account"/);
+    assert.match(fixed.steps[3], /^Press "Use this account" on "Real account"/);
+    assert.match(fixed.steps[5], /^Bot page: press Start/);
+    assert.match(guidance.guide.accountNotFlat('X', '1 waiting order').steps[0], /^Trades, Open positions/);
+    assert.match(guidance.guide.loopRuns('X').steps[0], /^Bot page: press Stop/);
+    assert.match(guidance.guide.removeSelected('X').steps.at(-1), /press "Remove" on "X"/);
+    for (const steps of [
+        guidance.next.afterSwitch('X', 'DEMO'),
+        guidance.next.afterAdd('X', true),
+        guidance.next.afterSwitchBack(),
+    ]) {
+        assert.ok(steps.length >= 1);
+    }
+    assert.match(guidance.next.afterAdd('X', true)[0], /press "Use this account" on "X" and type LIVE/);
+    assert.deepEqual(guidance.next.nothingMore(), []);
+});
+
+test('a refusal is an HTTP error whose body keeps `message` and adds `steps`', () => {
+    const e = guidance.refusal(409, guidance.guide.removeSelected('Real account'), { extra: 1 });
+    assert.equal(e.getStatus(), 409);
+    const body = e.getResponse();
+    assert.equal(body.statusCode, 409);
+    assert.equal(body.error, 'Conflict');
+    assert.equal(body.message, '"Real account" is the selected account: select another account first');
+    assert.equal(e.message, body.message, 'what the audit log and an old client read');
+    assert.equal(body.steps.length, 3);
+    assert.equal(body.extra, 1);
+    assert.equal(guidance.stepsLine(['First.', 'Second.']), '1. First. 2. Second.');
+});
+
+test('a blocked start-up says what to do: in the identity, in the log, and in the status of the sign-in', async () => {
+    const h = identityOf({ selection: RECORD, accounts: {} });
+    await h.svc.ready();
+    assert.ok(h.svc.blockedSteps.length >= 2);
+    assert.match(h.svc.blockedSteps[0], /press "Use this account" on an account in the list/);
+    assert.ok(
+        h.lines.some((l) => /^error What to do: 1\. Settings, cTrader account: .* 2\. Restart the service/.test(l)),
+        h.lines.join(' | '),
+    );
+    assert.deepEqual(identityOf().svc.blockedSteps, [], 'nothing blocks: nothing to do');
+
+    const steps = ['Restart the service.', 'Bot page: press Start.'];
+    const { svc } = ctrader(9, {
+        identity: { ...identityStub(null, { blocked: 'the selected account no longer exists' }), blockedSteps: steps },
+    });
+    try {
+        await svc.onModuleInit();
+        assert.deepEqual(svc.accountStatus().steps, steps);
+    } finally {
+        svc.onModuleDestroy();
+    }
+});
+
+test('a held sign-in keeps its steps in the status until it is released', async () => {
+    const b = await broker();
+    const { svc } = ctrader(b.port, { identity: identityStub(null) });
+    try {
+        await svc.onModuleInit();
+        await until(() => svc.isAuthorized, 3000, 'the sign-in');
+        assert.deepEqual(svc.accountStatus().steps, []);
+        svc.holdSignIn('another account was selected', ['Restart the service.', 'Bot page: press Start.']);
+        assert.deepEqual(svc.accountStatus().steps, ['Restart the service.', 'Bot page: press Start.']);
+        svc.releaseSignIn();
+        assert.deepEqual(svc.accountStatus().steps, []);
+        assert.equal(svc.accountStatus().held, null);
+    } finally {
+        svc.onModuleDestroy();
+        await b.close();
     }
 });

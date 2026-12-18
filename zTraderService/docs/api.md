@@ -308,8 +308,16 @@ client id of an account's own application is `{ set, last4 }`, its client secret
 | DELETE | `/api/ctrader-accounts/:id` | admin | `409` for the selected account and for the one the service started with, audited |
 | POST | `/api/ctrader-accounts/activate` | admin | `{ target: "environment"\|id, confirm?, acknowledgeUnchecked? }`. A LIVE account needs `confirm: "LIVE"` (`400` without). `409` while the loop or the Actor's loop runs, or the account in use has a waiting order or a bot position; `409` with `unchecked[]` when something could not be checked, to be sent again with `acknowledgeUnchecked: true`. Signs the service out until it is restarted; audited either way |
 
-`GET /api/dashboard/status` carries `account: { source: environment|app, label, mode, accountId, authorized, held }`:
-`held` is why the service is not signing in (a change waits for a restart, or the selection cannot be used).
+`GET /api/dashboard/status` carries `account: { source: environment|app, label, mode, accountId, authorized, held, steps }`:
+`held` is why the service is not signing in (a change waits for a restart, or the selection cannot be used)
+and `steps` what to do about it, in order.
+
+**What to do, step by step.** Every refusal of these routes (`400`, `404`, `409`) keeps `message` and adds
+`steps: string[]`: what to do to get there, in order, naming the tabs and buttons of the page (for the `409`
+"not checked", `unchecked[]` is still there too). Every change that worked answers with `next: string[]`,
+what is left to do (empty = nothing). While a restart is due, `GET /api/ctrader-accounts` carries the same
+steps as `pendingSteps`, so the panel keeps showing them until it is done. The texts are in one place,
+`src/ctrader/account-guidance.ts`; a step never holds a token, a client secret or a whole client id.
 
 ### `/api/actor` — the legacy strategy loop (zTraderActor)
 
