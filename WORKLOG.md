@@ -2043,3 +2043,44 @@ before), `test:instruments` (396 + 19 + 8 + 4, none failed), `test:e2e` (227 of 
 against a stub server (7 of 7), the account tests with the retry (24 unit, 26 e2e); web `tsc -b`,
 eslint, vitest (43 files, 264 tests), `vite build`. **Not checked:** a real sign-in, token renewal
 or restart with a saved account; the tool against the real server; the pages in a browser.
+
+## 35. Update of 18 Dec 2026 (15:50): an account's own cTrader application; steps for every refusal; "Test connection"
+
+Built by the same agent in the worktree, reviewed and checked again here before the push. Tag
+`before-ctrader-app-per-account-2026-12-18` marks the state before it.
+
+**An account's own cTrader application.** Asked: several accounts means another APP_ID too; the one
+from the environment can be chosen and is not forced. Built: the account form asks which Open API
+application the account signs in under: "From the server's environment (APP_ID …last 4)", the
+default and offered only when APP_ID and APP_SECRET are set, or "Enter my own" (client id and client
+secret, stored encrypted like the tokens). The list says which one each account uses. An account on
+the server's application is unchanged and its record holds nothing about an application. Its own
+application is used for the application sign-in and for every token renewal of that account. Tokens
+belong to one application, so an own application needs its own tokens; the combinations that cannot
+work are refused. The application of the account in use cannot be changed while it runs (select
+another account and restart first). Also fixed: a refused save whose label held a token or a client
+secret wrote that label to the audit log; it is now withheld.
+
+**Steps for every refusal.** Asked: fix it, guard it, and tell the complete steps when a value is
+changed. Every refusal of the cTrader accounts now says what is wrong and what to do, numbered, naming
+the tabs and buttons (Settings, cTrader account, "Use this account" / "Change" / "Remove" / "Add
+account"; Bot page Stop / Start; Trades, Open positions; restart in Coolify), and stays on screen.
+Every change that worked says what is left; after "Use this account" the steps stay on the panel
+until the service is restarted. The form checks what it can before anything is sent. A start at
+which the service does not sign in says what to do on the panel and in the System log, and such an
+account can be mended in place.
+
+**"Test connection".** Asked: a button that tests a profile and a window that shows fail or success.
+Each account row has "Test connection" (operator and admin). It signs in on a connection of its own,
+to the cTrader endpoint of the account's mode only, never the bot's, and runs five timed steps:
+connect, application, token, account, details. It changes nothing, sends no order and never renews a
+token. The window shows success or failure, the steps with their times, the balance, currency,
+leverage and broker, or the reason with what to do; the result can be copied. For the account the
+service is signed in to, the test stops after the token step (a second sign-in to the same account
+might end the bot's session). One test at a time per account, six a minute; audited without secrets.
+
+**Checked** on the final tree, in a copy: build, typecheck, eslint (0 errors, the 190 warnings as
+before), `test:instruments` (420 + 19 + 8 + 4, none failed), `test:e2e` (248 of 248); web `tsc -b`,
+eslint, vitest (45 files, 298 tests), `vite build`. The test connection reaches only
+`demo.ctraderapi.com` / `live.ctraderapi.com` outside the tests. **Not checked:** a real sign-in
+with a second application, a real test connection, the windows in a browser.
