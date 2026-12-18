@@ -19,4 +19,11 @@ export interface ApiKeyPrincipal {
     kind: 'apiKey';
 }
 
-export type Principal = SessionPrincipal | ApiKeyPrincipal;
+/** a read-only data key (src/data-keys): research routes only */
+export interface DataKeyPrincipal {
+    kind: 'dataKey';
+    keyId: string;
+    label: string;
+}
+
+export type Principal = SessionPrincipal | ApiKeyPrincipal | DataKeyPrincipal;

@@ -16,6 +16,7 @@ import { validateEnv } from './config/env.validation';
 import { CtraderModule } from './ctrader/ctrader.module';
 import { CtraderAccountsModule } from './ctrader-accounts/ctrader-accounts.module';
 import { DashboardModule } from './dashboard/dashboard.module';
+import { DataKeysModule } from './data-keys/data-keys.module';
 import { RiskProfilesModule } from './risk-profiles/risk-profiles.module';
 import { ExecutionModule } from './execution/execution.module';
 import { GoldModule } from './gold/gold.module';
@@ -63,6 +64,7 @@ import { UsersModule } from './users/users.module';
         ActorBridgeModule,
         ChartModule,
         CtraderAccountsModule,
+        DataKeysModule,
     ],
     providers: [
         // global guards run in this order: rate limit → identify (session / API key) → CSRF → role

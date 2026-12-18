@@ -391,6 +391,7 @@ export function baseRoutes(): Record<string, unknown> {
   return {
     'GET /api/dashboard/status': status(),
     'GET /api/ctrader-accounts': ctraderAccounts(),
+    'GET /api/data-keys': [],
     'GET /api/dashboard/trade-windows': tradeWindows(),
     'GET /api/dashboard/settings': settings(),
     'GET /api/dashboard/instruments': instruments,

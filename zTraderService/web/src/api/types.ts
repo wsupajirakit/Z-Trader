@@ -1290,3 +1290,24 @@ export interface ActivateCtraderAccountRequest {
   confirm?: string;
   acknowledgeUnchecked?: boolean;
 }
+
+// ───────────────────────────── data access keys ─────────────────────────────
+
+/** a read-only data key as the server shows it: never the key, only its first characters */
+export interface DataKey {
+  id: string;
+  label: string;
+  /** "zt_data_Ab12Cd…" */
+  prefix: string;
+  createdAt: string | null;
+  createdBy: string | null;
+  expiresAt: string;
+  lastUsedAt: string | null;
+  revokedAt: string | null;
+  state: 'active' | 'expired' | 'revoked';
+}
+
+/** the answer to creating one: the only time the key itself is sent */
+export interface CreatedDataKey extends DataKey {
+  key: string;
+}

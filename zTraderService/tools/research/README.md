@@ -1,5 +1,9 @@
 # Research harness
 
+To read what the live server recorded (the trade log with the reason of every trade, the cancelled orders,
+the "why no trade" tally, the round archive) into `.local/server-data/<date>/`, use
+`python3 -I tools/research/pull_server.py` with a read-only data key; its header has the set-up.
+
 Scores many entry rules on the broker's own 5-minute bid bars (2018-01 to 2026-11, 31
 instruments) without look-ahead and with honest costs. A strategy only emits signals; the
 simulator fills them and runs the exit specification. Results are in R.

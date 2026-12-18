@@ -17,6 +17,7 @@ export const qk = {
   },
   account: ['dashboard', 'account'] as const,
   ctraderAccounts: ['ctrader-accounts'] as const,
+  dataKeys: ['data-keys'] as const,
   riskProfiles: ['risk-profiles'] as const,
   chart: {
     sources: (symbol: string) => ['chart', 'sources', symbol] as const,

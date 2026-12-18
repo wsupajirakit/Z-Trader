@@ -5,6 +5,7 @@ import type { Principal, SessionPrincipal } from './principal';
 
 export const IS_PUBLIC = 'auth:public';
 export const API_KEY_AUTH = 'auth:apiKey';
+export const DATA_KEY_AUTH = 'auth:dataKey';
 export const REQUIRED_ROLE = 'auth:role';
 export const ALLOW_PENDING_PASSWORD = 'auth:allowPendingPassword';
 export const SKIP_CSRF = 'auth:skipCsrf';
@@ -14,6 +15,12 @@ export const Public = () => SetMetadata(IS_PUBLIC, true);
 
 /** machine-to-machine route: `x-api-key` only, browser sessions are refused */
 export const ApiKeyAuth = () => SetMetadata(API_KEY_AUTH, true);
+
+/**
+ * research route: a read-only data key only (`Authorization: Bearer zt_data_...`). Neither a browser
+ * session nor the machine key opens it, and the data key opens nothing else.
+ */
+export const DataKeyAuth = () => SetMetadata(DATA_KEY_AUTH, true);
 
 /** minimum role for a session route (default: any signed-in user = viewer) */
 export const RequireRole = (role: Role) => SetMetadata(REQUIRED_ROLE, role);

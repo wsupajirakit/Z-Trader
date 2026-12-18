@@ -105,6 +105,7 @@ const PAGES: Page[] = [
       ['Risk limits', [['Risk limits', 'settings:limits']]],
       ['AI decision', [['AI decision settings', 'settings:ai']]],
       ['cTrader account', [['cTrader account', 'settings:ctrader']]],
+      ['Data access keys', [['Data access keys', 'settings:datakeys']]],
       ['Appearance', [['Appearance', 'settings:appearance']]],
     ],
   },

@@ -1,11 +1,12 @@
 # zTraderService — HTTP API
 
-Two audiences, two auth schemes. They never mix.
+Three audiences, three auth schemes. They never mix.
 
 | Audience | Prefix | Auth |
 |---|---|---|
 | Browser dashboard (`web/`) | `/api/auth`, `/api/users`, `/api/audit`, `/api/dashboard` | session cookie + `X-CSRF-Token` on writes |
 | Machines (zTraderActor, review scripts, curl) | `/gold`, `/orders`, `/history`, `/api/v1/klines`, `/api/v1/auth/verify`, socket.io `/klines` | `x-api-key: $API_KEY` |
+| Research tools on the owner's computer | `/api/research` | `Authorization: Bearer zt_data_…` (a read-only [data key](#data-keys-and-the-research-routes)) |
 | Probes | `/health` | none |
 
 Errors use the NestJS shape: `{ "statusCode": 400, "message": "…" | ["…"], "error": "Bad Request" }`.
@@ -319,6 +320,64 @@ Needs `ACTOR_URL`; the service calls the Actor's API-key machine routes on behal
 | GET | `/api/actor/logs?after&limit` | viewer | `{ latestId, entries }` |
 | POST | `/api/actor/start` | operator | `{ symbols, mode }`, audited |
 | POST | `/api/actor/stop` | operator | audited |
+
+---
+
+## Data keys and the research routes
+
+A **data key** lets a program read the research data of the server and nothing else. It is not the machine
+key: `x-api-key` may place orders and switch the loop, a data key cannot. An admin creates one in the web
+app (Settings, Data access keys); the key is shown **once**, then only its first characters. The server
+keeps the SHA-256 of its secret (compared in constant time), never the key, and the key is in no log line,
+audit row or activity line. It expires (90 days unless said otherwise, at most a year) and can be revoked at
+any time. There is no environment variable for it.
+
+### `/api/data-keys` (admin)
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/data-keys` | `[{ id, label, prefix, createdAt, createdBy, expiresAt, lastUsedAt, revokedAt, state }]`, `state` = `active` / `expired` / `revoked`; never the key |
+| POST | `/api/data-keys` | `{ label, expiresInDays? }` (1–365, default 90) → the view **plus `key`**, the one time it is sent; at most 20 working keys; audited as `data_key.create` |
+| DELETE | `/api/data-keys/:id` | revokes it: it stops working at once and stays in the list; audited as `data_key.revoke` |
+
+### `/api/research` (data key only)
+
+`Authorization: Bearer zt_data_<secret>`. GET only. A browser session and `x-api-key` do not open these
+routes, and a data key opens no other route: shown anywhere else (read or write, with or without a session
+or the machine key beside it) the request is refused with `403`, the refusal is logged without the key, and
+a known key leaves an audit row (`data_key.refused`).
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/api/research/trades/export?format=json\|csv&from=&to=&symbol=` | the trade log export, the same document as `/api/dashboard/trades/export` |
+| GET | `/api/research/trades/:positionId/why` | why a position was opened and every trade review of its order |
+| GET | `/api/research/orders/:uuid/why` | the same by the order's own id (an order that never became a position) |
+| GET | `/api/research/cancelled-orders?from=&to=&symbol=` | `{ filter, count, truncated, cancelled_orders[] }`: the waiting orders of the range the bot cancelled, with why |
+| GET | `/api/research/why-no-trade?day=YYYY-MM-DD` | the tally of a UTC day (today when none is given) |
+| GET | `/api/research/archive?mode=&limit=` | the rounds of the archive, newest first |
+| GET | `/api/research/archive/:mode/:file?full=1` | one round: its decision, the settings it ran under and, with `full=1`, its bars |
+
+Rules of a data key:
+
+- **Read only.** Nothing here trades, starts, stops or changes anything; no users, sessions, audit log or
+  cTrader accounts.
+- **Nothing forbidden leaves.** Every answer passes through `exportSafe()` (`src/trades/trade-export.ts`),
+  the same one place the dashboard export uses: no raw broker payload, no account id, no field that looks
+  like a credential, no saved setting whose name holds KEY, TOKEN, SECRET or PASS.
+- **HTTPS.** Behind a proxy (`TRUST_PROXY` above 0) the app can tell how the client connected, and a data key
+  sent over plain HTTP is refused (`403`). With `TRUST_PROXY=0` (a run on this computer) it cannot tell and
+  accepts it.
+- **60 requests a minute per key** (`429` with `Retry-After`), on top of the per-address budget of every route.
+- **Audited.** Every use writes one audit row, `data_key.use`: the key's id and label, the route, the
+  status. A refused use of a known key (expired, revoked, over the rate, wrong route) writes
+  `data_key.refused`. `lastUsedAt` shows on the Settings page.
+- `401` = no key, not a data key, an unknown, expired or revoked one.
+
+The tool for it is `tools/research/pull_server.py` (Python, standard library only): it reads the server
+address and the key from `.local/server-url` and `.local/data-key` at the top of the repository (git-ignored;
+the key file must be mode 600 or it refuses), pulls the export, the cancelled orders, the tally of each day
+and optionally the archive into `.local/server-data/<date>/`, and writes a manifest. Its header has the
+set-up.
 
 ---
 
