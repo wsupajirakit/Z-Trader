@@ -47,7 +47,12 @@ export class OrdersController {
     async getHistoryStat(@Query('mode') modeParam?: unknown) {
         const mode = singleQuery(modeParam, 'mode');
         // 1. Check if the requested mode is current and authorized
-        const currentMode = (this.config.get<string>('CTRADER_ACCOUNT_MODE') || 'DEMO').toUpperCase();
+        // the mode of the account the service signs in with (an account saved in the app carries its own)
+        const currentMode = (
+            this.ctraderService?.accountMode ||
+            this.config.get<string>('CTRADER_ACCOUNT_MODE') ||
+            'DEMO'
+        ).toUpperCase();
         const isAdminRequest = !mode || mode.toUpperCase() === currentMode;
 
         if (isAdminRequest && this.ctraderService && this.ctraderService.isAuthorized) {

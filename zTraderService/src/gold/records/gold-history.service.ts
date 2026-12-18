@@ -158,7 +158,10 @@ export class GoldHistoryService {
             days,
             // "ALL" = every instrument; the rows carry their own
             instrument: all ? 'ALL' : scope.key,
-            account_mode: this.configService.get<string>('CTRADER_ACCOUNT_MODE', 'DEMO').toUpperCase(),
+            // the mode of the account the service signs in with (an account saved in the app carries its own)
+            account_mode:
+                this.ctraderService.accountMode ??
+                this.configService.get<string>('CTRADER_ACCOUNT_MODE', 'DEMO').toUpperCase(),
             ...summarize(rows),
             // closing deals on symbols the bot has no profile for (traded by hand): not in the rows
             other_symbol_deals: all ? skipped : 0,

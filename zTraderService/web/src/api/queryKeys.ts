@@ -16,6 +16,7 @@ export const qk = {
     list: (limit: number) => ['audit', 'list', limit] as const,
   },
   account: ['dashboard', 'account'] as const,
+  ctraderAccounts: ['ctrader-accounts'] as const,
   riskProfiles: ['risk-profiles'] as const,
   chart: {
     sources: (symbol: string) => ['chart', 'sources', symbol] as const,

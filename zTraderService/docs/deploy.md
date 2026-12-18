@@ -359,6 +359,49 @@ Invalid environment:
 
 To go back to DEMO, set `CTRADER_ACCOUNT_MODE=DEMO` (or remove both variables) and run `dc up -d`.
 
+## cTrader accounts saved in the app
+
+Since 18 Dec 2026 the account the service signs in with can also be chosen in the web app: **Settings,
+cTrader account**. Nothing has to be changed for an installation that does not use it: with nothing selected
+there, the service signs in with the account of the environment exactly as before (same variables, same
+`ctrader-token.json`, same log lines).
+
+- **The list.** The account of the environment comes first, marked "environment". Below it, the accounts an
+  admin saved: a label, DEMO or LIVE, the account id (`ctidTraderAccountId`), and optionally an access token
+  and a refresh token. One account is selected at a time.
+- **Tokens.** Leave both token fields empty when the account is under the same cTrader login as the server's
+  tokens: it then signs in with the server's tokens, which stay in one place. Tokens entered for an account
+  are its own chain: they renew by the same rules as the server's and the renewed pair is written back to
+  the account's record, never to `ctrader-token.json`. The same tokens cannot be saved in two places (a
+  renewal replaces them and would break the other copy); the app refuses that. `APP_ID` / `APP_SECRET` stay
+  in the environment: they belong to the Open API application, not to an account, so tokens entered in the
+  app must come from that application.
+- **At rest.** The tokens are stored in MongoDB (`ctrader_accounts`) encrypted with AES-256-GCM. The key is
+  derived from `API_KEY`. If `API_KEY` is replaced, the saved tokens no longer open: the account says so in
+  the list and its tokens have to be entered again. No API answer, audit row, activity line or log line
+  carries a token; the list shows "set" and the last four characters.
+- **Selecting an account** (admin; a LIVE account also needs the word `LIVE` typed, and every attempt is in
+  the audit log as `ctrader_account.activate`). It is refused while the loop runs, while the Actor's strategy
+  loop runs, and while the account in use has a waiting order or a position the bot opened. What cannot be
+  checked (the service is not signed in, the Actor does not answer) is named and has to be accepted.
+- **It takes effect at the next start.** Selecting signs the service out of cTrader at once and it stays out
+  until it is restarted (`dc restart app`, or Restart in Coolify); the panel and `GET /api/dashboard/status`
+  (`account.held`) say so. The service keeps the state of the account it trades on in memory in many places;
+  a restart is the one reset that cannot miss any of it. Selecting the account the service started with
+  again undoes the change without a restart.
+- **The loop stays off** after a change, whatever `GOLD_AUTOMATE_ENABLED` and `GOLD_RESUME_LOOP` say, until
+  Start is pressed.
+- **Nothing of one account is read as another's.** Ledger rows, order records, the saved loop state and the
+  day's trade memory carry the account (`<MODE>:<account id>`) when it is not the account of the
+  environment; the trade log, its totals and the positions the bot manages are those of the account in use.
+  The risk settings and the round tally are shared by all accounts: check the risk settings against the
+  balance of the account before starting the loop.
+- **When the selection cannot be used** (its record is gone, its tokens do not open, the database cannot be
+  read at start-up) the service does not sign in at all and says why. It never falls back to another
+  account. Select an account in the app and restart.
+- **`CTRADER_ALLOW_LIVE`** still guards `CTRADER_ACCOUNT_MODE=LIVE` in the environment, unchanged. A LIVE
+  account saved in the app is guarded by the admin role, the typed word, the audit entry and the restart.
+
 ## Security properties of the image and stack
 
 - Multi-stage build on `node:26.13.1-alpine` (pinned, see Upgrades). The runtime image contains only `dist/`, `web/dist/`, `proto/`,

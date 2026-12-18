@@ -293,6 +293,21 @@ Optional env: `TV_AUTH_TOKEN` or `TV_USERNAME` / `TV_PASSWORD` (anonymous access
 | GET | `/api/chart/bars?symbol&source&tf&limit` | viewer | tf M1…D1, limit 50–2000; `{ bars: [{ time, open, high, low, close, volume }] }` |
 | GET | `/api/chart/stream?symbol&source&tf` | viewer | Server-Sent Events: `bar`, `status` (`live`/`reconnecting`/`error`) |
 
+### `/api/ctrader-accounts` — the cTrader account in use
+
+Settings, cTrader account. No answer carries a token: a token is `{ set, last4 }`.
+
+| Method | Path | Role | Notes |
+|---|---|---|---|
+| GET | `/api/ctrader-accounts` | operator | `{ environment, accounts[], selected, running, restartRequired, signIn }`; `selected` / `running` are `"environment"` or the id of a saved account |
+| POST | `/api/ctrader-accounts` | admin | `{ label, mode: DEMO\|LIVE, accountId, accessToken?, refreshToken? }`; no tokens = the account signs in with the server's tokens. `409` for an account id saved already or tokens saved elsewhere, audited |
+| PATCH | `/api/ctrader-accounts/:id` | admin | `{ label?, accessToken?, refreshToken? }`; an access token replaces both tokens, audited |
+| DELETE | `/api/ctrader-accounts/:id` | admin | `409` for the selected account and for the one the service started with, audited |
+| POST | `/api/ctrader-accounts/activate` | admin | `{ target: "environment"\|id, confirm?, acknowledgeUnchecked? }`. A LIVE account needs `confirm: "LIVE"` (`400` without). `409` while the loop or the Actor's loop runs, or the account in use has a waiting order or a bot position; `409` with `unchecked[]` when something could not be checked, to be sent again with `acknowledgeUnchecked: true`. Signs the service out until it is restarted; audited either way |
+
+`GET /api/dashboard/status` carries `account: { source: environment|app, label, mode, accountId, authorized, held }`:
+`held` is why the service is not signing in (a change waits for a restart, or the selection cannot be used).
+
 ### `/api/actor` — the legacy strategy loop (zTraderActor)
 
 Needs `ACTOR_URL`; the service calls the Actor's API-key machine routes on behalf of the signed-in user.

@@ -1,10 +1,11 @@
-import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { errorMessage } from '../common/utils/errors';
+import { CtraderIdentityService } from './ctrader-identity.service';
 
 /**
  * Where a refresh token is exchanged. A constant on purpose: an override would let whoever can set
@@ -51,7 +52,8 @@ export interface CtraderTokenEvent {
 }
 
 export interface CtraderTokenStatus {
-    source: 'store' | 'environment';
+    /** 'account' = the tokens kept with an account saved in the app */
+    source: 'store' | 'environment' | 'account';
     expiresAt: string | null;
     refreshedAt: string | null;
     /** false = no refresh token is known, so the access token cannot be renewed */
@@ -65,7 +67,7 @@ interface TokenPair {
     refreshToken: string;
     expiresAt: string | null;
     refreshedAt: string | null;
-    source: 'store' | 'environment';
+    source: 'store' | 'environment' | 'account';
 }
 
 interface StoreFile {
@@ -104,6 +106,10 @@ const trimmed = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
  *  - Never more than one attempt in ten minutes, and a token the broker has just issued and rejects
  *    all the same is not renewed again for six hours (another renewal would not cure that).
  *  - No token ever reaches a log line or an event.
+ *  - An account saved in the app that has its own tokens (CtraderIdentityService) keeps them on its
+ *    record: they are read from there, renewed by the same rules, and written back there, sealed.
+ *    The store file and ACCESS_TOKEN / REFRESH_TOKEN are then neither read nor written. Without
+ *    such an account nothing here differs from before.
  */
 @Injectable()
 export class CtraderTokenService implements OnModuleInit, OnModuleDestroy {
@@ -128,18 +134,35 @@ export class CtraderTokenService implements OnModuleInit, OnModuleDestroy {
     constructor(
         private readonly config: ConfigService,
         private readonly events: EventEmitter2,
+        /** absent (a service built by hand in a test) = the tokens of the environment, as before */
+        @Optional() private readonly identity?: CtraderIdentityService,
     ) {}
 
-    onModuleInit() {
+    onModuleInit(): void | Promise<void> {
+        // which account runs decides where the tokens come from: known once the identity is read
+        if (this.identity) return this.identity.ready().then(() => this.start());
+        this.start();
+    }
+
+    private start() {
+        // an account that cannot be used (see CtraderIdentityService.blocked) has no token to speak of
+        if (this.identity?.blocked) return;
         const s = this.status();
-        const from = s.source === 'store' ? `the store (${this.storeLabel})` : 'the environment';
+        const from =
+            s.source === 'account'
+                ? this.storeLabel
+                : s.source === 'store'
+                  ? `the store (${this.storeLabel})`
+                  : 'the environment';
         const until = s.expiresAt
             ? `valid until ${s.expiresAt}`
             : 'expiry unknown: it is renewed when cTrader rejects it';
         this.logger.log(`cTrader access token from ${from}, ${until}`);
         if (this.accessToken && !s.canRefresh) {
             this.logger.warn(
-                'No REFRESH_TOKEN: the cTrader access token cannot be renewed, and sign-in stops when it expires',
+                this.identity?.ownTokens
+                    ? `No refresh token is saved with ${this.storeLabel}: its access token cannot be renewed, and sign-in stops when it expires`
+                    : 'No REFRESH_TOKEN: the cTrader access token cannot be renewed, and sign-in stops when it expires',
             );
         }
         this.firstCheck = setTimeout(() => void this.check(), FIRST_CHECK_AFTER_MS);
@@ -190,8 +213,10 @@ export class CtraderTokenService implements OnModuleInit, OnModuleDestroy {
                     'sign-in',
                     p,
                     `cTrader rejects the token it issued at ${p.refreshedAt}, so renewing it again would not help. ` +
-                        'Check that the token was granted for this account (DEMO_ACCOUNT_ID / LIVE_ACCOUNT_ID, ' +
-                        'CTRADER_ACCOUNT_MODE)',
+                        (this.identity?.ownTokens
+                            ? 'Check that the token was granted for this account (its account id and mode, as saved in the app)'
+                            : 'Check that the token was granted for this account (DEMO_ACCOUNT_ID / LIVE_ACCOUNT_ID, ' +
+                              'CTRADER_ACCOUNT_MODE)'),
                     'The next renewal is tried six hours after the last one.',
                 );
             }
@@ -238,10 +263,16 @@ export class CtraderTokenService implements OnModuleInit, OnModuleDestroy {
         try {
             const clientId = trimmed(this.config.get('APP_ID'));
             const clientSecret = trimmed(this.config.get('APP_SECRET'));
-            if (!before.refreshToken) throw new RenewalRefused('no refresh token is configured (REFRESH_TOKEN)');
+            if (!before.refreshToken) {
+                throw new RenewalRefused(
+                    this.identity?.ownTokens
+                        ? `no refresh token is saved with ${this.storeLabel}`
+                        : 'no refresh token is configured (REFRESH_TOKEN)',
+                );
+            }
             if (!clientId || !clientSecret) throw new Error('APP_ID / APP_SECRET are not set');
             // the exchange kills the old refresh token: make sure the new one can be kept first
-            this.assertStoreWritable();
+            await this.assertStoreWritable();
             next = await this.exchange(before.refreshToken, clientId, clientSecret);
         } catch (e) {
             const why = this.scrub(errorMessage(e));
@@ -263,12 +294,12 @@ export class CtraderTokenService implements OnModuleInit, OnModuleDestroy {
         this.setAside = null;
         // persist first, then use: the old pair is dead at the broker from here on
         try {
-            this.persist(next);
+            await this.persist(next);
             this.unsaved = false;
         } catch (e) {
             // The directory was writable a moment ago and is not now. Dropping the pair would leave
             // no working token at all, so it is used from memory and the save is retried until it works.
-            this.pair = next;
+            this.use(next);
             this.unsaved = true;
             this.saveAgainLater();
             const why = (e as NodeJS.ErrnoException)?.code ?? 'write failed';
@@ -280,13 +311,13 @@ export class CtraderTokenService implements OnModuleInit, OnModuleDestroy {
                     message:
                         `The cTrader access token was renewed but could not be saved to ${this.storeLabel} (${why}). ` +
                         'It is held in memory only: a restart before it is saved loses it, and sign-in then fails ' +
-                        'until a new ACCESS_TOKEN and REFRESH_TOKEN are set by hand. The save is retried every five minutes.',
+                        `until ${this.identity?.ownTokens ? 'new tokens are entered for the account in the app' : 'a new ACCESS_TOKEN and REFRESH_TOKEN are set by hand'}. The save is retried every five minutes.`,
                 },
                 true,
             );
             return true;
         }
-        this.pair = next;
+        this.use(next);
         this.lastFailureNoticeAt = null;
         const why = reason === 'sign-in' ? 'cTrader rejected the old one' : 'the old one was close to its expiry';
         const until = next.expiresAt ? `valid until ${next.expiresAt}` : 'expiry not stated by the broker';
@@ -319,7 +350,9 @@ export class CtraderTokenService implements OnModuleInit, OnModuleDestroy {
                 expiresAt: before.expiresAt,
                 message:
                     `The cTrader access token could not be renewed: ${why}. ${consequence} ` +
-                    'To fix it by hand, set a new ACCESS_TOKEN and REFRESH_TOKEN and restart.',
+                    (this.identity?.ownTokens
+                        ? 'To fix it by hand, enter a new access token and refresh token for the account under Settings, cTrader account.'
+                        : 'To fix it by hand, set a new ACCESS_TOKEN and REFRESH_TOKEN and restart.'),
             },
             notify,
         );
@@ -406,7 +439,7 @@ export class CtraderTokenService implements OnModuleInit, OnModuleDestroy {
             refreshToken: field('refreshToken', 'refresh_token') || refreshToken,
             expiresAt: Number.isFinite(seconds) && seconds > 0 ? new Date(now + seconds * 1000).toISOString() : null,
             refreshedAt: new Date(now).toISOString(),
-            source: 'store',
+            source: this.identity?.ownTokens ? 'account' : 'store',
         };
     }
 
@@ -421,13 +454,56 @@ export class CtraderTokenService implements OnModuleInit, OnModuleDestroy {
 
     /** the store as it may appear in a log line: relative to the working directory, never a home path */
     private get storeLabel(): string {
+        const account = this.identity?.ownTokens ? this.identity.saved : null;
+        if (account) return `the record of the cTrader account "${account.label}" (in the app)`;
         const rel = path.relative(process.cwd(), this.storeFile);
         return rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel : path.basename(this.storeFile);
     }
 
     private current(): TokenPair {
+        // an account saved in the app with its own tokens: the pair on its record, held by the identity
+        if (this.identity?.ownTokens) {
+            const own = this.identity.ownPair();
+            return {
+                accessToken: own?.accessToken ?? '',
+                refreshToken: own?.refreshToken ?? '',
+                expiresAt: own?.expiresAt ?? null,
+                refreshedAt: own?.refreshedAt ?? null,
+                source: 'account',
+            };
+        }
         this.pair ??= this.load();
         return this.pair;
+    }
+
+    /** the pair in force from now on */
+    private use(next: TokenPair) {
+        if (this.identity?.ownTokens) this.identity.usePair(next);
+        else this.pair = next;
+    }
+
+    /**
+     * True when `token` is one of the server's own tokens (ACCESS_TOKEN / REFRESH_TOKEN, or the pair
+     * in the store file), whichever account runs. Asked before tokens are saved with an account in
+     * the app: one token chain kept in two places breaks at its first renewal, which rotates it.
+     */
+    isServerToken(token: string): boolean {
+        const t = trimmed(token);
+        if (!t) return false;
+        // read without choosing a pair: load() decides between the store and the environment, and
+        // that decision belongs to the start-up of the server's own chain, not to this question
+        const stored = this.readStore(true);
+        const known = [
+            trimmed(this.config.get('ACCESS_TOKEN')),
+            trimmed(this.config.get('REFRESH_TOKEN')),
+            stored?.accessToken,
+            stored?.refreshToken,
+            this.pair?.accessToken,
+            this.pair?.refreshToken,
+            this.setAside?.accessToken,
+            this.setAside?.refreshToken,
+        ];
+        return known.some((k) => !!k && k === t);
     }
 
     /**
@@ -466,14 +542,15 @@ export class CtraderTokenService implements OnModuleInit, OnModuleDestroy {
         return fromStore;
     }
 
-    private readStore(): StoreFile | null {
+    /** `quiet`: a store that cannot be read is not reported (the caller only compares tokens) */
+    private readStore(quiet = false): StoreFile | null {
         const file = this.storeFile;
         let text: string;
         try {
             text = fs.readFileSync(file, 'utf8');
         } catch (e) {
             const code = (e as NodeJS.ErrnoException).code;
-            if (code !== 'ENOENT')
+            if (code !== 'ENOENT' && !quiet)
                 this.logger.error(
                     `Could not read ${this.storeLabel} (${code ?? 'error'}): using the environment token`,
                 );
@@ -499,7 +576,7 @@ export class CtraderTokenService implements OnModuleInit, OnModuleDestroy {
             };
         } catch {
             // the content is not echoed: it may hold a token
-            this.logger.error(`${this.storeLabel} is not a valid token store: using the environment token`);
+            if (!quiet) this.logger.error(`${this.storeLabel} is not a valid token store: using the environment token`);
             return null;
         }
     }
@@ -510,7 +587,15 @@ export class CtraderTokenService implements OnModuleInit, OnModuleDestroy {
     }
 
     /** throws when a file cannot be created next to the store (nothing is left behind) */
-    private assertStoreWritable() {
+    private assertStoreWritable(): void | Promise<void> {
+        if (this.identity?.ownTokens) {
+            return this.identity.assertWritable().catch((e) => {
+                throw new Error(
+                    `${this.storeLabel} cannot be written (${errorMessage(e)}), so the refresh token was not spent`,
+                    { cause: e },
+                );
+            });
+        }
         const probe = `${this.storeFile}.probe`;
         try {
             fs.mkdirSync(path.dirname(probe), { recursive: true });
@@ -527,7 +612,9 @@ export class CtraderTokenService implements OnModuleInit, OnModuleDestroy {
     }
 
     /** temp file (0600, flushed) + rename: a crash leaves either the old store or the new one, never half */
-    private persist(p: TokenPair) {
+    private persist(p: TokenPair): void | Promise<void> {
+        // the tokens of an account saved in the app go back onto its record, sealed: never into the file
+        if (this.identity?.ownTokens) return this.identity.savePair(p);
         const file = this.storeFile;
         const tmp = `${file}.tmp`;
         const envToken = trimmed(this.config.get('ACCESS_TOKEN'));
@@ -568,17 +655,34 @@ export class CtraderTokenService implements OnModuleInit, OnModuleDestroy {
     }
 
     private saveAgain() {
-        if (!this.pair || !this.unsaved) return;
-        try {
-            this.persist(this.pair);
-            this.unsaved = false;
-            if (this.saveRetry) clearTimeout(this.saveRetry);
-            this.logger.log(`cTrader access token saved to ${this.storeLabel}`);
-        } catch (e) {
-            const code = (e as NodeJS.ErrnoException)?.code ?? 'write failed';
-            this.logger.error(`The renewed cTrader token is still not saved to ${this.storeLabel} (${code})`);
-            this.saveAgainLater();
+        if (!this.unsaved) return;
+        if (this.identity?.ownTokens) {
+            const own = this.identity.ownPair();
+            if (!own) return;
+            void this.identity.savePair(own).then(
+                () => this.saved(),
+                () => this.notSaved('write failed'),
+            );
+            return;
         }
+        if (!this.pair) return;
+        try {
+            void this.persist(this.pair);
+            this.saved();
+        } catch (e) {
+            this.notSaved((e as NodeJS.ErrnoException)?.code ?? 'write failed');
+        }
+    }
+
+    private saved() {
+        this.unsaved = false;
+        if (this.saveRetry) clearTimeout(this.saveRetry);
+        this.logger.log(`cTrader access token saved to ${this.storeLabel}`);
+    }
+
+    private notSaved(code: string) {
+        this.logger.error(`The renewed cTrader token is still not saved to ${this.storeLabel} (${code})`);
+        this.saveAgainLater();
     }
 
     private saveAgainLater() {
@@ -589,7 +693,10 @@ export class CtraderTokenService implements OnModuleInit, OnModuleDestroy {
 
     /** removes every credential this service knows from a text that is about to be logged or sent */
     private scrub(text: string): string {
+        const own = this.identity?.ownPair();
         const secrets = [
+            own?.accessToken,
+            own?.refreshToken,
             this.pair?.accessToken,
             this.pair?.refreshToken,
             this.setAside?.accessToken,

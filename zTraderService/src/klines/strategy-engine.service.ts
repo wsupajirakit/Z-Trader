@@ -485,7 +485,9 @@ export class StrategyEngineService {
                 status: 'PENDING',
                 strategy,
                 positionEvent: rationale,
-                mode: this.configService.get('CTRADER_ACCOUNT_MODE', 'DEMO').toUpperCase(),
+                mode:
+                    this.ctraderService.accountMode ??
+                    this.configService.get('CTRADER_ACCOUNT_MODE', 'DEMO').toUpperCase(),
             });
 
             await this.executionService.executeOrder({

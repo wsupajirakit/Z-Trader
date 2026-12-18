@@ -72,10 +72,13 @@ export class DashboardController {
 
     // ---------------- reads (viewer) ----------------
 
-    /** bot status, plus the build that is answering (the page compares it with the build it was loaded from) */
+    /**
+     * bot status, plus the build that is answering (the page compares it with the build it was loaded
+     * from) and the cTrader account the service signs in with: which one, its mode, signed in or held
+     */
     @Get('status')
     status() {
-        return { ...this.automate.getStatus(), app: buildInfo() };
+        return { ...this.automate.getStatus(), app: buildInfo(), account: this.ctrader.accountStatus() };
     }
 
     /** may the loop open trades now, per instrument and mode, and the next 24 hours of windows (header badge + dialog) */

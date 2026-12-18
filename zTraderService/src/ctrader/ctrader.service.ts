@@ -1,4 +1,4 @@
-import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import WebSocket from 'ws';
 import * as protobuf from 'protobufjs';
@@ -8,6 +8,7 @@ import { errorMessage, errorStack } from '../common/utils/errors';
 import { HISTORY_MIN_INTERVAL_MS, HISTORY_REQUESTS, RequestLimiter, retryOnRateLimit } from './history-limiter';
 import { demoContext } from '../common/demo/demo-context';
 import { CtraderTokenService, isAccessTokenError } from './ctrader-token.service';
+import { CtraderIdentityService } from './ctrader-identity.service';
 
 /** broker answers above this size go to the debug log as a byte count, not as JSON */
 const RAW_LOG_MAX_BYTES = 4096;
@@ -51,6 +52,20 @@ const AUTH_TIMEOUT_MS_DEFAULT = 30_000;
 const RECONNECT_BASE_MS_DEFAULT = 5_000;
 const RECONNECT_MAX_MS = 60_000;
 
+/** which account this process signs in with and whether it is signed in: no secret in it */
+export interface CtraderAccountStatus {
+    /** 'environment' = the account the server's environment describes · 'app' = an account saved in the app */
+    source: 'environment' | 'app';
+    label: string;
+    mode: string;
+    accountId: number | null;
+    authorized: boolean;
+    /** why the service is not signing in (a switch waits for a restart, or the selection cannot be used); null = it signs in */
+    held: string | null;
+}
+
+export const ENVIRONMENT_ACCOUNT_LABEL = 'Server environment';
+
 @Injectable()
 export class CtraderService implements OnModuleInit, OnModuleDestroy {
     private readonly logger = new Logger(CtraderService.name);
@@ -67,6 +82,8 @@ export class CtraderService implements OnModuleInit, OnModuleDestroy {
     private isAccountAuthorized = false;
     /** the access token the current session signed in with (see renewSessionIfTokenChanged) */
     private signedInWith: string | null = null;
+    /** set = the service stays signed out and does not reconnect (see holdSignIn); null = it signs in */
+    private held: string | null = null;
     /** spaces out historical-data requests (cTrader allows ~5/s per app) */
     private readonly historyLimiter = new RequestLimiter(HISTORY_MIN_INTERVAL_MS);
 
@@ -89,11 +106,107 @@ export class CtraderService implements OnModuleInit, OnModuleDestroy {
         private configService: ConfigService,
         private eventEmitter: EventEmitter2,
         private readonly tokens: CtraderTokenService,
+        /** absent (a service built by hand in a test) = the account of the environment, as before */
+        @Optional() private readonly identity?: CtraderIdentityService,
     ) {}
 
     async onModuleInit() {
         await this.loadProtobuf();
+        if (this.identity) {
+            // which account to sign in with is read once, before the first connection
+            await this.identity.ready();
+            if (this.identity.blocked) {
+                this.held = this.identity.blocked;
+                return;
+            }
+        }
         this.connect();
+    }
+
+    /** DEMO or LIVE: the mode of the account this process signs in with */
+    public get accountMode(): string {
+        const saved = this.identity?.saved;
+        return saved ? saved.mode : this.configService.get<string>('CTRADER_ACCOUNT_MODE', 'DEMO').toUpperCase();
+    }
+
+    /**
+     * The key of what is kept per broker account across restarts (CtraderIdentityService.scope).
+     * null = the account of the environment.
+     */
+    public get accountScope(): string | null {
+        return this.identity?.scope ?? null;
+    }
+
+    /** why the service stays signed out; null = it signs in (or is signed in) */
+    public get signInHeld(): string | null {
+        return this.held;
+    }
+
+    /** which account, which mode, signed in or not: for the status the app shows */
+    public accountStatus(): CtraderAccountStatus {
+        const saved = this.identity?.saved ?? null;
+        const env = this.identity?.environment();
+        return {
+            source: saved ? 'app' : 'environment',
+            label: saved ? saved.label : ENVIRONMENT_ACCOUNT_LABEL,
+            mode: this.accountMode,
+            accountId: saved ? saved.accountId : (env?.accountId ?? null),
+            authorized: this.isAccountAuthorized,
+            held: this.held,
+        };
+    }
+
+    /**
+     * Signs out and stays out: the socket is dropped and nothing reconnects until releaseSignIn()
+     * or a restart. Used when another account was selected in the app: this process keeps the
+     * state of the account it started with, so it must not touch the broker again as that account.
+     */
+    public holdSignIn(reason: string): void {
+        this.held = reason;
+        if (this.reconnectTimeout) clearTimeout(this.reconnectTimeout);
+        this.logger.warn(`Signed out of cTrader and staying out: ${reason}`);
+        this.isAccountAuthorized = false;
+        try {
+            this.ws?.terminate();
+        } catch {
+            /* already closed */
+        }
+    }
+
+    /** undoes holdSignIn(): signs in again as the account this process started with */
+    public releaseSignIn(): void {
+        if (this.held === null || this.shuttingDown) return;
+        // an account that cannot be used at all stays held: only a restart reads the selection again
+        if (this.identity?.blocked) return;
+        this.held = null;
+        this.reconnectAttempts = 0;
+        this.logger.log('Signing in to cTrader again');
+        // a socket still closing reconnects from its close handler
+        if (!this.isConnected && (!this.ws || this.ws.readyState === WebSocket.CLOSED)) this.connect();
+    }
+
+    /**
+     * Where this process connects. The account of the environment: as before (CTRADER_HOST only
+     * overrides the endpoint; tests point it at a closed local port). An account saved in the app
+     * goes to the endpoint of its own mode and to no other: nothing typed in the app can send the
+     * credentials elsewhere. A test run alone may point it at a local stub, and must: without
+     * CTRADER_HOST a saved account does not connect under NODE_ENV=test.
+     */
+    public endpoint(): { mode: string; host: string; port: number; scheme: 'ws' | 'wss' } | null {
+        const saved = this.identity?.saved ?? null;
+        const mode = this.accountMode;
+        const override = this.configService.get<string>('CTRADER_HOST');
+        const byMode = mode === 'LIVE' ? 'live.ctraderapi.com' : 'demo.ctraderapi.com';
+        let host: string;
+        if (!saved) host = override || byMode;
+        else if (this.configService.get<string>('NODE_ENV') === 'test') {
+            if (!override) return null;
+            host = override;
+        } else host = byMode;
+        const port = this.configService.get<number>('CTRADER_PORT', 5035);
+        // a local stub (tests) speaks plain ws; the real endpoints are always TLS
+        const scheme = host === '127.0.0.1' || host === 'localhost' ? 'ws' : 'wss';
+        return { mode, host, port, scheme };
     }
 
     private async loadProtobuf() {
@@ -106,15 +219,14 @@ export class CtraderService implements OnModuleInit, OnModuleDestroy {
     }
 
     private connect() {
-        if (this.shuttingDown) return;
-        const mode = this.configService.get<string>('CTRADER_ACCOUNT_MODE', 'DEMO').toUpperCase();
-        // CTRADER_HOST only overrides the endpoint (tests point it at a closed local port)
-        const host =
-            this.configService.get<string>('CTRADER_HOST') ||
-            (mode === 'LIVE' ? 'live.ctraderapi.com' : 'demo.ctraderapi.com');
-        const port = this.configService.get<number>('CTRADER_PORT', 5035);
-        // a local stub (tests) speaks plain ws; the real endpoints are always TLS
-        const scheme = host === '127.0.0.1' || host === 'localhost' ? 'ws' : 'wss';
+        if (this.shuttingDown || this.held !== null) return;
+        const to = this.endpoint();
+        if (!to) {
+            this.held = 'a test run must set CTRADER_HOST before an account saved in the app may connect';
+            this.logger.error(`Not signing in to cTrader: ${this.held}`);
+            return;
+        }
+        const { mode, host, port, scheme } = to;
 
         this.logger.log(`[MODE: ${mode}] Connecting to cTrader at ${scheme}://${host}:${port}`);
         this.ws = new WebSocket(`${scheme}://${host}:${port}`, {
@@ -142,7 +254,11 @@ export class CtraderService implements OnModuleInit, OnModuleDestroy {
             this.isAccountAuthorized = false;
             // subscription ทั้งหมดตายไปกับ session เดิม — ล้างทะเบียนเพื่อให้แต่ละโมดูลสมัครใหม่ได้
             this.spotOwners.clear();
-            this.logger.warn('WebSocket Disconnected. Reconnecting...');
+            this.logger.warn(
+                this.held === null
+                    ? 'WebSocket Disconnected. Reconnecting...'
+                    : 'WebSocket Disconnected. Not reconnecting: signed out',
+            );
             this.stopHeartbeat();
             this.stopAuthWatch();
             this.failPending('WebSocket disconnected while awaiting a response');
@@ -167,10 +283,13 @@ export class CtraderService implements OnModuleInit, OnModuleDestroy {
     }
 
     private authorizeAccount() {
-        const mode = this.configService.get<string>('CTRADER_ACCOUNT_MODE', 'DEMO');
+        // an account saved in the app carries its own mode and id; otherwise the environment, as before
+        const saved = this.identity?.saved ?? null;
+        const mode = saved ? saved.mode : this.configService.get<string>('CTRADER_ACCOUNT_MODE', 'DEMO');
         const accountIdKey = mode === 'LIVE' ? 'LIVE_ACCOUNT_ID' : 'DEMO_ACCOUNT_ID';
-        const accountId = Number(this.configService.get(accountIdKey));
-        // the token service is the one source: the store file once the token has been renewed, else ACCESS_TOKEN
+        const accountId = saved ? saved.accountId : Number(this.configService.get(accountIdKey));
+        // the token service is the one source: the store file once the token has been renewed, else
+        // ACCESS_TOKEN; for a saved account with its own tokens, the pair kept on its record
         const accessToken = this.tokens.accessToken;
 
         if (!accountId || !accessToken) {
@@ -754,7 +873,7 @@ export class CtraderService implements OnModuleInit, OnModuleDestroy {
 
     private scheduleReconnect() {
         if (this.reconnectTimeout) clearTimeout(this.reconnectTimeout);
-        if (this.shuttingDown) return;
+        if (this.shuttingDown || this.held !== null) return;
         // 5 s, 10 s, 20 s … 60 s between attempts while the sign-in keeps failing; a successful
         // account authorization resets the ladder
         const base = this.msSetting('CTRADER_RECONNECT_BASE_MS', RECONNECT_BASE_MS_DEFAULT);

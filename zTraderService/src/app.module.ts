@@ -14,6 +14,7 @@ import { RolesGuard } from './auth/guards/roles.guard';
 import { DemoInterceptor } from './common/demo/demo.interceptor';
 import { validateEnv } from './config/env.validation';
 import { CtraderModule } from './ctrader/ctrader.module';
+import { CtraderAccountsModule } from './ctrader-accounts/ctrader-accounts.module';
 import { DashboardModule } from './dashboard/dashboard.module';
 import { RiskProfilesModule } from './risk-profiles/risk-profiles.module';
 import { ExecutionModule } from './execution/execution.module';
@@ -61,6 +62,7 @@ import { UsersModule } from './users/users.module';
         RiskProfilesModule,
         ActorBridgeModule,
         ChartModule,
+        CtraderAccountsModule,
     ],
     providers: [
         // global guards run in this order: rate limit → identify (session / API key) → CSRF → role

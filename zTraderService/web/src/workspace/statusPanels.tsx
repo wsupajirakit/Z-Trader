@@ -30,12 +30,18 @@ export function SystemHealth() {
             cTrader
           </Box>
         }
-        value={status.ctraderAuthorized ? 'connected' : 'offline'}
+        value={
+          status.ctraderAuthorized
+            ? 'connected'
+            : status.account?.held
+              ? 'signed out'
+              : 'offline'
+        }
         tone={status.ctraderAuthorized ? 'up' : 'down'}
       />
       <Stat
         label="Account"
-        value={`${status.accountMode}${account?.accountId ? ` · ${account.accountId}` : ''}`}
+        value={`${status.accountMode}${account?.accountId ? ` · ${account.accountId}` : ''}${status.account?.source === 'app' ? ` · ${status.account.label}` : ''}`}
       />
       <Stat
         label="Balance"

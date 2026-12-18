@@ -16,6 +16,7 @@ const TABS: [string, string][] = [
   ['Risk profiles', 'Risk profiles'],
   ['Risk limits', 'Risk limits'],
   ['AI decision', 'AI decision settings'],
+  ['cTrader account', 'cTrader account'],
   ['Appearance', 'Appearance'],
 ];
 

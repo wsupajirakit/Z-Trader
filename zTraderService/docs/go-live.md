@@ -132,6 +132,11 @@ least once on the server, in the log, the ledger and the cTrader app:
 LIVE needs both variables. `CTRADER_ACCOUNT_MODE=LIVE` without `CTRADER_ALLOW_LIVE=true` refuses to boot;
 `CTRADER_ALLOW_LIVE=true` on its own changes nothing.
 
+The other way, without touching the environment: save the real account under Settings, cTrader account,
+and select it there (admin, the word `LIVE`, then a restart). The app refuses the change while the loop runs
+or the account in use has a waiting order or a bot position, and the loop stays off afterwards until it is
+started; see [deploy.md](deploy.md#ctrader-accounts-saved-in-the-app). The checks below apply either way.
+
 - [ ] Stop the loop. Close or note what is open on the DEMO account: after the switch the service looks at
       another account. With `GOLD_RESUME_LOOP=true` this is not optional: a loop left running on DEMO
       starts by itself on the real account at the first boot.

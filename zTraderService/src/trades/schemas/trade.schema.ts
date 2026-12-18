@@ -62,6 +62,13 @@ export class Trade {
     @Prop() orderUuid?: string;
     @Prop() mode?: string;
     @Prop() strategy?: string;
+
+    /**
+     * Which broker account the position is on, when that is not the account of the environment:
+     * "<MODE>:<account id>" of an account saved in the app (CtraderIdentityService.scope). Absent =
+     * the account of the environment, as on every row written before accounts could be saved.
+     */
+    @Prop() account?: string;
 }
 
 export const TradeSchema = SchemaFactory.createForClass(Trade);

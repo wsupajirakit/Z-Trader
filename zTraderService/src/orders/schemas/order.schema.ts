@@ -59,6 +59,14 @@ export class Order {
     @Prop()
     mode?: string;
 
+    /**
+     * Which broker account the order went to, when that is not the account of the environment:
+     * "<MODE>:<account id>" of an account saved in the app (CtraderIdentityService.scope). Absent =
+     * the account of the environment, as on every record written before accounts could be saved.
+     */
+    @Prop()
+    account?: string;
+
     // ---- gold bot: why we entered + where the TA context lives ----
     @Prop() engine?: string; // ta | ai
     @Prop() reason?: string; // one-line entry reason

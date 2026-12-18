@@ -1,15 +1,30 @@
-import { Injectable, ConflictException, Logger, OnApplicationBootstrap } from '@nestjs/common';
+import { Injectable, ConflictException, Logger, OnApplicationBootstrap, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { errorMessage } from '../common/utils/errors';
 import { Order, OrderDocument } from './schemas/order.schema';
 import { demoContext } from '../common/demo/demo-context';
+import { CtraderIdentityService } from '../ctrader/ctrader-identity.service';
 
 @Injectable()
 export class OrdersService implements OnApplicationBootstrap {
     private readonly logger = new Logger(OrdersService.name);
 
-    constructor(@InjectModel(Order.name) private orderModel: Model<OrderDocument>) {}
+    constructor(
+        @InjectModel(Order.name) private orderModel: Model<OrderDocument>,
+        /** absent (a service built by hand in a test) = the account of the environment, as before */
+        @Optional() private readonly identity?: CtraderIdentityService,
+    ) {}
+
+    /**
+     * The records of the account the service trades on. A position id is unique at one broker
+     * server only: looked up without this, a position of one account could be taken for an order
+     * the bot placed on another. The records of the account of the environment are those without
+     * the field.
+     */
+    private get ofAccount(): { account: string | { $exists: false } } {
+        return { account: this.identity?.scope ?? { $exists: false } };
+    }
 
     /**
      * Idempotency of POST /orders rests on the unique index on `uuid`. Mongoose's autoIndex builds it
@@ -35,7 +50,9 @@ export class OrdersService implements OnApplicationBootstrap {
     async createOrder(orderData: Partial<Order>): Promise<OrderDocument> {
         demoContext.assertNotDemo('Recording an order');
         try {
-            return await this.orderModel.create(orderData);
+            // stamped with the account it goes to, unless that is the account of the environment
+            const account = this.identity?.scope ?? null;
+            return await this.orderModel.create(account ? { ...orderData, account } : orderData);
         } catch (e) {
             if ((e as { code?: number }).code === 11000) throw new ConflictException('Duplicate UUID');
             throw e;
@@ -53,7 +70,7 @@ export class OrdersService implements OnApplicationBootstrap {
 
     async findByPositionIds(positionIds: number[]): Promise<OrderDocument[]> {
         if (!positionIds.length) return [];
-        return this.orderModel.find({ positionId: { $in: positionIds } }).exec();
+        return this.orderModel.find({ positionId: { $in: positionIds }, ...this.ofAccount }).exec();
     }
 
     /** one more trade review on the order's record (domain/trade-review.ts) */
@@ -73,7 +90,7 @@ export class OrdersService implements OnApplicationBootstrap {
         page = Math.max(1, Math.trunc(page) || 1);
         limit = Math.min(100, Math.max(1, Math.trunc(limit) || 20));
         const skip = (page - 1) * limit;
-        const query = mode ? { mode: mode.toUpperCase() } : {};
+        const query = { ...(mode ? { mode: mode.toUpperCase() } : {}), ...this.ofAccount };
         return this.orderModel.find(query).sort({ createdAt: -1 }).skip(skip).limit(limit).exec();
     }
 
@@ -86,6 +103,7 @@ export class OrdersService implements OnApplicationBootstrap {
 
         const query: any = {
             createdAt: { $gte: new Date(fromTimestamp) },
+            ...this.ofAccount,
         };
         if (mode) query.mode = mode.toUpperCase();
 

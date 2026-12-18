@@ -235,6 +235,8 @@ export interface BotStatus {
   blocked_modes: Record<string, GoldMode[]>;
   max_open_positions_total: number;
   accountMode: string;
+  /** which cTrader account the service signs in with (absent from servers that only know the environment's) */
+  account?: CtraderSignIn;
   engine: string;
   ai_assist: boolean;
   instrument: InstrumentInfo;
@@ -1203,3 +1205,88 @@ export interface ActorLogEntry {
 export type ActorLogs =
   | { latestId: number; entries: ActorLogEntry[] }
   | { available: false; reason: string };
+
+// ───────────────────────────── cTrader accounts ─────────────────────────────
+
+export type CtraderMode = 'DEMO' | 'LIVE';
+
+/** which account the service signs in with and whether it is signed in */
+export interface CtraderSignIn {
+  /** 'environment' = the account the server's environment describes · 'app' = one saved in the app */
+  source: 'environment' | 'app';
+  label: string;
+  mode: string;
+  accountId: number | null;
+  authorized: boolean;
+  /** why the service is not signing in; null = it signs in */
+  held: string | null;
+}
+
+/** a token as the server shows it: whether it is there, and its last four characters */
+export interface CtraderTokenView {
+  set: boolean;
+  last4: string | null;
+}
+
+export interface CtraderSavedAccount {
+  id: string;
+  label: string;
+  mode: CtraderMode;
+  accountId: number;
+  /** 'own' = its own tokens · 'server' = the server's tokens */
+  tokens: 'own' | 'server';
+  accessToken: CtraderTokenView;
+  refreshToken: CtraderTokenView;
+  /** false = its tokens no longer open and have to be entered again */
+  readable: boolean;
+  expiresAt: string | null;
+  refreshedAt: string | null;
+  createdAt: string | null;
+  createdBy: string | null;
+  selected: boolean;
+  running: boolean;
+}
+
+export interface CtraderAccounts {
+  environment: {
+    label: string;
+    mode: CtraderMode;
+    accountId: number | null;
+    selected: boolean;
+    running: boolean;
+  };
+  accounts: CtraderSavedAccount[];
+  /** "environment" or the id of a saved account */
+  selected: string;
+  running: string | null;
+  /** the selection differs from what runs: the service is signed out until it is restarted */
+  restartRequired: boolean;
+  signIn: CtraderSignIn;
+}
+
+export interface CtraderActivateResult extends CtraderAccounts {
+  changed: boolean;
+  unchecked: string[];
+}
+
+export interface SaveCtraderAccountRequest {
+  label: string;
+  mode: CtraderMode;
+  accountId: number;
+  accessToken?: string;
+  refreshToken?: string;
+}
+
+export interface UpdateCtraderAccountRequest {
+  label?: string;
+  accessToken?: string;
+  refreshToken?: string;
+}
+
+export interface ActivateCtraderAccountRequest {
+  /** "environment" or the id of a saved account */
+  target: string;
+  /** the word LIVE, typed by the admin, for a LIVE account */
+  confirm?: string;
+  acknowledgeUnchecked?: boolean;
+}

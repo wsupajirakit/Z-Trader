@@ -361,6 +361,17 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
         private account: AccountService,
     ) {}
 
+    /**
+     * DEMO or LIVE: the mode of the account the service signs in with. An account saved in the app
+     * carries its own; otherwise CTRADER_ACCOUNT_MODE, as before.
+     */
+    private accountMode(): string {
+        return (
+            this.ctraderService?.accountMode ??
+            this.configService.get<string>('CTRADER_ACCOUNT_MODE', 'DEMO').toUpperCase()
+        );
+    }
+
     /** โปรไฟล์ตราสารที่เลือกอยู่ (ทอง/คู่เงิน) */
     get profile(): InstrumentProfile {
         return this.instruments.active;
@@ -564,9 +575,15 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
         this.settingsLoaded = true;
         this.restoreDayState();
         this.restoreTally();
-        const resumed = this.restoreLoopState();
+        let resumed = this.restoreLoopState();
+        // a change of the cTrader account in the app: the loop starts by hand only, whatever the above decided
+        const heldForAccount = this.loopHeldForAccount();
+        if (heldForAccount) {
+            this.runtimeEnabled = false;
+            resumed = false;
+        }
         // what was decided about the loop and why, every start: the owner can read it in the System log
-        const resumeLine = this.resumeLine(resumed);
+        const resumeLine = heldForAccount ?? this.resumeLine(resumed);
         this.logger.log(resumeLine);
         this.activity.push(resumed ? 'warn' : 'info', resumeLine);
         if (resumed) {
@@ -1108,6 +1125,8 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
                 f,
                 JSON.stringify(
                     {
+                        // which account the memory is of, unless it is the account of the environment
+                        ...(this.accountScope() ? { account: this.accountScope() } : {}),
                         breakout_signalled: Object.fromEntries(this.breakoutSignalled),
                         breakout_done: Object.fromEntries(this.breakoutDone),
                         scalp_count: Object.fromEntries(this.scalpCount),
@@ -1128,6 +1147,12 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             const f = this.dayStateFile;
             if (fs.existsSync(f)) {
                 const raw = JSON.parse(fs.readFileSync(f, 'utf8')) as Record<string, unknown> | null;
+                // the memory of another account says nothing about what this one has traded today
+                if (this.otherAccount(raw?.account)) {
+                    this.logger.log("Today's trade memory belongs to another cTrader account: starting an empty one");
+                    this.dayStateLoaded = true;
+                    return;
+                }
                 const today = new Date().toISOString().slice(0, 10);
                 const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
                 // the UTC day of the Asian range, or "<session>@<end of its range>": such a range
@@ -1669,7 +1694,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
         const selected = this.cfg('GOLD_AI_MODE', '').toLowerCase();
         return {
             app: appVersion(),
-            account_mode: this.configService.get<string>('CTRADER_ACCOUNT_MODE', 'DEMO').toUpperCase(),
+            account_mode: this.accountMode(),
             instrument: {
                 key: p.key,
                 symbol_id: this.instruments.cachedSymbolId(p),
@@ -1975,18 +2000,94 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
      * the setting, and stayed off until Start was pressed once more. A shutdown writes nothing, so a
      * deploy is never taken for a stop.
      */
-    private persistLoopState(running: boolean) {
+    private persistLoopState(running: boolean, accountSwitch = false) {
         // a service built outside the app (unit tests) never writes
         if (!this.settingsLoaded) return;
         try {
             const f = this.loopStateFile;
+            // after a change of the cTrader account only a start by hand brings the loop back: the
+            // mark stays through a stop and through restarts, and a start takes it away
+            const hold = !running && (accountSwitch || this.loopHeldBySwitch());
             fs.mkdirSync(path.dirname(f), { recursive: true });
-            fs.writeFileSync(f, JSON.stringify({ running, at: new Date().toISOString() }, null, 2));
+            fs.writeFileSync(
+                f,
+                JSON.stringify(
+                    {
+                        running,
+                        at: new Date().toISOString(),
+                        // which account the loop ran on, unless it is the account of the environment
+                        ...(this.accountScope() ? { account: this.accountScope() } : {}),
+                        ...(hold ? { hold: 'account-switch' } : {}),
+                    },
+                    null,
+                    2,
+                ),
+            );
         } catch (e) {
             this.logger.error(
                 `Failed to save the loop state (${errorMessage(e)}) — after a restart the loop will be ${running ? 'off' : 'as the environment says'}`,
             );
         }
+    }
+
+    /**
+     * The key of the cTrader account the service signs in with, for what is kept in files across a
+     * restart (CtraderIdentityService.scope). null = the account of the environment: its files
+     * carry no key, as before accounts could be saved in the app.
+     */
+    private accountScope(): string | null {
+        return this.ctraderService?.accountScope ?? null;
+    }
+
+    /** true when a saved file names another account than the one the service signs in with now */
+    private otherAccount(saved: unknown): boolean {
+        return (typeof saved === 'string' && saved ? saved : null) !== this.accountScope();
+    }
+
+    /** the saved loop state carries the mark of a change of the cTrader account (see persistLoopState) */
+    private loopHeldBySwitch(): boolean {
+        try {
+            const f = this.loopStateFile;
+            if (!fs.existsSync(f)) return false;
+            const raw = JSON.parse(fs.readFileSync(f, 'utf8')) as { hold?: unknown } | null;
+            return raw?.hold === 'account-switch';
+        } catch {
+            return false;
+        }
+    }
+
+    /**
+     * Another cTrader account was selected in the app (ctrader-accounts). The loop is off already
+     * (a switch is refused while it runs); this writes down that it stays off on the next start,
+     * whatever GOLD_AUTOMATE_ENABLED and GOLD_RESUME_LOOP say, until Start is pressed.
+     */
+    holdLoopForAccountSwitch() {
+        demoContext.assertNotDemo('Changing the cTrader account');
+        this.runtimeEnabled = false;
+        this.persistLoopState(false, true);
+        this.logger.warn('The cTrader account was changed in the app: the loop stays off until it is started by hand');
+    }
+
+    /**
+     * Start-up: why the loop must stay off although the environment or the saved state would start
+     * it. The account was changed in the app since the loop last ran (the mark of the switch, or a
+     * saved state of another account), or no saved state exists yet for an account saved in the
+     * app. null = nothing holds it (always, for the account of the environment with no switch).
+     */
+    private loopHeldForAccount(): string | null {
+        const read = (): { account?: unknown; hold?: unknown } | null => {
+            try {
+                const f = this.loopStateFile;
+                return fs.existsSync(f) ? (JSON.parse(fs.readFileSync(f, 'utf8')) as { account?: unknown }) : null;
+            } catch {
+                return null;
+            }
+        };
+        const raw = read();
+        if (raw?.hold === 'account-switch' || this.otherAccount(raw?.account)) {
+            return 'The cTrader account was changed in the app since the loop last ran: the loop stays off until Start is pressed';
+        }
+        return null;
     }
 
     /** what the last start or stop wrote, read without changing anything: null = nothing written yet */
@@ -3685,7 +3786,7 @@ export class GoldAutomateService implements OnModuleInit, OnModuleDestroy {
             tradable_modes: Object.fromEntries(INSTRUMENT_KEYS.map((k) => [k, this.tradableModesFor(INSTRUMENTS[k])])),
             blocked_modes: Object.fromEntries(INSTRUMENT_KEYS.map((k) => [k, this.blockedModesFor(INSTRUMENTS[k])])),
             max_open_positions_total: parseInt(this.cfg('GOLD_MAX_OPEN_POSITIONS_TOTAL', '0'), 10),
-            accountMode: this.configService.get<string>('CTRADER_ACCOUNT_MODE', 'DEMO').toUpperCase(),
+            accountMode: this.accountMode(),
             engine: this.engine(),
             ai_assist: this.aiAssistEnabled(),
             instrument: this.instrumentInfo(prof),

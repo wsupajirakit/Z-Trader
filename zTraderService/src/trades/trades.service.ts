@@ -4,6 +4,7 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import { errorMessage } from '../common/utils/errors';
 import { CtraderService } from '../ctrader/ctrader.service';
+import { CtraderIdentityService } from '../ctrader/ctrader-identity.service';
 import { INSTRUMENTS, isInstrumentKey } from '../gold/domain/instruments';
 import { GoldInstrumentService } from '../gold/gold-instrument.service';
 import { Order, OrderDocument } from '../orders/schemas/order.schema';
@@ -125,7 +126,44 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
         private readonly ctrader: CtraderService,
         private readonly instruments: GoldInstrumentService,
         @Optional() private readonly activity?: GoldActivityService,
+        /** absent (a service built by hand in a test) = the account of the environment, as before */
+        @Optional() private readonly identity?: CtraderIdentityService,
     ) {}
+
+    /**
+     * The ledger of the account the service signs in with, and of no other. Rows and order records
+     * of the account of the environment carry no `account` field; those of an account saved in the
+     * app carry its key. Without this, after a change of account the open rows of the old one would
+     * look like positions that vanished, and the totals would add two accounts together.
+     * ("No such field" and not `account: null`: an upsert copies an equality from its filter into
+     * the row it inserts, and the rows of the environment stay as they always were.)
+     */
+    private get own(): { account: string | { $exists: false } } {
+        return { account: this.identity?.scope ?? { $exists: false } };
+    }
+
+    /** what a new row is stamped with: nothing for the account of the environment */
+    private get stamp(): { account?: string } {
+        const account = this.identity?.scope ?? null;
+        return account ? { account } : {};
+    }
+
+    /**
+     * A position id that another account's row already holds (the index on positionId is unique
+     * across accounts; ids are unique at one broker server only): the row is left alone and the
+     * position goes unrecorded, said once per position. Trading is not affected.
+     */
+    private collided = new Set<number>();
+    private collision(positionId: number, err: unknown): boolean {
+        if ((err as { code?: number } | null)?.code !== 11000) return false;
+        if (!this.collided.has(positionId)) {
+            this.collided.add(positionId);
+            this.logger.error(
+                `Trade ledger: position ${positionId} is not recorded: a trade of another account already has this id`,
+            );
+        }
+        return true;
+    }
 
     onModuleInit() {
         // the first pass soon after start (cTrader authorises within seconds), then once a minute
@@ -180,8 +218,10 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
      */
     private async linkOrder(positionId: number, clientOrderId?: string) {
         const o =
-            (await this.orders.findOne({ positionId }).lean().exec()) ??
-            (clientOrderId ? await this.orders.findOne({ uuid: clientOrderId }).lean().exec() : null);
+            (await this.orders
+                .findOne({ positionId, ...this.own })
+                .lean()
+                .exec()) ?? (clientOrderId ? await this.orders.findOne({ uuid: clientOrderId }).lean().exec() : null);
         return o ? { orderUuid: o.uuid, mode: o.mode, strategy: o.strategy } : {};
     }
 
@@ -197,7 +237,10 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
             };
             const rec =
                 (t.orderUuid ? await this.orders.findOne({ uuid: t.orderUuid }, sel).lean().exec() : null) ??
-                (await this.orders.findOne({ positionId: t.positionId }, sel).lean().exec());
+                (await this.orders
+                    .findOne({ positionId: t.positionId, ...this.own }, sel)
+                    .lean()
+                    .exec());
             const ctx = rec?.context as { guards?: { intraday_session?: unknown } } | undefined;
             const session = ctx?.guards?.intraday_session;
             const order: JournalOrder | null = rec
@@ -226,7 +269,10 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
      * a market close by the bot looks exactly like a close by hand in the broker's event.
      */
     private async closedByBot(positionId: number, closedAt: Date): Promise<'TIME' | 'REVIEW' | null> {
-        const o = await this.orders.findOne({ positionId }, { timeExitAt: 1, reviewCloseAt: 1 }).lean().exec();
+        const o = await this.orders
+            .findOne({ positionId, ...this.own }, { timeExitAt: 1, reviewCloseAt: 1 })
+            .lean()
+            .exec();
         const followed = (at: Date | undefined) => {
             const asked = at ? new Date(at).getTime() : 0;
             const dt = closedAt.getTime() - asked;
@@ -246,10 +292,11 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
             ...(position?.takeProfit ? { takeProfit: num(position.takeProfit) } : {}),
         };
         const res = await this.trades.updateOne(
-            { positionId },
+            { positionId, ...this.own },
             {
                 $setOnInsert: {
                     positionId,
+                    ...this.stamp,
                     symbolId,
                     symbol: prof.symbol,
                     digits: prof.digits,
@@ -266,7 +313,10 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
         );
         // the first fill of the position only: a second partial fill is the same trade
         if (announce && res.upsertedCount) {
-            const row = await this.trades.findOne({ positionId }).lean().exec();
+            const row = await this.trades
+                .findOne({ positionId, ...this.own })
+                .lean()
+                .exec();
             if (row) await this.journal('open', row, prof.pip);
         }
     }
@@ -291,10 +341,11 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
         const reason = (await this.closedByBot(positionId, closedAt)) ?? closeReason(order, closePrice);
         // the opening fill may predate the ledger: create the row from what the closing deal knows
         await this.trades.updateOne(
-            { positionId },
+            { positionId, ...this.own },
             {
                 $setOnInsert: {
                     positionId,
+                    ...this.stamp,
                     symbolId,
                     symbol: prof.symbol,
                     digits: prof.digits,
@@ -311,7 +362,7 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
         );
         const booked = await this.trades
             .findOneAndUpdate(
-                { positionId, closeDealIds: { $ne: dealId } },
+                { positionId, ...this.own, closeDealIds: { $ne: dealId } },
                 {
                     $inc: {
                         closedLots,
@@ -328,7 +379,7 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
             .lean()
             .exec();
         if (booked && (fullyClosed || booked.closedLots >= booked.lots - 1e-9)) {
-            await this.trades.updateOne({ positionId }, { $set: { status: 'CLOSED' } });
+            await this.trades.updateOne({ positionId, ...this.own }, { $set: { status: 'CLOSED' } });
             // booked is this deal counted for the first time: the line is written once
             if (announce) await this.journal('close', booked, prof.pip);
         }
@@ -345,31 +396,36 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
             for (const [positionId, p] of live) {
                 const symbolId = num(p.tradeData?.symbolId);
                 const prof = this.profile(symbolId);
-                await this.trades.updateOne(
-                    { positionId },
-                    {
-                        $setOnInsert: {
-                            positionId,
-                            symbolId,
-                            symbol: prof.symbol,
-                            digits: prof.digits,
-                            side: isBuy(p.tradeData?.tradeSide) ? 'BUY' : 'SELL',
-                            lots: prof.lots(num(p.tradeData?.volume)),
-                            entry: num(p.price),
-                            openedAt: new Date(num(p.tradeData?.openTimestamp) || Date.now()),
-                            status: 'OPEN',
-                            ...(await this.linkOrder(positionId)),
+                await this.trades
+                    .updateOne(
+                        { positionId, ...this.own },
+                        {
+                            $setOnInsert: {
+                                positionId,
+                                ...this.stamp,
+                                symbolId,
+                                symbol: prof.symbol,
+                                digits: prof.digits,
+                                side: isBuy(p.tradeData?.tradeSide) ? 'BUY' : 'SELL',
+                                lots: prof.lots(num(p.tradeData?.volume)),
+                                entry: num(p.price),
+                                openedAt: new Date(num(p.tradeData?.openTimestamp) || Date.now()),
+                                status: 'OPEN',
+                                ...(await this.linkOrder(positionId)),
+                            },
+                            $set: {
+                                ...(p.stopLoss ? { stopLoss: num(p.stopLoss) } : {}),
+                                ...(p.takeProfit ? { takeProfit: num(p.takeProfit) } : {}),
+                            },
                         },
-                        $set: {
-                            ...(p.stopLoss ? { stopLoss: num(p.stopLoss) } : {}),
-                            ...(p.takeProfit ? { takeProfit: num(p.takeProfit) } : {}),
-                        },
-                    },
-                    { upsert: true },
-                );
+                        { upsert: true },
+                    )
+                    .catch((err: unknown) => {
+                        if (!this.collision(positionId, err)) throw err;
+                    });
             }
             const orphans = await this.trades
-                .find({ status: 'OPEN', positionId: { $nin: [...live.keys()] } })
+                .find({ status: 'OPEN', ...this.own, positionId: { $nin: [...live.keys()] } })
                 .lean()
                 .exec();
             if (orphans.length) {
@@ -389,7 +445,7 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
      */
     private async nameUnnamed() {
         if (!this.unnamed) return;
-        const ids = (await this.trades.distinct('symbolId', { symbol: /^#\d+$/ }).exec()) as unknown[];
+        const ids = (await this.trades.distinct('symbolId', { symbol: /^#\d+$/, ...this.own }).exec()) as unknown[];
         let left = 0;
         for (const raw of ids) {
             const id = Number(raw);
@@ -400,7 +456,7 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
                 continue;
             }
             const res = await this.trades.updateMany(
-                { symbolId: id, symbol: `#${id}` },
+                { symbolId: id, symbol: `#${id}`, ...this.own },
                 { $set: { symbol: found.name, ...(found.digits == null ? {} : { digits: found.digits }) } },
             );
             this.logger.log(
@@ -411,7 +467,12 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
     }
 
     private async backfill() {
-        const empty = (await this.trades.estimatedDocumentCount().exec()) === 0;
+        // of this account: the first start on an account saved in the app fills its own ledger
+        const scoped = typeof this.own.account === 'string';
+        const empty =
+            (scoped
+                ? await this.trades.countDocuments(this.own).limit(1).exec()
+                : await this.trades.estimatedDocumentCount().exec()) === 0;
         const days = empty ? FIRST_BACKFILL_DAYS : 7;
         await this.importDeals(Date.now() - days * 86_400_000, Date.now());
         this.backfilled = true;
@@ -428,15 +489,20 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
         deals.sort((a, b) => num(a.executionTimestamp) - num(b.executionTimestamp));
         for (const deal of deals) {
             if (!FILLED.has(deal.dealStatus ?? 'FILLED')) continue;
-            if (deal.closePositionDetail) await this.recordClose(deal, null, false);
-            else await this.recordOpen(deal);
+            try {
+                if (deal.closePositionDetail) await this.recordClose(deal, null, false);
+                else await this.recordOpen(deal);
+            } catch (err) {
+                // one position that cannot be booked does not stop the rest of the history
+                if (!this.collision(num(deal.positionId), err)) throw err;
+            }
         }
     }
 
     // ---------------- reads ----------------
 
     async list(q: TradeListQuery) {
-        const filter: Record<string, unknown> = {};
+        const filter: Record<string, unknown> = { ...this.own };
         if (q.status === 'open') filter.status = 'OPEN';
         if (q.status === 'closed') filter.status = 'CLOSED';
         // the range the caller asked for: it holds for the rows and for the totals
@@ -451,8 +517,8 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
         const picked = q.symbols?.length ? { $in: q.symbols } : null;
         const only = picked ? { symbol: picked } : {};
         if (picked) filter.symbol = picked;
-        const scope = { ...(Object.keys(range).length ? { openedAt: range } : {}), ...only };
-        const inRange = Object.keys(scope).length ? [{ $match: scope }] : [];
+        const scope = { ...this.own, ...(Object.keys(range).length ? { openedAt: range } : {}), ...only };
+        const inRange = [{ $match: scope }];
         const limit = Math.max(1, Math.min(500, q.limit ?? 200));
         // waiting orders the bot cancelled before they filled, by the time they were sent: the same
         // range and the same cursor as the trades, so a page holds what happened in its stretch of time
@@ -488,7 +554,7 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
             withCancelled
                 ? this.orders
                       .find(
-                          { ...CANCELLED_UNFILLED, ...sent, ...only },
+                          { ...CANCELLED_UNFILLED, ...this.own, ...sent, ...only },
                           {
                               ...ORDER_BRIEF,
                               orderId: 1,
@@ -512,7 +578,7 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
                       .exec()
                 : Promise.resolve([]),
             withCancelled
-                ? this.orders.countDocuments({ ...CANCELLED_UNFILLED, ...sentInRange, ...only }).exec()
+                ? this.orders.countDocuments({ ...CANCELLED_UNFILLED, ...this.own, ...sentInRange, ...only }).exec()
                 : Promise.resolve(0),
             // the figures of the log: every closed trade of the range and the instruments, not one page of them
             this.trades
@@ -536,8 +602,10 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
                 .lean()
                 .exec(),
             // what there is to pick from: every instrument of the ledger, whatever the range and the picks
-            this.trades.distinct('symbol').exec(),
-            withCancelled ? this.orders.distinct('symbol', CANCELLED_UNFILLED).exec() : Promise.resolve([]),
+            this.trades.distinct('symbol', this.own).exec(),
+            withCancelled
+                ? this.orders.distinct('symbol', { ...CANCELLED_UNFILLED, ...this.own }).exec()
+                : Promise.resolve([]),
         ]);
         // one page of both, newest first: the page is cut at `limit` rows, and the next one starts
         // before the time of its last row. Whatever of either kind is at or after that time is in
@@ -590,7 +658,7 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
         if (!positionIds.length) return new Map();
         const rows = await this.trades
             .find(
-                { positionId: { $in: positionIds }, closeReason: { $exists: true } },
+                { positionId: { $in: positionIds }, ...this.own, closeReason: { $exists: true } },
                 { positionId: 1, closeReason: 1 },
             )
             .lean()
@@ -604,10 +672,16 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
      * each guard saw, the settings of that round). `recorded: false` when the bot has no record of it.
      */
     async why(positionId: number): Promise<TradeWhy> {
-        const trade = await this.trades.findOne({ positionId }, { orderUuid: 1 }).lean().exec();
+        const trade = await this.trades
+            .findOne({ positionId, ...this.own }, { orderUuid: 1 })
+            .lean()
+            .exec();
         const order =
             (trade?.orderUuid ? await this.orders.findOne({ uuid: trade.orderUuid }).lean().exec() : null) ??
-            (await this.orders.findOne({ positionId }).lean().exec());
+            (await this.orders
+                .findOne({ positionId, ...this.own })
+                .lean()
+                .exec());
         return tradeWhy(order);
     }
 

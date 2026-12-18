@@ -44,7 +44,19 @@ export interface RawCollection {
 
 let started = false;
 
-export async function startApp(extraEnv: Record<string, string> = {}): Promise<TestApp> {
+/** what a suite may prepare before the app starts: the database it will use and its data directory */
+export interface BeforeStart {
+    /** the MongoDB the app is about to connect to (still empty) */
+    uri: string;
+    /** the directory of the settings file and of everything the service keeps next to it */
+    scratch: string;
+}
+
+export async function startApp(
+    extraEnv: Record<string, string> = {},
+    /** runs after the environment is set and before the app is created (a start-up that reads saved state) */
+    beforeStart?: (ctx: BeforeStart) => Promise<void>,
+): Promise<TestApp> {
     if (started) throw new Error('startApp() may run once per test file (ConfigModule caches the env)');
     started = true;
     const mongo = process.env.TEST_MONGO_URI ? null : await MongoMemoryServer.create();
@@ -80,6 +92,8 @@ export async function startApp(extraEnv: Record<string, string> = {}): Promise<T
         LOGIN_RATE_LIMIT_PER_MIN: '1000',
         ...extraEnv,
     });
+
+    if (beforeStart) await beforeStart({ uri, scratch });
 
     const { NestFactory } = require('@nestjs/core');
     const { AppModule } = require(join(DIST, 'app.module.js'));

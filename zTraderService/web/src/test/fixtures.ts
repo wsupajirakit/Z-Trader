@@ -2,6 +2,7 @@ import type {
   AuthPayload,
   BotSettings,
   BotStatus,
+  CtraderAccounts,
   InstrumentListItem,
   InstrumentsResponse,
   ModesResponse,
@@ -358,9 +359,38 @@ export const riskProfiles = {
 };
 
 /** every read endpoint the shell polls, answered with fixtures */
+/** Settings, cTrader account: nothing saved, the account of the environment in use */
+export function ctraderAccounts(
+  over: Partial<CtraderAccounts> = {},
+): CtraderAccounts {
+  return {
+    environment: {
+      label: 'Server environment',
+      mode: 'DEMO',
+      accountId: 1234567,
+      selected: true,
+      running: true,
+    },
+    accounts: [],
+    selected: 'environment',
+    running: 'environment',
+    restartRequired: false,
+    signIn: {
+      source: 'environment',
+      label: 'Server environment',
+      mode: 'DEMO',
+      accountId: 1234567,
+      authorized: true,
+      held: null,
+    },
+    ...over,
+  };
+}
+
 export function baseRoutes(): Record<string, unknown> {
   return {
     'GET /api/dashboard/status': status(),
+    'GET /api/ctrader-accounts': ctraderAccounts(),
     'GET /api/dashboard/trade-windows': tradeWindows(),
     'GET /api/dashboard/settings': settings(),
     'GET /api/dashboard/instruments': instruments,

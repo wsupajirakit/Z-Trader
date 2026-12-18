@@ -12,11 +12,12 @@ import { useDialogs } from '../components/dialogs/context';
 import { PageHeader } from '../components/PageHeader';
 import { Panel } from '../components/Panel';
 import { AiSettings } from '../features/ai/AiSettings';
+import { CtraderAccounts } from '../features/ctrader/CtraderAccounts';
 import { RiskProfiles } from '../features/risk/RiskProfiles';
 import { RiskSettingsForm } from '../features/risk/RiskSettingsForm';
 import { terminalStore, useTerminalPrefs } from '../shell/terminalStore';
 
-type SettingsTab = 'profiles' | 'limits' | 'ai' | 'appearance';
+type SettingsTab = 'profiles' | 'limits' | 'ai' | 'ctrader' | 'appearance';
 
 /**
  * A panel of this page is as tall as what it holds: the page scrolls, never the panel. At the frame's
@@ -132,6 +133,7 @@ export function SettingsPage() {
           <Tab value="profiles" label="Risk profiles" />
           <Tab value="limits" label="Risk limits" />
           <Tab value="ai" label="AI decision" />
+          <Tab value="ctrader" label="cTrader account" />
           <Tab value="appearance" label="Appearance" />
         </Tabs>
       </Box>
@@ -165,6 +167,15 @@ export function SettingsPage() {
               <AiSettings />
             </Panel>
           </Box>
+        ) : tab === 'ctrader' ? (
+          <Panel
+            title="cTrader account"
+            scroll={false}
+            sx={FLOW}
+            foldId="settings:ctrader"
+          >
+            <CtraderAccounts />
+          </Panel>
         ) : (
           <Panel
             title="Appearance"

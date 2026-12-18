@@ -143,6 +143,10 @@ docs/                     api.md (HTTP contract), deploy.md (deployment), go-liv
 `CTRADER_ACCOUNT_MODE=LIVE` alone refuses to boot. Real money also requires `CTRADER_ALLOW_LIVE=true`.
 The mode selects the cTrader endpoint (`demo.` or `live.ctraderapi.com`) and the account (`DEMO_ACCOUNT_ID`
 or `LIVE_ACCOUNT_ID`). `POST /orders` refuses any `accountId` other than the one the service trades on.
+An account saved in the web app (Settings, cTrader account) carries its own mode and id instead; selecting a
+LIVE one needs the admin role and the typed word `LIVE`, is audited, signs the service out until it is
+restarted and leaves the loop off ([docs/deploy.md](docs/deploy.md#ctrader-accounts-saved-in-the-app)). Its
+tokens are stored encrypted (AES-256-GCM, key derived from `API_KEY`) and never leave the server.
 Before either switch is set, read [docs/go-live.md](docs/go-live.md): what the research says to expect from
 a real account, the DEMO run that comes first, and how to stop.
 
@@ -227,6 +231,8 @@ npm run typecheck && npm run lint
 | `test/e2e/ctrader-token.e2e.test.mts` | The token service in the real application: the store next to `GOLD_SETTINGS_FILE` is what the socket and the balance read use, a renewal and a failed one reach Telegram through the event, and under `NODE_ENV=test` the real token endpoint is never called. |
 | `test/breakout-ta.test.js` | The Asian-range break is a STOP past the closing bar with the SL beyond the broken edge (scalp #2, intraday #2); a close that has run too far is not chased; RVOL adds confidence and never vetoes. |
 | `test/breakout-entry.test.js` | `placeOrder` for STOP entries: a STOP while the market is below the level, market when already a little through, skipped past 25% of the SL distance, a stale tick cannot vouch for the market, one breakout trade per side per day. |
+| `test/ctrader-accounts.test.js` | An account saved in the app: tokens sealed (another key, record or a changed byte does not open them), which account a start signs in with (nothing selected = the environment; a selection that cannot be used blocks the sign-in, never a fallback), sign-in with the saved account's id, mode and token, LIVE goes to the live endpoint only, a held sign-in stays out, and its tokens renew into its record with no token in a log line or event. |
+| `test/e2e/ctrader-accounts*.e2e.test.mts` | `/api/ctrader-accounts`: operator reads without tokens, admin changes, audit, sealed storage, refusals (loop on, Actor loop, waiting order, bot position, LIVE without the typed word), sign-out until restart, the loop held off; and a start with a saved LIVE account selected: mode and tokens of that account, loop off, ledger and order records keyed by account. |
 | `test/ctrader-watchdog.test.js` | Against a local stub broker: a socket that never authorizes is dropped and retried, a sign-in error is logged and retried with backoff, a healthy sign-in stays up, a token-invalidated event reconnects. |
 | `test/round-tally.test.js` | The bot can say why it did not trade: every way a round ends is put in a class with a plain label, the tally answers per UTC day and mode (rounds, rounds it could trade in, orders, what stopped the rest), it survives a restart, the closing of the intraday window is summarised once, and a no-order notice goes to Telegram once a day per reason, never under the heading of a sent order. |
 | `test/server-log-findings.test.js` | What the server's log of 7 Dec 2026 showed: a trade whose own stop does not fit the risk budget is skipped before the AI is asked (36 wasted calls that day), "Telegram is not configured" is logged once, and a price feed that is quiet in the rollover hour (16:55-18:05 New York) is not torn down and re-subscribed. |

@@ -8,5 +8,7 @@ import { ActorBridgeService } from './actor-bridge.service';
     imports: [AuditModule],
     controllers: [ActorBridgeController],
     providers: [ActorBridgeService],
+    // ctrader-accounts asks whether the Actor's loop runs before the account is changed
+    exports: [ActorBridgeService],
 })
 export class ActorBridgeModule {}

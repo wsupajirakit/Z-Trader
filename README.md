@@ -10,7 +10,9 @@ the cTrader Open API. This repository holds two services side by side:
 
 > **Trading mode.** Everything trades a cTrader **DEMO** account by default. LIVE needs two explicit
 > switches on zTraderService: `CTRADER_ACCOUNT_MODE=LIVE` **and** `CTRADER_ALLOW_LIVE=true`. With only the
-> first, the service refuses to boot.
+> first, the service refuses to boot. An admin can also save accounts in the web app (Settings, cTrader
+> account) and select one there; a LIVE one needs the word `LIVE` typed and takes effect after a restart
+> ([deploy.md](zTraderService/docs/deploy.md#ctrader-accounts-saved-in-the-app)).
 
 ## Architecture
 

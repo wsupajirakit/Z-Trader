@@ -1,0 +1,121 @@
+import { Body, Controller, Delete, Get, HttpCode, Logger, Param, Patch, Post, Req } from '@nestjs/common';
+import type { Request } from 'express';
+import { AuditService } from '../audit/audit.service';
+import { CurrentSession, RequireRole } from '../common/auth/auth.decorators';
+import type { SessionPrincipal } from '../common/auth/principal';
+import { clientIp } from '../common/http/client-info';
+import { errorMessage } from '../common/utils/errors';
+import { toHttpError } from '../gold/http/http-errors';
+import { CtraderAccountsService, type AccountAuditDetail } from './ctrader-accounts.service';
+import {
+    ActivateCtraderAccountDto,
+    CreateCtraderAccountDto,
+    CtraderAccountIdParam,
+    UpdateCtraderAccountDto,
+} from './dto/ctrader-accounts.dto';
+
+/**
+ * Settings, cTrader account: the accounts saved in the app and which one the service signs in with.
+ * Reading needs operator and never carries a token; every change needs admin and is written to the
+ * audit log with who did it. The audit detail is built here from the label, mode and account id:
+ * the request body (which holds tokens) is never passed on.
+ */
+@Controller('api/ctrader-accounts')
+export class CtraderAccountsController {
+    private readonly logger = new Logger(CtraderAccountsController.name);
+
+    constructor(
+        private readonly accounts: CtraderAccountsService,
+        private readonly audit: AuditService,
+    ) {}
+
+    @Get()
+    @RequireRole('operator')
+    list() {
+        return this.accounts.list();
+    }
+
+    @Post()
+    @RequireRole('admin')
+    create(@CurrentSession() s: SessionPrincipal, @Req() req: Request, @Body() body: CreateCtraderAccountDto) {
+        const detail: AccountAuditDetail = {
+            label: body.label,
+            mode: body.mode,
+            accountId: body.accountId,
+            signsInWith: body.accessToken ? 'its own' : 'the tokens of the server',
+        };
+        return this.act(s, req, 'ctrader_account.create', body.label, detail, () =>
+            this.accounts.create(body, s.user.username),
+        );
+    }
+
+    @Patch(':id')
+    @RequireRole('admin')
+    async update(
+        @CurrentSession() s: SessionPrincipal,
+        @Req() req: Request,
+        @Param() { id }: CtraderAccountIdParam,
+        @Body() body: UpdateCtraderAccountDto,
+    ) {
+        const before = await this.accounts.auditDetail(id);
+        const detail = {
+            ...(before ?? { label: id }),
+            ...(body.label !== undefined ? { renamedTo: body.label } : {}),
+            // "entered", never the values
+            ...(body.accessToken ? { credentials: 'replaced' } : {}),
+        };
+        return this.act(s, req, 'ctrader_account.update', before?.label ?? id, detail, () =>
+            this.accounts.update(id, body),
+        );
+    }
+
+    @Delete(':id')
+    @RequireRole('admin')
+    async remove(@CurrentSession() s: SessionPrincipal, @Req() req: Request, @Param() { id }: CtraderAccountIdParam) {
+        const before = await this.accounts.auditDetail(id);
+        return this.act(s, req, 'ctrader_account.remove', before?.label ?? id, before ?? { label: id }, () =>
+            this.accounts.remove(id),
+        );
+    }
+
+    /** selects the account the service signs in with; a LIVE account needs `confirm: "LIVE"` */
+    @Post('activate')
+    @HttpCode(200)
+    @RequireRole('admin')
+    async activate(
+        @CurrentSession() s: SessionPrincipal,
+        @Req() req: Request,
+        @Body() body: ActivateCtraderAccountDto,
+    ) {
+        const to = await this.accounts.auditDetail(body.target);
+        const detail = {
+            ...(to ?? { label: body.target }),
+            confirmedLive: body.confirm === 'LIVE',
+            acknowledgedUnchecked: body.acknowledgeUnchecked === true,
+        };
+        const result = await this.act(s, req, 'ctrader_account.activate', to?.label ?? body.target, detail, () =>
+            this.accounts.activate(body, s.user.username),
+        );
+        return result;
+    }
+
+    /** runs a change and records it in the audit log either way (the pattern of DashboardController.act) */
+    private async act<T>(
+        s: SessionPrincipal,
+        req: Request,
+        action: string,
+        target: string | null,
+        detail: object,
+        fn: () => Promise<T>,
+    ): Promise<T> {
+        const base = { actor: s.user, action, target, ip: clientIp(req), detail: { ...detail } };
+        try {
+            const result = await fn();
+            await this.audit.record({ ...base, success: true });
+            return result;
+        } catch (e) {
+            await this.audit.record({ ...base, success: false, detail: { ...detail, error: errorMessage(e) } });
+            throw toHttpError(e, this.logger, action);
+        }
+    }
+}

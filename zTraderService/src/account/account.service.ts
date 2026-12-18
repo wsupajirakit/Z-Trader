@@ -40,7 +40,8 @@ export class AccountService {
 
     async summary(maxAgeMs = 15_000): Promise<AccountSummary> {
         if (this.cache && Date.now() - this.cache.at < maxAgeMs) return this.cache.value;
-        const mode = this.config.get<string>('CTRADER_ACCOUNT_MODE', 'DEMO').toUpperCase();
+        // the mode of the account the service signs in with (an account saved in the app carries its own)
+        const mode = this.ctrader.accountMode ?? this.config.get<string>('CTRADER_ACCOUNT_MODE', 'DEMO').toUpperCase();
         const empty: AccountSummary = {
             available: false,
             accountId: this.ctrader.activeAccountId ?? null,
