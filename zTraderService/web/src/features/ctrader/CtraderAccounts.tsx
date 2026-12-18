@@ -7,7 +7,13 @@ import Dialog from '@mui/material/Dialog';
 import DialogActions from '@mui/material/DialogActions';
 import DialogContent from '@mui/material/DialogContent';
 import DialogTitle from '@mui/material/DialogTitle';
+import FormControl from '@mui/material/FormControl';
+import FormControlLabel from '@mui/material/FormControlLabel';
+import FormHelperText from '@mui/material/FormHelperText';
+import FormLabel from '@mui/material/FormLabel';
 import MenuItem from '@mui/material/MenuItem';
+import Radio from '@mui/material/Radio';
+import RadioGroup from '@mui/material/RadioGroup';
 import TextField from '@mui/material/TextField';
 import { useQuery } from '@tanstack/react-query';
 import { useState, type ReactNode } from 'react';
@@ -102,6 +108,22 @@ function tokensText(a: CtraderSavedAccount | null): ReactNode {
   );
 }
 
+/** which Open API application a row signs in under: the server's (with the end of APP_ID) or its own */
+function applicationText(
+  a: CtraderSavedAccount | null,
+  server: ServerApplication,
+): ReactNode {
+  if (a?.application === 'own')
+    return `its own${a.clientId.last4 ? ` (…${a.clientId.last4})` : ''}`;
+  if (!server.available)
+    return (
+      <Box component="span" sx={{ color: 'warning.main' }}>
+        the server’s: not set on this server
+      </Box>
+    );
+  return `the server’s (${serverApplicationText(server)})`;
+}
+
 /** a write-only field for a token: what was typed is never shown and never comes back from the server */
 function SecretField({
   label,
@@ -136,15 +158,26 @@ function SecretField({
 }
 
 const TOKEN_HINT =
-  'Leave both token fields empty when this account is under the same cTrader login as the server’s: it then signs in with the server’s tokens. Tokens entered here must come from the server’s own cTrader Open API application.';
+  'Leave both token fields empty when this account is under the same cTrader login as the server’s: it then signs in with the server’s tokens, under the server’s application. Tokens belong to the application that issued them.';
+
+type ServerApplication = AccountsView['serverApplication'];
+type AppChoice = 'server' | 'own';
+
+/** "APP_ID …0077", or that the server has none */
+function serverApplicationText(app: ServerApplication): string {
+  if (!app.available) return 'not set on this server';
+  return app.clientIdLast4 ? `APP_ID …${app.clientIdLast4}` : 'APP_ID';
+}
 
 function AccountDialog({
   editing,
+  serverApplication,
   open,
   onClose,
 }: {
   /** the saved account being changed; null = a new one */
   editing: CtraderSavedAccount | null;
+  serverApplication: ServerApplication;
   open: boolean;
   onClose: () => void;
 }) {
@@ -155,23 +188,62 @@ function AccountDialog({
   );
   const [accessToken, setAccessToken] = useState('');
   const [refreshToken, setRefreshToken] = useState('');
+  // the server's application unless the account has its own, or the server has none to offer
+  const had: AppChoice | null = editing ? editing.application : null;
+  const [application, setApplication] = useState<AppChoice>(
+    had ?? (serverApplication.available ? 'server' : 'own'),
+  );
+  const [clientId, setClientId] = useState('');
+  const [clientSecret, setClientSecret] = useState('');
   const [problem, setProblem] = useState<string | null>(null);
+  /** the account this service started with: its application is fixed until the service stops */
+  const fixed = editing?.running === true;
+  const typed = {
+    access: accessToken.trim(),
+    refresh: refreshToken.trim(),
+    id: clientId.trim(),
+    secret: clientSecret.trim(),
+  };
   const done = () => {
-    // the typed tokens do not stay in the page once they were sent
+    // what was typed does not stay in the page once it was sent
     setAccessToken('');
     setRefreshToken('');
+    setClientId('');
+    setClientSecret('');
     onClose();
+  };
+  /** what the request says about the application: nothing when it stays as it is */
+  const applicationPart = (): {
+    application?: AppChoice;
+    clientId?: string;
+    clientSecret?: string;
+    useServerTokens?: boolean;
+  } => {
+    if (application === 'own') {
+      return {
+        ...(typed.id ? { clientId: typed.id } : {}),
+        ...(typed.secret ? { clientSecret: typed.secret } : {}),
+      };
+    }
+    // back to the server's application: with tokens issued to it, or with the server's own tokens
+    if (had === 'own')
+      return {
+        application: 'server',
+        ...(typed.access ? {} : { useServerTokens: true }),
+      };
+    return {};
   };
   const save = useAction({
     fn: () => {
       const tokens = {
-        ...(accessToken.trim() ? { accessToken: accessToken.trim() } : {}),
-        ...(refreshToken.trim() ? { refreshToken: refreshToken.trim() } : {}),
+        ...(typed.access ? { accessToken: typed.access } : {}),
+        ...(typed.refresh ? { refreshToken: typed.refresh } : {}),
       };
       if (editing) {
         return ctraderAccountsApi.update(editing.id, {
           ...(label.trim() !== editing.label ? { label: label.trim() } : {}),
           ...tokens,
+          ...applicationPart(),
         });
       }
       return ctraderAccountsApi.create({
@@ -179,6 +251,7 @@ function AccountDialog({
         mode,
         accountId: Number(accountId),
         ...tokens,
+        ...applicationPart(),
       });
     },
     invalidate: INVALIDATE,
@@ -193,12 +266,25 @@ function AccountDialog({
     if (!label.trim()) return 'Enter a label';
     if (!editing && !/^[1-9]\d{0,15}$/.test(accountId.trim()))
       return 'Enter the account id: digits only';
-    if (refreshToken.trim() && !accessToken.trim())
+    if (typed.refresh && !typed.access)
       return 'A refresh token needs its access token';
+    if (application === 'own') {
+      const entering = had !== 'own' || !!typed.id;
+      // a new application is its client id and its secret, with the tokens it issued
+      if (entering && (!typed.id || !typed.secret))
+        return 'Enter the client id and the client secret of the application';
+      if (entering && !typed.access)
+        return 'Enter the tokens issued to this application: the server’s tokens belong to the server’s application';
+    } else if (!serverApplication.available && had !== 'server') {
+      return 'This server has no application of its own: enter the application of the account';
+    }
     if (
       label.trim() === editing?.label &&
-      !accessToken.trim() &&
-      !refreshToken.trim()
+      !typed.access &&
+      !typed.refresh &&
+      !typed.id &&
+      !typed.secret &&
+      application === had
     )
       return 'Nothing to change';
     return null;
@@ -256,6 +342,72 @@ function AccountDialog({
               />
             </>
           )}
+          <FormControl disabled={fixed}>
+            <FormLabel id="zt-ctrader-application" sx={{ fontSize: 12 }}>
+              cTrader Open API application
+            </FormLabel>
+            <RadioGroup
+              aria-labelledby="zt-ctrader-application"
+              value={application}
+              onChange={(e) => {
+                setApplication(e.target.value as AppChoice);
+              }}
+            >
+              <FormControlLabel
+                value="server"
+                control={<Radio size="small" />}
+                disabled={
+                  fixed || (!serverApplication.available && had !== 'server')
+                }
+                label={`From the server’s environment (${serverApplicationText(serverApplication)})`}
+              />
+              <FormControlLabel
+                value="own"
+                control={<Radio size="small" />}
+                label={
+                  had === 'own' && editing?.clientId.last4
+                    ? `Enter my own (now …${editing.clientId.last4})`
+                    : 'Enter my own'
+                }
+              />
+            </RadioGroup>
+            {fixed ? (
+              <FormHelperText>
+                This is the account the service started with: its application is
+                fixed until the service stops. Select another account and
+                restart to change it.
+              </FormHelperText>
+            ) : null}
+          </FormControl>
+          {application === 'own' && !fixed ? (
+            <>
+              <TextField
+                label={had === 'own' ? 'New client id' : 'Client id'}
+                value={clientId}
+                onChange={(e) => {
+                  setClientId(e.target.value);
+                }}
+                helperText={
+                  had === 'own'
+                    ? 'Leave empty to keep the application it has. Another client id is another application: enter its tokens too.'
+                    : 'Of the application registered at cTrader Open API'
+                }
+                slotProps={{
+                  htmlInput: {
+                    autoCapitalize: 'none',
+                    spellCheck: false,
+                    autoComplete: 'off',
+                  },
+                }}
+              />
+              <SecretField
+                label={had === 'own' ? 'New client secret' : 'Client secret'}
+                value={clientSecret}
+                onChange={setClientSecret}
+                helperText="Stored encrypted and never shown again."
+              />
+            </>
+          ) : null}
           <SecretField
             label={editing ? 'New access token' : 'Access token'}
             value={accessToken}
@@ -271,11 +423,15 @@ function AccountDialog({
                 : 'Stored encrypted and never shown again.'
             }
           />
-          {editing ? null : (
-            <Box sx={{ color: 'text.secondary', fontSize: 11 }}>
-              {TOKEN_HINT}
-            </Box>
-          )}
+          <Box sx={{ color: 'text.secondary', fontSize: 11 }}>
+            {application === 'own'
+              ? 'An account with its own application needs its own tokens, issued to that application.'
+              : had === 'own'
+                ? 'Back to the server’s application: enter tokens issued to it, or leave the token fields empty to sign in with the server’s tokens.'
+                : editing
+                  ? 'Tokens belong to the application that issued them.'
+                  : TOKEN_HINT}
+          </Box>
           {problem ? (
             <Box sx={{ color: 'terminal.down', fontSize: 12 }} role="alert">
               {problem}
@@ -300,6 +456,8 @@ function AccountDialog({
  * environment comes first; accounts saved here (demo or real) follow. One is selected at a time.
  * Reading needs operator; adding, changing, selecting and removing need admin. Tokens are
  * write-only: the server never sends one back, only whether it is set and its last four characters.
+ * Each account signs in under the server's Open API application (APP_ID, the default) or under one
+ * of its own, entered here; the list says which, and a client secret is never shown.
  */
 export function CtraderAccounts() {
   const canRead = useCan('operator');
@@ -454,6 +612,7 @@ export function CtraderAccounts() {
             <th>Mode</th>
             <th>Account id</th>
             <th>Signs in with</th>
+            <th>Application</th>
             <th />
           </tr>
         </thead>
@@ -502,6 +661,7 @@ export function CtraderAccounts() {
               </td>
               <td className="num">{row.accountId ?? 'not set'}</td>
               <td>{tokensText(row.saved)}</td>
+              <td>{applicationText(row.saved, view.serverApplication)}</td>
               <td>
                 {canChange ? (
                   <Box
@@ -598,6 +758,7 @@ export function CtraderAccounts() {
         <AccountDialog
           key={dialog.n}
           editing={dialog.editing}
+          serverApplication={view.serverApplication}
           open
           onClose={() => {
             setDialog(null);

@@ -373,13 +373,32 @@ there, the service signs in with the account of the environment exactly as befor
   tokens: it then signs in with the server's tokens, which stay in one place. Tokens entered for an account
   are its own chain: they renew by the same rules as the server's and the renewed pair is written back to
   the account's record, never to `ctrader-token.json`. The same tokens cannot be saved in two places (a
-  renewal replaces them and would break the other copy); the app refuses that. `APP_ID` / `APP_SECRET` stay
-  in the environment: they belong to the Open API application, not to an account, so tokens entered in the
-  app must come from that application.
-- **At rest.** The tokens are stored in MongoDB (`ctrader_accounts`) encrypted with AES-256-GCM. The key is
-  derived from `API_KEY`. If `API_KEY` is replaced, the saved tokens no longer open: the account says so in
-  the list and its tokens have to be entered again. No API answer, audit row, activity line or log line
-  carries a token; the list shows "set" and the last four characters.
+  renewal replaces them and would break the other copy); the app refuses that.
+- **The application.** Every account signs in under a cTrader Open API application, and the form asks which:
+  **from the server's environment** (`APP_ID` / `APP_SECRET`; the default, shown with the last four
+  characters of `APP_ID`, and offered only when both are set) or **its own** (a client id and a client
+  secret entered in the app). Neither is forced, and nothing changes for an account that stays on the
+  server's: its record holds nothing about an application, as before. The list says which one each account
+  uses. Its own application is used for the application sign-in on every connection and for every token
+  renewal of that account; the environment account and accounts on the server's application use `APP_ID` /
+  `APP_SECRET` exactly as before.
+  - Tokens are issued to one application. An account with its own application therefore needs its own
+    tokens (the server's tokens belong to the server's application), and a change to another application
+    comes with the tokens that application issued. Going back to the server's application takes tokens
+    issued to it, or the server's tokens. The app refuses the combinations that cannot work and says why.
+  - The client id of the server's own application is not entered a second time: choose the server's.
+  - The application is fixed for the life of the process, like the account. For the account the service
+    started with, a change of application (or of its secret) is **refused** until another account is
+    selected and the service restarted. It is not applied "at the next restart": the running process
+    keeps renewing the tokens it started with under the application it started with, and a renewed pair
+    written back would overwrite the tokens of the new application. New tokens for the same application
+    are still accepted at once.
+- **At rest.** The tokens, and the client id and client secret of an account's own application, are stored
+  in MongoDB (`ctrader_accounts`) encrypted with AES-256-GCM, each bound to its record and field. The key is
+  derived from `API_KEY`. If `API_KEY` is replaced, they no longer open: the account says so in the list and
+  they have to be entered again. No API answer, audit row, activity line or log line carries a token or a
+  client secret; the list shows "set" and the last four characters of a token or of a client id, and of a
+  client secret only whether it is saved.
 - **Selecting an account** (admin; a LIVE account also needs the word `LIVE` typed, and every attempt is in
   the audit log as `ctrader_account.activate`). It is refused while the loop runs, while the Actor's strategy
   loop runs, and while the account in use has a waiting order or a position the bot opened. What cannot be

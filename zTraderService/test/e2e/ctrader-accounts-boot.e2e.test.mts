@@ -310,6 +310,83 @@ describe('a start with a saved LIVE account selected', () => {
         assert.equal((await t.collection('trades').findOne({ positionId: 4001 }))!.orderUuid, 'gold-swing-live');
     });
 
+    it('the application of the account a process started with is fixed while it runs: a change is refused, new tokens are not', async () => {
+        const a = await admin();
+        const patch = (body: object) =>
+            a.agent.patch(`/api/ctrader-accounts/${RECORD}`).set('x-csrf-token', a.csrf).send(body);
+        const own = {
+            clientId: '20481_ownAppClientId0001xyz9',
+            clientSecret: 'own-app-secret-JJJJ0000',
+            accessToken: 'new-access-token-EEEE5555',
+            refreshToken: 'new-refresh-token-FFFF6666',
+        };
+        const res = await patch(own).expect(409);
+        assert.match(
+            String(res.body.message),
+            /"Real account" is the account this service started with, and its application is fixed until the service stops\. Select another account, restart the service, then change its application/,
+        );
+        assert.ok(!JSON.stringify(res.body).includes(own.clientSecret));
+        const kind = await patch({ useServerTokens: true }).expect(409);
+        assert.match(String(kind.body.message), /is the account in use and signs in with its own tokens/);
+        const doc = (await t.collection('ctrader_accounts').findOne({ label: 'Real account' }))!;
+        assert.ok(!('application' in doc) && !('clientIdSealed' in doc), 'nothing of the refused change was written');
+        // new tokens for the same application are in force at once, as before
+        await patch({ accessToken: own.accessToken, refreshToken: own.refreshToken }).expect(200);
+        assert.equal(t.get<any>('ctrader/ctrader-token.service.js#CtraderTokenService').accessToken, own.accessToken);
+        const trail = (await t.get<any>('audit/audit.service.js#AuditService').list(50)).items as Array<
+            Record<string, any>
+        >;
+        assert.ok(!JSON.stringify(trail).includes(own.clientSecret), 'the refused secret is not in the audit log');
+    });
+
+    it("a server without an application of its own: an account needs its own, and one that would use the server's is not saved or selected", async () => {
+        // this suite runs with APP_ID / APP_SECRET unset
+        const a = await admin();
+        const post = (path: string, body: object) => a.agent.post(path).set('x-csrf-token', a.csrf).send(body);
+        const list = (await a.agent.get('/api/ctrader-accounts').expect(200)).body;
+        assert.deepEqual(list.serverApplication, { available: false, clientIdLast4: null });
+        const base = {
+            label: 'Demo two',
+            mode: 'DEMO',
+            accountId: 777,
+            accessToken: 'demo-two-access-token-1111',
+            refreshToken: 'demo-two-refresh-token-2222',
+        };
+        const none = await post('/api/ctrader-accounts', base).expect(400);
+        assert.match(
+            String(none.body.message),
+            /The server has no application of its own \(APP_ID \/ APP_SECRET are not set\): enter the account's own application/,
+        );
+        const made = await post('/api/ctrader-accounts', {
+            ...base,
+            clientId: '20481_ownAppClientId0001xyz9',
+            clientSecret: 'own-app-secret-JJJJ0000',
+        }).expect(201);
+        assert.equal(made.body.application, 'own');
+        // a record from before (the server's application) cannot be selected while the server has none
+        await t.collection('ctrader_accounts').insertMany([
+            {
+                label: 'Older',
+                mode: 'DEMO',
+                accountId: 555,
+                tokens: 'server',
+                accessTokenSealed: null,
+                refreshTokenSealed: null,
+                createdAt: new Date(),
+                updatedAt: new Date(),
+            },
+        ]);
+        const older = (await a.agent.get('/api/ctrader-accounts').expect(200)).body.accounts.find(
+            (x: { label: string }) => x.label === 'Older',
+        );
+        assert.equal(older.application, 'server');
+        const refused = await post('/api/ctrader-accounts/activate', {
+            target: older.id,
+            acknowledgeUnchecked: true,
+        }).expect(400);
+        assert.match(String(refused.body.message), /The server has no application of its own/);
+    });
+
     it('back to the account of the environment: selected for the next start, signed out now', async () => {
         const a = await admin();
         const res = await a.agent

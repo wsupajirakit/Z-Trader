@@ -10,6 +10,7 @@ import {
     CtraderAccountSelection,
     CtraderAccountSelectionDocument,
     SELECTION_ID,
+    type ApplicationSource,
     type CtraderMode,
     type TokenSource,
 } from './schemas/ctrader-account.schema';
@@ -22,6 +23,14 @@ export interface RunningAccount {
     mode: CtraderMode;
     accountId: number;
     tokens: TokenSource;
+    /** 'own' = it signs in under its own Open API application; 'server' = under APP_ID / APP_SECRET */
+    application: ApplicationSource;
+}
+
+/** the credentials of a cTrader Open API application */
+export interface OpenApiApplication {
+    clientId: string;
+    clientSecret: string;
 }
 
 export interface AccountTokenPair {
@@ -31,7 +40,7 @@ export interface AccountTokenPair {
     refreshedAt: string | null;
 }
 
-export type SealedField = 'access' | 'refresh';
+export type SealedField = 'access' | 'refresh' | 'clientId' | 'clientSecret';
 
 /** the scope of per-account state when the account is not known (nothing is read or written under it) */
 const UNKNOWN_SCOPE = 'unresolved';
@@ -64,6 +73,7 @@ export class CtraderIdentityService implements OnModuleInit {
     private account: RunningAccount | null = null;
     private why: string | null = null;
     private pair: AccountTokenPair | null = null;
+    private app: OpenApiApplication | null = null;
     private key: Buffer | null = null;
 
     constructor(
@@ -118,6 +128,29 @@ export class CtraderIdentityService implements OnModuleInit {
         const env = this.environment();
         if (a.mode === env.mode && a.accountId === env.accountId) return null;
         return `${a.mode}:${a.accountId}`;
+    }
+
+    /**
+     * The Open API application of the running account, when it has its own; null = the server's
+     * (APP_ID / APP_SECRET), which the callers read from the environment exactly as before. Read once
+     * at start-up and fixed until the process ends, like the account: the socket session, every
+     * reconnect and every token renewal of this process belong to one application.
+     */
+    ownApplication(): OpenApiApplication | null {
+        return this.account?.application === 'own' ? this.app : null;
+    }
+
+    /** the application of the environment, as the app may show it: set or not, and the end of its client id */
+    serverApplication(): { available: boolean; clientIdLast4: string | null } {
+        const id = String(this.config.get<string>('APP_ID') ?? '').trim();
+        const secret = String(this.config.get<string>('APP_SECRET') ?? '').trim();
+        return { available: !!id && !!secret, clientIdLast4: id.length >= 8 ? id.slice(-4) : null };
+    }
+
+    /** true when `clientId` is the client id of the server's own application */
+    isServerApplication(clientId: string): boolean {
+        const id = String(this.config.get<string>('APP_ID') ?? '').trim();
+        return !!id && id === clientId.trim();
     }
 
     /** the tokens of the running account, when it has its own; null = the server's tokens are used */
@@ -213,7 +246,7 @@ export class CtraderIdentityService implements OnModuleInit {
             if (!sel?.account) return; // the environment, as before: nothing is logged
             const doc = await this.accounts
                 .findById(sel.account)
-                .select('+accessTokenSealed +refreshTokenSealed')
+                .select('+accessTokenSealed +refreshTokenSealed +clientIdSealed +clientSecretSealed')
                 .lean()
                 .exec();
             if (!doc) {
@@ -223,7 +256,39 @@ export class CtraderIdentityService implements OnModuleInit {
                 return;
             }
             const id = String(doc._id);
-            this.account = { id, label: doc.label, mode: doc.mode, accountId: doc.accountId, tokens: doc.tokens };
+            const application: ApplicationSource = doc.application === 'own' ? 'own' : 'server';
+            this.account = {
+                id,
+                label: doc.label,
+                mode: doc.mode,
+                accountId: doc.accountId,
+                tokens: doc.tokens,
+                application,
+            };
+            if (application === 'own') {
+                // tokens are issued to one application: the server's tokens cannot sign in under another
+                if (doc.tokens !== 'own') {
+                    this.why =
+                        `the cTrader account "${doc.label}" has its own application but no tokens of its own, and the ` +
+                        "server's tokens belong to the server's application. Enter its tokens under Settings, " +
+                        'cTrader account, or select another account, then restart the service';
+                    return;
+                }
+                try {
+                    if (!doc.clientIdSealed || !doc.clientSecretSealed) throw new Error('no application on the record');
+                    this.app = {
+                        clientId: this.open(id, 'clientId', doc.clientIdSealed),
+                        clientSecret: this.open(id, 'clientSecret', doc.clientSecretSealed),
+                    };
+                } catch {
+                    // the reason is not echoed: it could only describe key material
+                    this.why =
+                        `the application saved with the cTrader account "${doc.label}" cannot be read (API_KEY was ` +
+                        'changed after it was saved, or the record is damaged). Enter its application and tokens ' +
+                        'again under Settings, cTrader account, or select another account, then restart the service';
+                    return;
+                }
+            }
             if (doc.tokens === 'own') {
                 try {
                     if (!doc.accessTokenSealed) throw new Error('no access token on the record');
@@ -244,11 +309,13 @@ export class CtraderIdentityService implements OnModuleInit {
             }
             this.logger.log(
                 `cTrader account from the app: "${doc.label}" (${doc.mode}, account ${doc.accountId}, ` +
-                    `${doc.tokens === 'own' ? 'its own tokens' : "the server's tokens"})`,
+                    `${doc.tokens === 'own' ? 'its own tokens' : "the server's tokens"}` +
+                    `${application === 'own' ? ', its own application' : ''})`,
             );
         } catch (e) {
             this.account = null;
             this.pair = null;
+            this.app = null;
             // the driver's message stays in the log: it can name hosts, and `blocked` is shown in the app
             this.logger.error(`could not read the cTrader account selection: ${errorMessage(e)}`);
             this.why =

@@ -372,6 +372,7 @@ export function ctraderAccounts(
       running: true,
     },
     accounts: [],
+    serverApplication: { available: true, clientIdLast4: '0077' },
     selected: 'environment',
     running: 'environment',
     restartRequired: false,

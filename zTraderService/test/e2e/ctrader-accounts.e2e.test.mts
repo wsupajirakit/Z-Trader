@@ -31,11 +31,19 @@ const ENV_TOKENS = { access: 'env-access-token-AAAA1111', refresh: 'env-refresh-
 const T1 = { access: 'first-access-token-CCCC3333', refresh: 'first-refresh-token-DDDD4444' };
 const T2 = { access: 'second-access-token-EEEE5555', refresh: 'second-refresh-token-FFFF6666' };
 const T3 = { access: 'third-access-token-GGGG7777', refresh: 'third-refresh-token-HHHH8888' };
+const SERVER_APP = { clientId: '10001_serverAppClientId0077', clientSecret: 'server-app-secret-IIII9999' };
 const EVERY_TOKEN = [...Object.values(ENV_TOKENS), ...Object.values(T1), ...Object.values(T2), ...Object.values(T3)];
 
 let t: TestApp;
 before(async () => {
-    t = await startApp({ ACCESS_TOKEN: ENV_TOKENS.access, REFRESH_TOKEN: ENV_TOKENS.refresh, DEMO_ACCOUNT_ID: '111' });
+    t = await startApp({
+        ACCESS_TOKEN: ENV_TOKENS.access,
+        REFRESH_TOKEN: ENV_TOKENS.refresh,
+        DEMO_ACCOUNT_ID: '111',
+        // the server's own Open API application
+        APP_ID: SERVER_APP.clientId,
+        APP_SECRET: SERVER_APP.clientSecret,
+    });
     captureLogs();
 });
 after(async () => {
@@ -204,6 +212,7 @@ describe('saving an account', () => {
             mode: 'DEMO',
             accountId: 777,
             signsInWith: 'its own',
+            application: 'of the server',
         });
         const trail = JSON.stringify(await audit());
         for (const tok of EVERY_TOKEN) assert.ok(!trail.includes(tok), 'a token in the audit log');
@@ -267,6 +276,10 @@ describe('saving an account', () => {
         );
         assert.equal(await t.collection('ctrader_accounts').countDocuments({}), 1);
         for (const line of logged) for (const tok of EVERY_TOKEN) assert.ok(!line.includes(tok), line);
+        // every refused attempt is audited, and a label that held a token is not written down with it
+        const trail = JSON.stringify(await audit());
+        for (const tok of EVERY_TOKEN) assert.ok(!trail.includes(tok), 'a token in the audit log');
+        assert.ok(trail.includes('[withheld: it held a credential]'));
     });
 
     it('a rename and new tokens: sealed again, audited as "replaced", the values nowhere', async () => {
@@ -424,6 +437,7 @@ describe('selecting the account in use', () => {
             mode: 'DEMO',
             accountId: 777,
             signsInWith: 'its own',
+            application: 'of the server',
             confirmedLive: false,
             acknowledgedUnchecked: true,
         });
@@ -569,6 +583,241 @@ describe('selecting the account in use', () => {
         await select(a, { target: '64b0000000000000000000ff', acknowledgeUnchecked: true }).expect(404);
         await select(a, { target: 'DEMO' }).expect(400);
         await select(a, {}).expect(400);
+    });
+});
+
+describe("the application an account signs in under: the server's, or its own", () => {
+    beforeEach(fresh);
+
+    const OWN_APP = { clientId: '20481_ownAppClientId0001xyz9', clientSecret: 'own-app-secret-JJJJ0000' };
+    const APP_SECRETS = [OWN_APP.clientSecret, SERVER_APP.clientSecret];
+    const WITH_APP = { ...DEMO2, ...OWN_APP };
+    const patchAccount = (a: Session, id: string, body: object) =>
+        a.agent.patch(`/api/ctrader-accounts/${id}`).set('x-csrf-token', a.csrf).send(body);
+    const nowhere = async (texts: string[]) => {
+        for (const text of [...texts, JSON.stringify(await audit()), ...activity(), ...logged]) {
+            for (const secret of APP_SECRETS)
+                assert.ok(!text.includes(secret), 'a client secret is somewhere it must not be');
+            assert.ok(!text.includes(OWN_APP.clientId), 'the whole client id is somewhere it need not be');
+        }
+    };
+
+    it("the server's application is the default: said in the list with the end of APP_ID, and a record stays as it was before applications", async () => {
+        const a = await admin();
+        const made = (await save(a, DEMO2).expect(201)).body;
+        assert.equal(made.application, 'server');
+        assert.deepEqual(made.clientId, { set: false, last4: null });
+        assert.deepEqual(made.clientSecret, { set: false });
+        const body = await list(await as('operator'));
+        assert.deepEqual(body.serverApplication, { available: true, clientIdLast4: '0077' });
+        assert.equal(body.accounts[0].application, 'server');
+        // at rest: nothing about an application is written for an account that uses the server's
+        const doc = (await t.collection('ctrader_accounts').findOne({ label: 'Second demo' }))!;
+        for (const field of ['application', 'clientIdSealed', 'clientSecretSealed']) {
+            assert.ok(!(field in doc), `${field} written for an account under the server's application`);
+        }
+        const text = JSON.stringify(body);
+        assert.ok(!text.includes(SERVER_APP.clientId) && !text.includes(SERVER_APP.clientSecret));
+    });
+
+    it('its own application: sealed like the tokens; the secret is in no answer, audit row, activity line or log line, the client id by its end only', async () => {
+        const a = await admin();
+        const res = await save(a, WITH_APP).expect(201);
+        assert.equal(res.body.application, 'own');
+        assert.deepEqual(res.body.clientId, { set: true, last4: 'xyz9' });
+        assert.deepEqual(res.body.clientSecret, { set: true }, 'of the secret: saved or not, nothing else');
+        assert.equal(res.body.tokens, 'own');
+        assert.equal(res.body.readable, true);
+
+        const doc = (await t.collection('ctrader_accounts').findOne({ label: 'Second demo' }))!;
+        assert.equal(doc.application, 'own');
+        assert.match(String(doc.clientIdSealed), /^v1:/);
+        assert.match(String(doc.clientSecretSealed), /^v1:/);
+        const stored = JSON.stringify(doc);
+        assert.ok(
+            !stored.includes(OWN_APP.clientSecret) && !stored.includes(OWN_APP.clientId),
+            'in plain text on the record',
+        );
+
+        const row = (await audit()).find((r) => r.action === 'ctrader_account.create')!;
+        assert.deepEqual(row.detail, {
+            label: 'Second demo',
+            mode: 'DEMO',
+            accountId: 777,
+            signsInWith: 'its own',
+            application: 'its own',
+        });
+        const seen = await list(await as('operator'));
+        assert.equal(seen.accounts[0].application, 'own');
+        await nowhere([JSON.stringify(res.body), JSON.stringify(seen)]);
+
+        // it can be selected like any other; the audit row says which application without naming it
+        const ok = await select(a, { target: res.body.id as string, acknowledgeUnchecked: true }).expect(200);
+        assert.equal(ok.body.selected, res.body.id);
+        const picked = (await audit()).find((r) => r.action === 'ctrader_account.activate' && r.success)!;
+        assert.equal(picked.detail.application, 'its own');
+        await nowhere([JSON.stringify(ok.body)]);
+    });
+
+    it('refuses what cannot work, in plain words and without repeating a secret', async () => {
+        const a = await admin();
+        const bad = async (body: object, status: number, message: RegExp) => {
+            const res = await save(a, body).expect(status);
+            const text = JSON.stringify(res.body);
+            assert.match(text, message);
+            for (const secret of [...APP_SECRETS, ...EVERY_TOKEN]) assert.ok(!text.includes(secret), text);
+        };
+        // an application is a client id and a client secret, both
+        await bad({ ...DEMO2, clientId: OWN_APP.clientId }, 400, /needs a client id and a client secret/);
+        await bad({ ...DEMO2, clientSecret: OWN_APP.clientSecret }, 400, /needs a client id and a client secret/);
+        await bad({ ...WITH_APP, clientSecret: 'has a space in it' }, 400, /clientSecret must be one run/);
+        await bad({ ...WITH_APP, clientId: 'short' }, 400, /clientId must be 8 to 200/);
+        await bad({ ...WITH_APP, clientSecret: OWN_APP.clientId }, 400, /two different values/);
+        await bad({ ...WITH_APP, label: `x ${OWN_APP.clientSecret}` }, 400, /label/);
+        // tokens are issued to one application: its own application without its own tokens cannot sign in
+        await bad(
+            { label: 'No tokens', mode: 'DEMO', accountId: 5, ...OWN_APP },
+            400,
+            /An account with its own application needs its own tokens/,
+        );
+        // the server's own tokens belong to the server's application
+        await bad(
+            {
+                label: 'Server tokens',
+                mode: 'DEMO',
+                accountId: 5,
+                ...OWN_APP,
+                accessToken: ENV_TOKENS.access,
+                refreshToken: T3.refresh,
+            },
+            400,
+            /issued to the server's application: an account with its own application needs the tokens issued to that application/,
+        );
+        // the server's application is chosen, not entered again
+        await bad(
+            { ...WITH_APP, clientId: SERVER_APP.clientId },
+            400,
+            /client id of the server's own application: choose the server's application/,
+        );
+        // one pair of tokens belongs to one application and one account
+        await save(a, DEMO2).expect(201);
+        await bad(
+            {
+                label: 'Same pair',
+                mode: 'DEMO',
+                accountId: 6,
+                ...OWN_APP,
+                accessToken: T1.access,
+                refreshToken: T3.refresh,
+            },
+            409,
+            /saved with .+Second demo.+ already, under another application\. One set of tokens belongs to one application/,
+        );
+        assert.equal(await t.collection('ctrader_accounts').countDocuments({}), 1);
+        await nowhere([]);
+    });
+
+    it('two accounts may share one application of their own, each with its own tokens', async () => {
+        const a = await admin();
+        await save(a, WITH_APP).expect(201);
+        await save(a, { ...REAL, ...OWN_APP }).expect(201);
+        // the same pair twice under the same application is still one chain in two places
+        const res = await save(a, {
+            label: 'Third',
+            mode: 'DEMO',
+            accountId: 9,
+            ...OWN_APP,
+            accessToken: T2.access,
+        }).expect(409);
+        assert.match(String(res.body.message), /saved with "Real account" already\. One set of tokens/);
+        assert.ok(!String(res.body.message).includes('under another application'));
+    });
+
+    it("changing the application: the tokens of the new one come with it, and going back to the server's removes what was saved", async () => {
+        const a = await admin();
+        const id = (await save(a, DEMO2).expect(201)).body.id as string;
+
+        // its tokens were issued to the server's application: another application needs its own
+        let res = await patchAccount(a, id, { application: 'own', ...OWN_APP }).expect(400);
+        assert.match(
+            String(res.body.message),
+            /Tokens are issued to one application: enter the access token and the refresh token/,
+        );
+        await patchAccount(a, id, { application: 'own' }).expect(400);
+        await patchAccount(a, id, { application: 'own', clientId: OWN_APP.clientId }).expect(400);
+        await patchAccount(a, id, { clientSecret: OWN_APP.clientSecret }).expect(400);
+        await patchAccount(a, id, { application: 'server', ...OWN_APP }).expect(400);
+        assert.equal((await list(a)).accounts[0].application, 'server');
+
+        const own = await patchAccount(a, id, { ...OWN_APP, accessToken: T3.access, refreshToken: T3.refresh }).expect(
+            200,
+        );
+        assert.equal(own.body.application, 'own');
+        assert.deepEqual(own.body.clientId, { set: true, last4: 'xyz9' });
+        assert.deepEqual(own.body.accessToken, { set: true, last4: '7777' });
+        let row = (await audit()).find((r) => r.action === 'ctrader_account.update' && r.success)!;
+        assert.equal(row.detail.applicationChange, 'its own, entered');
+        assert.equal(row.detail.credentials, 'replaced');
+
+        // the secret of the same application entered again: the same application, the tokens stay
+        const before = (await t.collection('ctrader_accounts').findOne({ label: 'Second demo' }))!;
+        await patchAccount(a, id, { clientSecret: 'own-app-secret-KKKK1111' }).expect(200);
+        const after = (await t.collection('ctrader_accounts').findOne({ label: 'Second demo' }))!;
+        assert.notEqual(after.clientSecretSealed, before.clientSecretSealed);
+        assert.equal(after.accessTokenSealed, before.accessTokenSealed);
+        // another client id is another application: its tokens come with it
+        res = await patchAccount(a, id, {
+            clientId: '30999_anotherAppClientId55',
+            clientSecret: 'another-app-secret-LLLL2222',
+        }).expect(400);
+        assert.match(String(res.body.message), /Tokens are issued to one application/);
+        // its own application cannot sign in with the server's tokens
+        res = await patchAccount(a, id, { useServerTokens: true }).expect(400);
+        assert.match(String(res.body.message), /An account with its own application needs its own tokens/);
+
+        // back to the server's application: with the server's tokens, or with tokens issued to it
+        res = await patchAccount(a, id, { application: 'server' }).expect(400);
+        assert.match(
+            String(res.body.message),
+            /enter tokens issued to the server's application, or choose the server's tokens/,
+        );
+        await patchAccount(a, id, { application: 'server', useServerTokens: true, accessToken: T2.access }).expect(400);
+        const back = await patchAccount(a, id, { application: 'server', useServerTokens: true }).expect(200);
+        assert.equal(back.body.application, 'server');
+        assert.equal(back.body.tokens, 'server');
+        assert.deepEqual(back.body.clientId, { set: false, last4: null });
+        const doc = (await t.collection('ctrader_accounts').findOne({ label: 'Second demo' }))!;
+        for (const field of ['application', 'clientIdSealed', 'clientSecretSealed']) {
+            assert.ok(!(field in doc), `${field} is still on the record`);
+        }
+        assert.equal(doc.accessTokenSealed, null);
+        row = (await audit()).find((r) => r.action === 'ctrader_account.update' && r.success)!;
+        assert.equal(row.detail.applicationChange, 'that of the server from now on');
+        await nowhere([JSON.stringify(back.body)]);
+        for (const text of [JSON.stringify(await audit()), ...logged]) {
+            assert.ok(!text.includes('own-app-secret-KKKK1111') && !text.includes('another-app-secret-LLLL2222'));
+        }
+    });
+
+    it('an application that no longer opens (API_KEY changed): the account says so and cannot be selected', async () => {
+        const a = await admin();
+        const id = (await save(a, WITH_APP).expect(201)).body.id as string;
+        const other = deriveAccountKey('another-api-key-0123456789abcdef0123456789abcdef');
+        await t.app
+            .get<any>(getConnectionToken())
+            .db.collection('ctrader_accounts')
+            .updateOne(
+                { _id: new Types.ObjectId(id) },
+                { $set: { clientSecretSealed: sealSecret(OWN_APP.clientSecret, other, `${id}:clientSecret`) } },
+            );
+        const acc = (await list(a)).accounts[0];
+        assert.equal(acc.readable, false);
+        assert.deepEqual(acc.clientSecret, { set: true });
+        const res = await select(a, { target: id, acknowledgeUnchecked: true }).expect(409);
+        assert.match(
+            String(res.body.message),
+            /The application or the tokens saved with "Second demo" can no longer be read/,
+        );
     });
 });
 

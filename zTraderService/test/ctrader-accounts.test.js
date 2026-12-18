@@ -172,7 +172,16 @@ test('nothing selected in the app: the account of the environment, with no key o
 test('a saved account is selected: its id, mode and own tokens, and its state is keyed by mode and id', async () => {
     const h = identityOf({ selection: RECORD, accounts: { [RECORD]: record() } });
     await h.svc.ready();
-    assert.deepEqual(h.svc.saved, { id: RECORD, label: 'Second demo', mode: 'DEMO', accountId: 777, tokens: 'own' });
+    assert.deepEqual(h.svc.saved, {
+        id: RECORD,
+        label: 'Second demo',
+        mode: 'DEMO',
+        accountId: 777,
+        tokens: 'own',
+        // a record without an application of its own: the server's, as before one could be entered
+        application: 'server',
+    });
+    assert.equal(h.svc.ownApplication(), null);
     assert.equal(h.svc.blocked, null);
     assert.equal(h.svc.scope, 'DEMO:777');
     assert.deepEqual(h.svc.ownPair(), {
@@ -314,12 +323,18 @@ async function broker() {
     const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });
     await new Promise((r) => wss.once('listening', r));
     const shown = [];
+    /** the application each connection signed in under */
+    const apps = [];
     let connections = 0;
     wss.on('connection', (ws) => {
         connections++;
         ws.on('message', (buf) => {
             const m = root.lookupType('ProtoMessage').decode(buf);
-            if (m.payloadType === APP_AUTH_REQ) ws.send(frame('ProtoOAApplicationAuthRes', APP_AUTH_RES, {}));
+            if (m.payloadType === APP_AUTH_REQ) {
+                const req = root.lookupType('ProtoOAApplicationAuthReq').decode(m.payload);
+                apps.push({ clientId: req.clientId, clientSecret: req.clientSecret });
+                ws.send(frame('ProtoOAApplicationAuthRes', APP_AUTH_RES, {}));
+            }
             if (m.payloadType === ACCOUNT_AUTH_REQ) {
                 const req = root.lookupType('ProtoOAAccountAuthReq').decode(m.payload);
                 shown.push({ account: Number(req.ctidTraderAccountId), token: req.accessToken });
@@ -331,6 +346,7 @@ async function broker() {
     });
     return {
         shown,
+        apps,
         get connections() {
             return connections;
         },
@@ -344,12 +360,15 @@ async function broker() {
 }
 
 /** what CtraderService asks of the identity, without a database */
-const identityStub = (saved, { blocked = null, scope = null } = {}) => ({
+const identityStub = (saved, { blocked = null, scope = null, application = undefined } = {}) => ({
     ready: async () => {},
     saved,
     blocked,
     scope,
     environment: () => ({ mode: 'DEMO', accountId: 111 }),
+    // `application` given = the account's own Open API application; an identity without the method
+    // at all (as before an application could be entered) is the server's
+    ...(application === undefined ? {} : { ownApplication: () => application }),
 });
 
 function ctrader(port, { identity, token = ENV.access, env = {} } = {}) {
@@ -563,6 +582,7 @@ function tokenHarness({
     answers = [],
     failSave = 0,
     store,
+    application = undefined,
 } = {}) {
     const dir = tempDir();
     const file = path.join(dir, 'ctrader-token.json');
@@ -600,6 +620,7 @@ function tokenHarness({
             if (failSave-- > 0) throw new Error('database write failed');
             savedPairs.push({ ...p });
         },
+        ...(application === undefined ? {} : { ownApplication: () => application }),
     };
     const events = [];
     const lines = [];
@@ -773,5 +794,182 @@ test("the server's own tokens are recognised, whichever account runs, without ch
         for (const t of [OWN.access, OWN.refresh, NEXT.access, '', '   ']) assert.equal(h.svc.isServerToken(t), false);
         assert.equal(h.svc.accessToken, before);
         assert.deepEqual(h.lines, [], 'asking is silent');
+    }
+});
+
+// ---- an account with its own Open API application ----
+
+const OWN_APP = { clientId: '20481_ownAppClientId0001xyz9', clientSecret: 'own-app-secret/HHHH+8888=' };
+const withApp = (over = {}) => {
+    const key = deriveAccountKey(API_KEY);
+    return record({
+        application: 'own',
+        clientIdSealed: sealSecret(OWN_APP.clientId, key, `${RECORD}:clientId`),
+        clientSecretSealed: sealSecret(OWN_APP.clientSecret, key, `${RECORD}:clientSecret`),
+        ...over,
+    });
+};
+
+test('an account with its own application: read once at start-up, sealed on the record, named in the log without its id or secret', async () => {
+    const stored = withApp();
+    assert.ok(!JSON.stringify(stored).includes('own-app-secret') && !JSON.stringify(stored).includes('ownAppClientId'));
+    const h = identityOf({
+        selection: RECORD,
+        accounts: { [RECORD]: stored },
+        env: { APP_ID: '10001_serverAppClientId77', APP_SECRET },
+    });
+    await h.svc.ready();
+    assert.equal(h.svc.blocked, null);
+    assert.equal(h.svc.saved.application, 'own');
+    assert.deepEqual(h.svc.ownApplication(), OWN_APP);
+    assert.equal(h.svc.ownTokens, true);
+    assert.ok(
+        h.lines.some((l) => /"Second demo" \(DEMO, account 777, its own tokens, its own application\)/.test(l)),
+        h.lines.join(' | '),
+    );
+    for (const l of h.lines) {
+        for (const s of [...EVERY_SECRET, OWN_APP.clientSecret, OWN_APP.clientId]) assert.ok(!l.includes(s), l);
+    }
+    // the application of the environment as the app may show it: set or not, and the end of APP_ID
+    assert.deepEqual(h.svc.serverApplication(), { available: true, clientIdLast4: 'Id77' });
+    assert.equal(h.svc.isServerApplication('10001_serverAppClientId77'), true);
+    assert.equal(h.svc.isServerApplication(OWN_APP.clientId), false);
+    assert.deepEqual(identityOf({ env: { APP_ID: '', APP_SECRET: '' } }).svc.serverApplication(), {
+        available: false,
+        clientIdLast4: null,
+    });
+    assert.equal(identityOf({ env: { APP_ID: 'x', APP_SECRET: '' } }).svc.serverApplication().available, false);
+});
+
+test('a sealed client secret is bound to its record and field: it does not open as a token or on another record', async () => {
+    const h = identityOf();
+    const sealed = h.svc.seal(RECORD, 'clientSecret', OWN_APP.clientSecret);
+    assert.equal(h.svc.open(RECORD, 'clientSecret', sealed), OWN_APP.clientSecret);
+    assert.throws(() => h.svc.open(RECORD, 'clientId', sealed), SecretUnreadable);
+    assert.throws(() => h.svc.open(RECORD, 'access', sealed), SecretUnreadable);
+    assert.throws(() => h.svc.open('64b000000000000000000002', 'clientSecret', sealed), SecretUnreadable);
+});
+
+test('an application that cannot be used blocks the sign-in: sealed under another API_KEY, or with no tokens of its own', async () => {
+    const other = deriveAccountKey(`${API_KEY}-rotated`);
+    const unreadable = identityOf({
+        selection: RECORD,
+        accounts: {
+            [RECORD]: withApp({
+                clientSecretSealed: sealSecret(OWN_APP.clientSecret, other, `${RECORD}:clientSecret`),
+            }),
+        },
+    });
+    await unreadable.svc.ready();
+    assert.match(unreadable.svc.blocked, /the application saved with the cTrader account "Second demo" cannot be read/);
+    assert.equal(unreadable.svc.ownApplication(), null, 'never half an application');
+    assert.equal(unreadable.svc.ownPair(), null);
+
+    // the server's tokens were issued to the server's application: they cannot sign in under another
+    const mixed = identityOf({
+        selection: RECORD,
+        accounts: { [RECORD]: withApp({ tokens: 'server', accessTokenSealed: null, refreshTokenSealed: null }) },
+    });
+    await mixed.svc.ready();
+    assert.match(mixed.svc.blocked, /has its own application but no tokens of its own/);
+    for (const text of [unreadable.svc.blocked, mixed.svc.blocked, ...unreadable.lines, ...mixed.lines]) {
+        for (const s of [...EVERY_SECRET, OWN_APP.clientSecret, OWN_APP.clientId]) assert.ok(!text.includes(s), text);
+    }
+});
+
+test('the application sign-in: its own application for an account that has one, APP_ID / APP_SECRET for every other', async () => {
+    const SERVER_APP = { clientId: 'app-id', clientSecret: APP_SECRET };
+    const cases = [
+        // the environment, with and without the identity; a saved account under the server's application
+        [undefined, SERVER_APP],
+        [identityStub(null), SERVER_APP],
+        [identityStub(SAVED_DEMO), SERVER_APP],
+        [identityStub(SAVED_DEMO, { application: null }), SERVER_APP],
+        // a saved account with its own
+        [identityStub({ ...SAVED_DEMO, application: 'own' }, { application: OWN_APP }), OWN_APP],
+    ];
+    for (const [identity, expected] of cases) {
+        const b = await broker();
+        const { svc, lines } = ctrader(b.port, { identity, token: OWN.access });
+        try {
+            await svc.onModuleInit();
+            await until(() => svc.isAuthorized, 3000, 'the sign-in');
+            assert.deepEqual(b.apps, [expected]);
+            for (const l of lines) {
+                for (const s of [...EVERY_SECRET, OWN_APP.clientSecret, OWN_APP.clientId]) assert.ok(!l.includes(s), l);
+            }
+        } finally {
+            svc.onModuleDestroy();
+            await b.close();
+        }
+    }
+});
+
+test('every reconnect of the process signs in under the same application', async () => {
+    const b = await broker();
+    const { svc } = ctrader(b.port, {
+        identity: identityStub({ ...SAVED_DEMO, application: 'own' }, { application: OWN_APP }),
+        token: OWN.access,
+    });
+    try {
+        await svc.onModuleInit();
+        await until(() => svc.isAuthorized, 3000, 'the sign-in');
+        svc.holdSignIn('held for the test');
+        await until(() => !svc.connected, 2000, 'the socket to close');
+        svc.releaseSignIn();
+        await until(() => svc.isAuthorized, 3000, 'the sign-in after the release');
+        assert.deepEqual(b.apps, [OWN_APP, OWN_APP]);
+    } finally {
+        svc.onModuleDestroy();
+        await b.close();
+    }
+});
+
+test("a renewal of an account with its own application exchanges under that application, never under the server's, and the file is never touched", async () => {
+    const h = tokenHarness({
+        saved: { ...SAVED_DEMO, application: 'own' },
+        application: OWN_APP,
+        answers: [granted(NEXT)],
+    });
+    assert.equal(await h.svc.renewAfterRejectedSignIn(OWN.access), true);
+    assert.deepEqual(sent(h.calls[0]), {
+        grant_type: 'refresh_token',
+        refresh_token: OWN.refresh,
+        client_id: OWN_APP.clientId,
+        client_secret: OWN_APP.clientSecret,
+    });
+    assert.equal(h.calls[0].url.href, 'https://openapi.ctrader.com/apps/token', 'no credential in the URL');
+    assert.deepEqual(h.order, ['probe', 'exchange', 'save', 'use']);
+    assert.equal(h.svc.accessToken, NEXT.access);
+    assert.deepEqual(
+        fs.readdirSync(h.dir),
+        [],
+        "the server's token store belongs to the server's application: not written",
+    );
+    noSecretIn(h);
+    for (const l of [...h.lines, ...h.events.map((e) => JSON.stringify(e))]) {
+        assert.ok(!l.includes(OWN_APP.clientSecret) && !l.includes(OWN_APP.clientId), l);
+    }
+});
+
+test('a failure that repeats the client secret of an own application is logged and sent without it', async () => {
+    const echo = new Error(
+        `connect failed for client_secret=${OWN_APP.clientSecret} and ${encodeURIComponent(OWN_APP.clientSecret)}`,
+    );
+    const h = tokenHarness({ saved: { ...SAVED_DEMO, application: 'own' }, application: OWN_APP, answers: [echo] });
+    assert.equal(await h.svc.renewAfterRejectedSignIn(OWN.access), false);
+    assert.ok(h.events.length > 0);
+    for (const l of [...h.lines, ...h.events.map((e) => JSON.stringify(e))]) {
+        assert.ok(!l.includes(OWN_APP.clientSecret) && !l.includes(encodeURIComponent(OWN_APP.clientSecret)), l);
+    }
+    assert.match(h.events[0].message, /\[hidden\]/);
+});
+
+test("an account with its own tokens under the server's application still renews with APP_ID / APP_SECRET", async () => {
+    for (const application of [undefined, null]) {
+        const h = tokenHarness({ application, answers: [granted(NEXT)] });
+        assert.equal(await h.svc.renewAfterRejectedSignIn(OWN.access), true);
+        assert.equal(sent(h.calls[0]).client_id, 'app-id');
+        assert.equal(sent(h.calls[0]).client_secret, APP_SECRET);
     }
 });

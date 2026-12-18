@@ -1,6 +1,11 @@
 import { Transform } from 'class-transformer';
 import { IsBoolean, IsIn, IsInt, IsOptional, IsString, Length, Matches, Max, Min } from 'class-validator';
-import { CTRADER_MODES, type CtraderMode } from '../../ctrader/schemas/ctrader-account.schema';
+import {
+    APPLICATION_SOURCES,
+    CTRADER_MODES,
+    type ApplicationSource,
+    type CtraderMode,
+} from '../../ctrader/schemas/ctrader-account.schema';
 
 type Arg = { value: unknown };
 const trim = ({ value }: Arg) => (typeof value === 'string' ? value.trim() : value);
@@ -17,6 +22,9 @@ const LABEL_MESSAGE =
 const TOKEN = /^[\x21-\x7e]+$/;
 const TOKEN_MIN = 16;
 const TOKEN_MAX = 512;
+/** the client id and secret of a cTrader Open API application: one run of visible characters, never echoed */
+const APP_MIN = 8;
+const APP_MAX = 200;
 
 export const ENVIRONMENT_TARGET = 'environment';
 export const LIVE_CONFIRMATION = 'LIVE';
@@ -51,6 +59,24 @@ export class CreateCtraderAccountDto {
     @Length(TOKEN_MIN, TOKEN_MAX, { message: `refreshToken must be ${TOKEN_MIN} to ${TOKEN_MAX} characters` })
     @Matches(TOKEN, { message: 'refreshToken must be one run of characters without spaces' })
     refreshToken?: string;
+
+    /**
+     * Its own cTrader Open API application: both, or neither. Left out = the account signs in under
+     * the server's application (APP_ID / APP_SECRET), the default.
+     */
+    @IsOptional()
+    @Transform(blankAsAbsent)
+    @IsString()
+    @Length(APP_MIN, APP_MAX, { message: `clientId must be ${APP_MIN} to ${APP_MAX} characters` })
+    @Matches(TOKEN, { message: 'clientId must be one run of characters without spaces' })
+    clientId?: string;
+
+    @IsOptional()
+    @Transform(blankAsAbsent)
+    @IsString()
+    @Length(APP_MIN, APP_MAX, { message: `clientSecret must be ${APP_MIN} to ${APP_MAX} characters` })
+    @Matches(TOKEN, { message: 'clientSecret must be one run of characters without spaces' })
+    clientSecret?: string;
 }
 
 export class UpdateCtraderAccountDto {
@@ -75,6 +101,34 @@ export class UpdateCtraderAccountDto {
     @Length(TOKEN_MIN, TOKEN_MAX, { message: `refreshToken must be ${TOKEN_MIN} to ${TOKEN_MAX} characters` })
     @Matches(TOKEN, { message: 'refreshToken must be one run of characters without spaces' })
     refreshToken?: string;
+
+    /**
+     * "server" = from now on the server's application (APP_ID / APP_SECRET) · "own" = its own, with
+     * `clientId` and `clientSecret`. Left out = the application stays as it is (a `clientSecret`
+     * alone then replaces the secret of the application it has).
+     */
+    @IsOptional()
+    @IsIn(APPLICATION_SOURCES)
+    application?: ApplicationSource;
+
+    @IsOptional()
+    @Transform(blankAsAbsent)
+    @IsString()
+    @Length(APP_MIN, APP_MAX, { message: `clientId must be ${APP_MIN} to ${APP_MAX} characters` })
+    @Matches(TOKEN, { message: 'clientId must be one run of characters without spaces' })
+    clientId?: string;
+
+    @IsOptional()
+    @Transform(blankAsAbsent)
+    @IsString()
+    @Length(APP_MIN, APP_MAX, { message: `clientSecret must be ${APP_MIN} to ${APP_MAX} characters` })
+    @Matches(TOKEN, { message: 'clientSecret must be one run of characters without spaces' })
+    clientSecret?: string;
+
+    /** true = its own tokens are removed and it signs in with the server's tokens (the server's application only) */
+    @IsOptional()
+    @IsBoolean()
+    useServerTokens?: boolean;
 }
 
 export class ActivateCtraderAccountDto {

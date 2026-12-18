@@ -110,6 +110,10 @@ const trimmed = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
  *    record: they are read from there, renewed by the same rules, and written back there, sealed.
  *    The store file and ACCESS_TOKEN / REFRESH_TOKEN are then neither read nor written. Without
  *    such an account nothing here differs from before.
+ *  - Such an account may also have its own Open API application: its tokens are then exchanged
+ *    with that application's client id and secret, not with APP_ID / APP_SECRET. An account with
+ *    its own application always has its own tokens, so the store file (the server's chain, tied to
+ *    the server's application) is never renewed under another application.
  */
 @Injectable()
 export class CtraderTokenService implements OnModuleInit, OnModuleDestroy {
@@ -261,8 +265,10 @@ export class CtraderTokenService implements OnModuleInit, OnModuleDestroy {
         const before = this.current();
         let next: TokenPair;
         try {
-            const clientId = trimmed(this.config.get('APP_ID'));
-            const clientSecret = trimmed(this.config.get('APP_SECRET'));
+            // the application the tokens were issued to: the running account's own, else the server's
+            const own = this.identity?.ownApplication?.() ?? null;
+            const clientId = own ? own.clientId : trimmed(this.config.get('APP_ID'));
+            const clientSecret = own ? own.clientSecret : trimmed(this.config.get('APP_SECRET'));
             if (!before.refreshToken) {
                 throw new RenewalRefused(
                     this.identity?.ownTokens
@@ -704,6 +710,7 @@ export class CtraderTokenService implements OnModuleInit, OnModuleDestroy {
             trimmed(this.config.get('ACCESS_TOKEN')),
             trimmed(this.config.get('REFRESH_TOKEN')),
             trimmed(this.config.get('APP_SECRET')),
+            this.identity?.ownApplication?.()?.clientSecret,
         ];
         let out = text;
         for (const s of secrets) {

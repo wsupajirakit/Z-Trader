@@ -38,13 +38,15 @@ export class CtraderAccountsController {
     @Post()
     @RequireRole('admin')
     create(@CurrentSession() s: SessionPrincipal, @Req() req: Request, @Body() body: CreateCtraderAccountDto) {
+        const label = auditLabel(body);
         const detail: AccountAuditDetail = {
-            label: body.label,
+            label,
             mode: body.mode,
             accountId: body.accountId,
             signsInWith: body.accessToken ? 'its own' : 'the tokens of the server',
+            application: body.clientId || body.clientSecret ? 'its own' : 'of the server',
         };
-        return this.act(s, req, 'ctrader_account.create', body.label, detail, () =>
+        return this.act(s, req, 'ctrader_account.create', label, detail, () =>
             this.accounts.create(body, s.user.username),
         );
     }
@@ -60,9 +62,22 @@ export class CtraderAccountsController {
         const before = await this.accounts.auditDetail(id);
         const detail = {
             ...(before ?? { label: id }),
-            ...(body.label !== undefined ? { renamedTo: body.label } : {}),
+            ...(body.label !== undefined ? { renamedTo: auditLabel(body) } : {}),
             // "entered", never the values
             ...(body.accessToken ? { credentials: 'replaced' } : {}),
+            ...(body.useServerTokens ? { credentials: 'those of the server from now on' } : {}),
+            ...(body.application || body.clientId || body.clientSecret
+                ? {
+                      applicationChange:
+                          body.application === 'server'
+                              ? 'that of the server from now on'
+                              : body.clientId
+                                ? 'its own, entered'
+                                : body.clientSecret
+                                  ? 'its secret entered again'
+                                  : 'its own',
+                  }
+                : {}),
         };
         return this.act(s, req, 'ctrader_account.update', before?.label ?? id, detail, () =>
             this.accounts.update(id, body),
@@ -118,4 +133,20 @@ export class CtraderAccountsController {
             throw toHttpError(e, this.logger, action);
         }
     }
+}
+
+/**
+ * The label of a request as the audit log may keep it. A label typed with a token or a client
+ * secret in it is refused by the service, but the refused attempt is audited too: its label is
+ * then withheld, so that what was mistyped into the wrong field is not written down.
+ */
+function auditLabel(body: {
+    label?: string;
+    accessToken?: string;
+    refreshToken?: string;
+    clientSecret?: string;
+}): string {
+    const label = body.label ?? '';
+    const secrets = [body.accessToken, body.refreshToken, body.clientSecret].filter((v): v is string => !!v);
+    return secrets.some((v) => label.includes(v)) ? '[withheld: it held a credential]' : label;
 }

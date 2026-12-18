@@ -1237,7 +1237,13 @@ export interface CtraderSavedAccount {
   tokens: 'own' | 'server';
   accessToken: CtraderTokenView;
   refreshToken: CtraderTokenView;
-  /** false = its tokens no longer open and have to be entered again */
+  /** 'server' = the application of the environment (APP_ID) · 'own' = the one saved with the account */
+  application: 'server' | 'own';
+  /** of its own application: saved or not, and the end of the client id */
+  clientId: CtraderTokenView;
+  /** the client secret: saved or not, nothing else */
+  clientSecret: { set: boolean };
+  /** false = its tokens or its application no longer open and have to be entered again */
   readable: boolean;
   expiresAt: string | null;
   refreshedAt: string | null;
@@ -1256,6 +1262,8 @@ export interface CtraderAccounts {
     running: boolean;
   };
   accounts: CtraderSavedAccount[];
+  /** the application of the environment: whether APP_ID / APP_SECRET are set, and the end of APP_ID */
+  serverApplication: { available: boolean; clientIdLast4: string | null };
   /** "environment" or the id of a saved account */
   selected: string;
   running: string | null;
@@ -1275,12 +1283,21 @@ export interface SaveCtraderAccountRequest {
   accountId: number;
   accessToken?: string;
   refreshToken?: string;
+  /** its own Open API application: both, or neither (= the server's) */
+  clientId?: string;
+  clientSecret?: string;
 }
 
 export interface UpdateCtraderAccountRequest {
   label?: string;
   accessToken?: string;
   refreshToken?: string;
+  /** "server" = the server's application from now on · "own" = its own, with clientId and clientSecret */
+  application?: 'server' | 'own';
+  clientId?: string;
+  clientSecret?: string;
+  /** true = its own tokens are removed and it signs in with the server's */
+  useServerTokens?: boolean;
 }
 
 export interface ActivateCtraderAccountRequest {

@@ -297,13 +297,14 @@ Optional env: `TV_AUTH_TOKEN` or `TV_USERNAME` / `TV_PASSWORD` (anonymous access
 
 ### `/api/ctrader-accounts` — the cTrader account in use
 
-Settings, cTrader account. No answer carries a token: a token is `{ set, last4 }`.
+Settings, cTrader account. No answer carries a token or a client secret: a token is `{ set, last4 }`, the
+client id of an account's own application is `{ set, last4 }`, its client secret `{ set }`.
 
 | Method | Path | Role | Notes |
 |---|---|---|---|
-| GET | `/api/ctrader-accounts` | operator | `{ environment, accounts[], selected, running, restartRequired, signIn }`; `selected` / `running` are `"environment"` or the id of a saved account |
-| POST | `/api/ctrader-accounts` | admin | `{ label, mode: DEMO\|LIVE, accountId, accessToken?, refreshToken? }`; no tokens = the account signs in with the server's tokens. `409` for an account id saved already or tokens saved elsewhere, audited |
-| PATCH | `/api/ctrader-accounts/:id` | admin | `{ label?, accessToken?, refreshToken? }`; an access token replaces both tokens, audited |
+| GET | `/api/ctrader-accounts` | operator | `{ environment, accounts[], serverApplication, selected, running, restartRequired, signIn }`; `selected` / `running` are `"environment"` or the id of a saved account; `serverApplication` = `{ available, clientIdLast4 }` (whether `APP_ID` / `APP_SECRET` are set, and the end of `APP_ID`); each account has `application` (`server` / `own`), `clientId`, `clientSecret` |
+| POST | `/api/ctrader-accounts` | admin | `{ label, mode: DEMO\|LIVE, accountId, accessToken?, refreshToken?, clientId?, clientSecret? }`; no tokens = the account signs in with the server's tokens; no `clientId` / `clientSecret` = under the server's application (the default), both = under its own, which needs its own tokens. `400` for a combination that cannot work (its own application without its own tokens, the server's tokens under another application, the server's own client id entered again, the server's application when the server has none); `409` for an account id saved already or tokens saved elsewhere; audited |
+| PATCH | `/api/ctrader-accounts/:id` | admin | `{ label?, accessToken?, refreshToken?, application?, clientId?, clientSecret?, useServerTokens? }`; an access token replaces both tokens. `application: "own"` with `clientId` and `clientSecret` (or the two alone) gives it its own application; another client id needs the tokens of that application in the same request; `clientSecret` alone replaces the secret of the application it has; `application: "server"` goes back to the server's, with tokens issued to it or `useServerTokens: true`. `409` when the account is the one the service started with and its application (or the kind of its tokens) would change; audited |
 | DELETE | `/api/ctrader-accounts/:id` | admin | `409` for the selected account and for the one the service started with, audited |
 | POST | `/api/ctrader-accounts/activate` | admin | `{ target: "environment"\|id, confirm?, acknowledgeUnchecked? }`. A LIVE account needs `confirm: "LIVE"` (`400` without). `409` while the loop or the Actor's loop runs, or the account in use has a waiting order or a bot position; `409` with `unchecked[]` when something could not be checked, to be sent again with `acknowledgeUnchecked: true`. Signs the service out until it is restarted; audited either way |
 

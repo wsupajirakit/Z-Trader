@@ -17,6 +17,9 @@ function saved(over: Partial<CtraderSavedAccount> = {}): CtraderSavedAccount {
     tokens: 'own',
     accessToken: { set: true, last4: '3333' },
     refreshToken: { set: true, last4: '4444' },
+    application: 'server',
+    clientId: { set: false, last4: null },
+    clientSecret: { set: false },
     readable: true,
     expiresAt: null,
     refreshedAt: null,
@@ -382,6 +385,239 @@ describe('Settings, cTrader account', () => {
     expect(calls.find((c) => c.method === 'PATCH')!.body).toEqual({
       accessToken: 'made-up-access-token-9999',
       refreshToken: 'made-up-refresh-token-0000',
+    });
+  });
+
+  describe('the application an account signs in under', () => {
+    const OWN = saved({
+      id: '64b0000000000000000000a3',
+      label: 'Other app',
+      accountId: 999,
+      application: 'own',
+      clientId: { set: true, last4: 'xyz9' },
+      clientSecret: { set: true },
+    });
+    const applicationChoice = (dialog: HTMLElement) =>
+      within(dialog).getByRole('radiogroup', {
+        name: 'cTrader Open API application',
+      });
+
+    it('the list says which application each account uses: the server’s with the end of APP_ID, or its own', async () => {
+      stubFetch({
+        ...baseRoutes(),
+        'GET /api/ctrader-accounts': ctraderAccounts({
+          accounts: [saved(), OWN],
+        }),
+      });
+      renderCard(<CtraderAccounts />, 'operator');
+      expect(
+        within(await rowOf('Server environment')).getByText(
+          'the server’s (APP_ID …0077)',
+        ),
+      ).toBeVisible();
+      expect(
+        within(await rowOf('Second demo')).getByText(
+          'the server’s (APP_ID …0077)',
+        ),
+      ).toBeVisible();
+      expect(
+        within(await rowOf('Other app')).getByText('its own (…xyz9)'),
+      ).toBeVisible();
+    });
+
+    it('a new account uses the server’s application unless "Enter my own" is chosen; then the client id, the secret and its own tokens are asked for and sent once', async () => {
+      const calls = stubFetch({
+        ...baseRoutes(),
+        'POST /api/ctrader-accounts': OWN,
+      });
+      renderCard(<CtraderAccounts />, 'admin');
+      const user = userEvent.setup();
+      await user.click(
+        await screen.findByRole('button', { name: 'Add account' }),
+      );
+      const dialog = await screen.findByRole('dialog');
+      const choice = applicationChoice(dialog);
+      const server = within(choice).getByRole('radio', {
+        name: 'From the server’s environment (APP_ID …0077)',
+      });
+      const own = within(choice).getByRole('radio', { name: 'Enter my own' });
+      // the server's application is the default and nothing about an application is asked
+      expect(server).toBeChecked();
+      expect(own).not.toBeChecked();
+      expect(within(dialog).queryByLabelText('Client id')).toBeNull();
+      expect(within(dialog).queryByLabelText('Client secret')).toBeNull();
+
+      await user.click(own);
+      const secret = within(dialog).getByLabelText('Client secret');
+      expect(secret).toHaveAttribute('type', 'password');
+      expect(secret).toHaveAttribute('autocomplete', 'off');
+      await user.type(within(dialog).getByLabelText('Label'), 'Other app');
+      await user.type(within(dialog).getByLabelText('Account id'), '999');
+      const submit = within(dialog).getByRole('button', {
+        name: 'Save account',
+      });
+      // an application is its client id and its secret
+      await user.click(submit);
+      expect(within(dialog).getByRole('alert')).toHaveTextContent(
+        'Enter the client id and the client secret of the application',
+      );
+      await user.type(
+        within(dialog).getByLabelText('Client id'),
+        '20481_madeUpClientIdxyz9',
+      );
+      await user.type(secret, 'made-up-client-secret-0001');
+      // ...and it needs the tokens it issued: the server's belong to the server's application
+      await user.click(submit);
+      expect(within(dialog).getByRole('alert')).toHaveTextContent(
+        'Enter the tokens issued to this application',
+      );
+      expect(calls.some((c) => c.method === 'POST')).toBe(false);
+      await user.type(
+        within(dialog).getByLabelText('Access token'),
+        'made-up-access-token-1234',
+      );
+      await user.type(
+        within(dialog).getByLabelText('Refresh token'),
+        'made-up-refresh-token-5678',
+      );
+      await user.click(submit);
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog')).toBeNull();
+      });
+      expect(calls.find((c) => c.method === 'POST')!.body).toEqual({
+        label: 'Other app',
+        mode: 'DEMO',
+        accountId: 999,
+        accessToken: 'made-up-access-token-1234',
+        refreshToken: 'made-up-refresh-token-5678',
+        clientId: '20481_madeUpClientIdxyz9',
+        clientSecret: 'made-up-client-secret-0001',
+      });
+      // the secret is nowhere in the page, the toast or the log line
+      expect(document.body.innerHTML).not.toContain('made-up-client-secret');
+    });
+
+    it('a server without an application of its own offers only "Enter my own"', async () => {
+      stubFetch({
+        ...baseRoutes(),
+        'GET /api/ctrader-accounts': ctraderAccounts({
+          serverApplication: { available: false, clientIdLast4: null },
+        }),
+      });
+      renderCard(<CtraderAccounts />, 'admin');
+      expect(
+        within(await rowOf('Server environment')).getByText(
+          'the server’s: not set on this server',
+        ),
+      ).toBeVisible();
+      const user = userEvent.setup();
+      await user.click(
+        await screen.findByRole('button', { name: 'Add account' }),
+      );
+      const choice = applicationChoice(await screen.findByRole('dialog'));
+      expect(
+        within(choice).getByRole('radio', {
+          name: 'From the server’s environment (not set on this server)',
+        }),
+      ).toBeDisabled();
+      expect(
+        within(choice).getByRole('radio', { name: 'Enter my own' }),
+      ).toBeChecked();
+    });
+
+    it('an account with its own application can go back to the server’s: with the server’s tokens when none are entered', async () => {
+      const calls = stubFetch({
+        ...baseRoutes(),
+        'GET /api/ctrader-accounts': ctraderAccounts({ accounts: [OWN] }),
+        [`PATCH /api/ctrader-accounts/${OWN.id}`]: saved({ id: OWN.id }),
+      });
+      renderCard(<CtraderAccounts />, 'admin');
+      const user = userEvent.setup();
+      await user.click(
+        await screen.findByRole('button', { name: 'Change Other app' }),
+      );
+      const dialog = await screen.findByRole('dialog');
+      const choice = applicationChoice(dialog);
+      // it says which application it has now, by the end of its client id
+      expect(
+        within(choice).getByRole('radio', {
+          name: 'Enter my own (now …xyz9)',
+        }),
+      ).toBeChecked();
+      expect(within(dialog).getByLabelText('New client id')).toHaveValue('');
+      await user.click(
+        within(choice).getByRole('radio', {
+          name: 'From the server’s environment (APP_ID …0077)',
+        }),
+      );
+      expect(within(dialog).queryByLabelText('New client id')).toBeNull();
+      expect(dialog).toHaveTextContent(
+        'leave the token fields empty to sign in with the server’s tokens',
+      );
+      await user.click(
+        within(dialog).getByRole('button', { name: 'Save changes' }),
+      );
+      await waitFor(() => {
+        expect(calls.some((c) => c.method === 'PATCH')).toBe(true);
+      });
+      expect(calls.find((c) => c.method === 'PATCH')!.body).toEqual({
+        application: 'server',
+        useServerTokens: true,
+      });
+    });
+
+    it('a new secret for the application it has is sent alone; the application of the account the service started with cannot be changed', async () => {
+      const calls = stubFetch({
+        ...baseRoutes(),
+        'GET /api/ctrader-accounts': ctraderAccounts({
+          accounts: [OWN, saved({ running: true, selected: true })],
+          environment: {
+            label: 'Server environment',
+            mode: 'DEMO',
+            accountId: 1234567,
+            selected: false,
+            running: false,
+          },
+          selected: saved().id,
+          running: saved().id,
+        }),
+        [`PATCH /api/ctrader-accounts/${OWN.id}`]: OWN,
+      });
+      renderCard(<CtraderAccounts />, 'admin');
+      const user = userEvent.setup();
+      await user.click(
+        await screen.findByRole('button', { name: 'Change Other app' }),
+      );
+      let dialog = await screen.findByRole('dialog');
+      await user.type(
+        within(dialog).getByLabelText('New client secret'),
+        'made-up-client-secret-0002',
+      );
+      await user.click(
+        within(dialog).getByRole('button', { name: 'Save changes' }),
+      );
+      await waitFor(() => {
+        expect(calls.some((c) => c.method === 'PATCH')).toBe(true);
+      });
+      expect(calls.find((c) => c.method === 'PATCH')!.body).toEqual({
+        clientSecret: 'made-up-client-secret-0002',
+      });
+      await waitFor(() => {
+        expect(screen.queryByRole('dialog')).toBeNull();
+      });
+
+      await user.click(
+        await screen.findByRole('button', { name: 'Change Second demo' }),
+      );
+      dialog = await screen.findByRole('dialog');
+      for (const radio of within(applicationChoice(dialog)).getAllByRole(
+        'radio',
+      ))
+        expect(radio).toBeDisabled();
+      expect(dialog).toHaveTextContent(
+        'its application is fixed until the service stops',
+      );
+      expect(within(dialog).queryByLabelText('Client id')).toBeNull();
     });
   });
 });

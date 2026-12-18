@@ -9,6 +9,13 @@ export const TOKEN_SOURCES = ['own', 'server'] as const;
 export type TokenSource = (typeof TOKEN_SOURCES)[number];
 
 /**
+ * Which cTrader Open API application the account signs in under. 'server' = the one of the
+ * environment (APP_ID / APP_SECRET), the default; 'own' = the client id and secret kept on the record.
+ */
+export const APPLICATION_SOURCES = ['server', 'own'] as const;
+export type ApplicationSource = (typeof APPLICATION_SOURCES)[number];
+
+/**
  * A cTrader account saved in the app (Settings, cTrader account). The two tokens are stored sealed
  * (ctrader/account-secrets.ts) and are never selected unless asked for by name.
  */
@@ -32,6 +39,20 @@ export class CtraderAccount {
 
     @Prop({ type: String, default: null, select: false })
     refreshTokenSealed!: string | null;
+
+    /**
+     * Written only when the account has its own application ('own'). A record without the field
+     * uses the server's application, as every record did before an application could be entered.
+     */
+    @Prop({ type: String, enum: APPLICATION_SOURCES, default: undefined })
+    application?: ApplicationSource;
+
+    /** the client id and the client secret of its own application, sealed like the tokens */
+    @Prop({ type: String, default: undefined, select: false })
+    clientIdSealed?: string | null;
+
+    @Prop({ type: String, default: undefined, select: false })
+    clientSecretSealed?: string | null;
 
     /** expiry of the access token, known once it has been renewed */
     @Prop({ type: Date, default: null })

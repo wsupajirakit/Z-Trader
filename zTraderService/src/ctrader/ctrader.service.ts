@@ -271,10 +271,15 @@ export class CtraderService implements OnModuleInit, OnModuleDestroy {
     }
 
     private authenticate() {
-        const payload = {
-            clientId: this.configService.get('APP_ID'),
-            clientSecret: this.configService.get('APP_SECRET'),
-        };
+        // an account saved in the app may sign in under its own Open API application; every other
+        // account, the environment's included, under APP_ID / APP_SECRET as before
+        const own = this.identity?.ownApplication?.() ?? null;
+        const payload = own
+            ? { clientId: own.clientId, clientSecret: own.clientSecret }
+            : {
+                  clientId: this.configService.get('APP_ID'),
+                  clientSecret: this.configService.get('APP_SECRET'),
+              };
         try {
             this.send('ProtoOAApplicationAuthReq', payload);
         } catch (e) {
