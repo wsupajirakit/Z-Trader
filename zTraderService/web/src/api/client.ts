@@ -215,6 +215,56 @@ export async function request<T>(
   throw error;
 }
 
+/** a file the server answered with: its content, the name it gave it, and the response headers */
+export interface DownloadedFile {
+  blob: Blob;
+  /** from Content-Disposition; null when the server named none */
+  filename: string | null;
+  headers: Headers;
+}
+
+/**
+ * GET a file (an export) instead of JSON. Failures are the same `ApiError` / `NetworkError` as for
+ * every other request, with the same session handlers.
+ */
+export async function download(
+  path: string,
+  query?: Record<string, QueryValue>,
+): Promise<DownloadedFile> {
+  let res: Response;
+  try {
+    res = await fetch(buildUrl(path, query), {
+      method: 'GET',
+      headers: new Headers({ Accept: '*/*' }),
+      credentials: 'same-origin',
+    });
+  } catch (e) {
+    throw new NetworkError(e instanceof Error ? e.message : 'network error');
+  }
+  if (!res.ok) {
+    const data = await readBody(res);
+    const error = new ApiError(
+      res.status,
+      errorMessageFrom(data, res.status),
+      data,
+    );
+    if (handlers) {
+      if (error.isUnauthorized) handlers.onUnauthorized();
+      else if (error.isPasswordChangeRequired)
+        handlers.onPasswordChangeRequired();
+    }
+    throw error;
+  }
+  const named = /filename="([^"]+)"/.exec(
+    res.headers.get('content-disposition') ?? '',
+  );
+  return {
+    blob: await res.blob(),
+    filename: named?.[1] ?? null,
+    headers: res.headers,
+  };
+}
+
 export const api = {
   get: <T>(path: string, options?: Omit<RequestOptions, 'body'>) =>
     request<T>('GET', path, options),

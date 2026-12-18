@@ -15,6 +15,16 @@ import { GoldActivityService } from '../gold/records/gold-activity.service';
 import { closeLine, openLine, type JournalOrder, type JournalTrade } from './trade-journal';
 import { tradeWhy, tradeWhyBrief, type TradeWhy, type TradeWhyBrief } from './trade-why';
 import { ledgerStats } from './ledger-stats';
+import { buildInfo } from '../common/build-info';
+import {
+    EXPORT_MAX_ROWS,
+    buildTradeExport,
+    exportedCancelledOrder,
+    exportedTrade,
+    type ExportFilter,
+    type ExportTradeRow,
+    type TradeExport,
+} from './trade-export';
 
 /** ProtoOAExecutionType ORDER_FILLED (3) and ORDER_PARTIAL_FILL (11), by name or number */
 const FILL_EVENTS = new Set<unknown>(['ORDER_FILLED', 'ORDER_PARTIAL_FILL', 3, 11]);
@@ -647,6 +657,73 @@ export class TradesService implements OnModuleInit, OnModuleDestroy {
                 .sort(),
             next_before: more && page.length ? page[page.length - 1].at : null,
         };
+    }
+
+    /**
+     * Everything of a filter of the trade log, for an export: every trade opened in the range on the
+     * picked instruments (not one page of them) with the order record behind it, the waiting orders
+     * of the same filter that the bot cancelled before they filled, and the totals and figures the
+     * trade log shows for that filter. Newest first; at most EXPORT_MAX_ROWS of each, and the
+     * document says when it was cut.
+     *
+     * A fixed number of reads whatever the number of trades: the rows, one read of all their order
+     * records, the cancelled orders, and the totals. The broker's raw payload of an order is not
+     * read at all, and buildTradeExport() removes whatever else must not leave (trade-export.ts).
+     */
+    async exportData(f: ExportFilter, now = new Date()): Promise<TradeExport> {
+        const range: Record<string, Date> = {};
+        if (f.from) range.$gte = new Date(f.from);
+        if (f.to) range.$lt = new Date(f.to);
+        const picked = f.symbols?.length ? { symbol: { $in: f.symbols } } : {};
+        const opened = Object.keys(range).length ? { openedAt: range } : {};
+        const sent = Object.keys(range).length ? { createdAt: range } : {};
+        const [rows, gone, totals] = await Promise.all([
+            this.trades
+                .find({ ...this.own, ...opened, ...picked }, { _id: 0, __v: 0, closeDealIds: 0, account: 0 })
+                .sort({ openedAt: -1 })
+                .limit(EXPORT_MAX_ROWS + 1)
+                .lean()
+                .exec() as Promise<ExportTradeRow[]>,
+            this.orders
+                .find({ ...CANCELLED_UNFILLED, ...this.own, ...sent, ...picked }, { rawResponse: 0 })
+                .sort({ createdAt: -1 })
+                .limit(EXPORT_MAX_ROWS + 1)
+                .lean()
+                .exec(),
+            this.list({ from: f.from, to: f.to, symbols: f.symbols, limit: 1, cancelled: true }),
+        ]);
+        const trades = rows.slice(0, EXPORT_MAX_ROWS);
+        const cancelled = gone.slice(0, EXPORT_MAX_ROWS);
+        // the order records of the whole export in one read, by the id the order was sent with or by its position
+        const uuids = [...new Set(trades.map((t) => t.orderUuid).filter((u): u is string => !!u))];
+        const positionIds = trades.map((t) => t.positionId);
+        const orders = trades.length
+            ? await this.orders
+                  .find(
+                      { ...this.own, $or: [{ uuid: { $in: uuids } }, { positionId: { $in: positionIds } }] },
+                      { rawResponse: 0 },
+                  )
+                  .lean()
+                  .exec()
+            : [];
+        const byUuid = new Map(orders.map((o) => [o.uuid, o]));
+        const byPosition = new Map(orders.flatMap((o) => (o.positionId ? [[Number(o.positionId), o] as const] : [])));
+        return buildTradeExport({
+            filter: f,
+            generatedAt: now,
+            appVersion: buildInfo().version,
+            summary: totals.summary,
+            stats: totals.stats,
+            trades: trades.map((t) =>
+                exportedTrade(
+                    t,
+                    (t.orderUuid ? byUuid.get(t.orderUuid) : null) ?? byPosition.get(t.positionId) ?? null,
+                ),
+            ),
+            cancelled: (cancelled as Record<string, unknown>[]).map(exportedCancelledOrder),
+            tradesTruncated: rows.length > EXPORT_MAX_ROWS,
+            cancelledTruncated: gone.length > EXPORT_MAX_ROWS,
+        });
     }
 
     /**

@@ -1,4 +1,4 @@
-import { api, buildUrl } from './client';
+import { api, buildUrl, download } from './client';
 import type {
   ActivityResponse,
   AiModelsResponse,
@@ -89,6 +89,14 @@ export const dashboardApi = {
     },
     signal?: AbortSignal,
   ) => api.get<LedgerResponse>(`${base}/trades`, { query: { ...q }, signal }),
+  /**
+   * the whole of a filter of the trade log as a file: json = every trade with all the bot stored
+   * about it, csv = one flat row a trade (at most 5,000 trades; a header says when it was cut)
+   */
+  tradesExport: (
+    format: 'json' | 'csv',
+    q: { from?: number; to?: number; symbol?: string },
+  ) => download(`${base}/trades/export`, { format, ...q }),
   /** why a position was opened: what the bot stored when it sent the order */
   tradeWhy: (positionId: number, signal?: AbortSignal) =>
     api.get<TradeWhy>(`${base}/trades/${positionId}/why`, { signal }),

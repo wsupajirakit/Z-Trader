@@ -54,6 +54,48 @@ export class TradesQuery {
     symbol?: string;
 }
 
+/** GET /api/dashboard/trades/export?format=json|csv&from=<ms>&to=<ms>&symbol=EURUSD,XAUUSD */
+export class TradesExportQuery {
+    /** json = the full document (default) · csv = one flat row a trade */
+    @IsOptional()
+    @IsIn(['json', 'csv'])
+    format: 'json' | 'csv' = 'json';
+
+    /** opened at or after it (ms) */
+    @IsOptional()
+    @Type(() => Number)
+    @IsInt()
+    @Min(0)
+    from?: number;
+
+    /** opened before it (ms) */
+    @IsOptional()
+    @Type(() => Number)
+    @IsInt()
+    @Min(0)
+    to?: number;
+
+    /** only these instruments, comma separated: the same rule as the trade log */
+    @IsOptional()
+    @Matches(/^[A-Za-z0-9#._-]{1,24}(,[A-Za-z0-9#._-]{1,24}){0,39}$/, {
+        message: 'symbol must be a comma-separated list of instrument names',
+    })
+    symbol?: string;
+}
+
+/** the filter of an export, from its query */
+export function exportFilterOf(q: { from?: number; to?: number; symbol?: string }): {
+    from?: number;
+    to?: number;
+    symbols?: string[];
+} {
+    return {
+        ...(q.from ? { from: q.from } : {}),
+        ...(q.to ? { to: q.to } : {}),
+        ...(q.symbol ? { symbols: [...new Set(q.symbol.split(',').map((s) => s.trim().toUpperCase()))] } : {}),
+    };
+}
+
 /** an order id as the bot makes them ("gold-swing-<uuid>"); nothing else reaches the database */
 export const ORDER_UUID = /^[A-Za-z0-9_-]{1,80}$/;
 

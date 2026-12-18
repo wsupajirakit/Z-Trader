@@ -29,7 +29,14 @@ import { GoldHistoryService } from '../gold/records/gold-history.service';
 import { toHttpError } from '../gold/http/http-errors';
 import type { CtOrder, CtPosition, CtReconcile } from '../trades/ctrader-payloads';
 import { isBuy } from '../trades/ctrader-payloads';
-import { ORDER_UUID, QuotesStreamQuery, TradesQuery } from '../trades/dto/trades.dto';
+import {
+    ORDER_UUID,
+    QuotesStreamQuery,
+    TradesExportQuery,
+    TradesQuery,
+    exportFilterOf,
+} from '../trades/dto/trades.dto';
+import { sendTradeExport } from '../trades/trade-export.http';
 import { TradesService } from '../trades/trades.service';
 import {
     ActivityQuery,
@@ -191,6 +198,18 @@ export class DashboardController {
             cancelled: q.cancelled === '1' || q.cancelled === 'true',
             ...(symbol ? { symbols: [...new Set(symbol.split(',').map((s) => s.trim().toUpperCase()))] } : {}),
         });
+    }
+
+    /**
+     * The whole of a filter of the trade log as a file (`from`, `to`, `symbol` as on the list):
+     * `format=json` is the full document (every trade with why it was opened, its reviews, what
+     * closed it, the cancelled orders, the figures), `format=csv` one flat row a trade. At most
+     * 5,000 trades; the document and the X-Export-Truncated header say when it was cut.
+     */
+    @Get('trades/export')
+    async tradeExport(@Query() q: TradesExportQuery, @Res({ passthrough: true }) res: Response) {
+        const filter = exportFilterOf(q);
+        return sendTradeExport(res, await this.trades.exportData(filter), filter, q.format);
     }
 
     /** why a position was opened: the rule, its score, the AI's answer, the sizing, the guards and the settings of that round */

@@ -25,6 +25,7 @@ import {
   useTerminalPrefs,
 } from '../../shell/terminalStore';
 import { capsLabel } from '../../theme/theme';
+import { TradeExport } from './TradeExport';
 import { TradeStats } from './TradeStats';
 import { UNNAMED_HINT, scopeText, symbolLabel } from './tradeStatsText';
 import { OrderWhyDialog, TradeWhyDialog } from './TradeWhyDialog';
@@ -604,6 +605,7 @@ export function TradeLog() {
                   })}
                 </Box>
               ) : null}
+              <TradeExport range={range} symbol={symbol} />
             </Box>
           }
         />
