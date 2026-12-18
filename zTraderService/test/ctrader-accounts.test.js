@@ -230,11 +230,39 @@ test('tokens sealed under another API_KEY: blocked, with the account still named
 
 test('the selection cannot be read from the database: blocked, and the driver message stays out of what the app shows', async () => {
     const h = identityOf({ failRead: new Error('connect ECONNREFUSED db.internal.example:27017') });
+    h.svc.retryDelaysMs = [0, 0];
     await h.svc.ready();
     assert.match(h.svc.blocked, /could not be read from the database/);
+    assert.equal(
+        h.lines.filter((l) => l.startsWith('warn') && /trying again/.test(l)).length,
+        2,
+        'asked three times before giving up',
+    );
     assert.ok(!h.svc.blocked.includes('db.internal.example'), 'the host of the database is in the log only');
     assert.ok(h.lines.some((l) => l.includes('db.internal.example')));
     assert.equal(h.svc.scope, 'unresolved');
+});
+
+test('a database that answers late at start-up: read again, and the account of the environment signs in as before', async () => {
+    const h = identityOf({});
+    let calls = 0;
+    const real = h.svc.selection.findById;
+    h.svc.selection.findById = (...a) => {
+        calls++;
+        if (calls < 3) return { lean: () => ({ exec: async () => Promise.reject(new Error('not connected yet')) }) };
+        return real(...a);
+    };
+    h.svc.retryDelaysMs = [0, 0, 0];
+    await h.svc.ready();
+    assert.equal(calls, 3);
+    assert.equal(h.svc.blocked, null, 'not blocked: the environment account signs in');
+    assert.equal(h.svc.saved, null);
+    assert.equal(h.svc.scope, null);
+    // the defaults wait about half a minute in all before giving up
+    assert.equal(
+        new h.svc.constructor(h.svc.config, {}, {}).retryDelaysMs.reduce((a, b) => a + b, 0),
+        32_000,
+    );
 });
 
 test('a renewed pair goes onto the record sealed: the stored values open to the new tokens and hold no plain text', async () => {

@@ -184,9 +184,32 @@ export class CtraderIdentityService implements OnModuleInit {
         return this.key;
     }
 
+    /**
+     * Waits between reads of the selection when the database does not answer at start-up. The
+     * environment account signed in without the database before this class existed: a database
+     * that is a few seconds late must not keep it signed out until someone restarts the service.
+     */
+    retryDelaysMs: readonly number[] = [2_000, 5_000, 10_000, 15_000];
+
+    /** the selection, read again while the database does not answer; throws after the last try */
+    private async readSelection() {
+        for (let i = 0; ; i++) {
+            try {
+                return await this.selection.findById(SELECTION_ID).lean().exec();
+            } catch (e) {
+                const wait = this.retryDelaysMs[i];
+                if (wait === undefined) throw e;
+                this.logger.warn(
+                    `could not read the cTrader account selection (${errorMessage(e)}), trying again in ${wait / 1000} s`,
+                );
+                await new Promise((r) => setTimeout(r, wait));
+            }
+        }
+    }
+
     private async resolve(): Promise<void> {
         try {
-            const sel = await this.selection.findById(SELECTION_ID).lean().exec();
+            const sel = await this.readSelection();
             if (!sel?.account) return; // the environment, as before: nothing is logged
             const doc = await this.accounts
                 .findById(sel.account)

@@ -1992,3 +1992,54 @@ Not committed and not pushed.
 cTrader accounts chosen in the Settings page, and an export of the full data of the trade log's
 filter. Tag `before-ctrader-accounts-2026-12-18` marks the state before it; nothing of it is in
 this tree yet.
+
+## 34. Update of 18 Dec 2026 (13:06): cTrader accounts in Settings, the trade log export, and read-only data keys
+
+Built by a separate agent in a separate worktree (branch `feat/ctrader-accounts`, cut from the tag
+`before-ctrader-accounts-2026-12-18`, which marks the state before it), then reviewed, rebased onto
+main and checked again here.
+
+**cTrader accounts saved in the app.** Asked: enter a real cTrader account on the Settings page,
+switch back to the demo of the environment, or add another demo; one account at a time; the
+environment stays as it is for now. Built: a "cTrader account" tab on the Settings page. The account
+of the environment comes first; accounts saved by an admin follow, each with a label, DEMO or LIVE,
+the account id, and optionally its own tokens (with none it signs in with the server's). Tokens are
+stored encrypted (AES-256-GCM, key derived from API_KEY) and never leave the server. Selecting an
+account is refused while the loop or the Actor's loop runs, or the account in use has a waiting
+order or a bot position. A LIVE account needs the word LIVE typed. Every attempt is audited.
+- **A change takes effect after a restart of the service**: it signs the service out at once, and the
+  loop stays off until it is started. Chosen because about forty structures in memory belong to one
+  account (the broker's symbol ids among them); one left over after a switch inside a running
+  process could send an order for the wrong symbol.
+- Ledger rows, order records, the saved loop state and the day's trade memory are kept per account.
+  With nothing selected the service behaves as before: same keys, same token file, same logs.
+- **Added here after review:** at start-up the selection is read again for about half a minute when
+  the database does not answer, before the sign-in is blocked. Without it a database a few seconds
+  late would have kept even the environment account signed out until a restart.
+- Open for the owner: `CTRADER_ALLOW_LIVE` is not required for a LIVE account saved in the app (the
+  gate is admin, typed LIVE, audit, restart); risk settings are shared by all accounts; replacing
+  API_KEY makes saved tokens unreadable (they must be entered again).
+
+**Export of the trade log.** Asked: export the full data of the selected filter. Built: an Export
+button in the toolbar of Trade log (all): every trade of the selected days and symbols, not the page
+on screen. Full data (JSON): the filter, the figures, and for each trade why it was opened, every
+trade review, what closed it, the first stop and the result in R; the cancelled orders with why.
+Spreadsheet (CSV): one row a trade. At most 5,000 trades, and the export says when it was cut. The
+broker's raw payload, account ids and secret-looking settings are never exported (one function,
+`exportSafe()`, decides).
+
+**Read-only data keys and the pull tool.** Asked: a safe way for the local machine to read the
+server's data for backtests, with a key designed for it. Built: data keys, made by an admin under
+Settings, Data access keys. A key is shown once, stored as a SHA-256, expires (90 days by default)
+and can be revoked. It reads `/api/research` only (the trade log export, the reasons and reviews of
+orders, the cancelled orders, the "why no trade" tally, the round archive); on any other route it is
+refused, and the refusal is logged without the key. HTTPS only behind a proxy, 60 requests a minute
+per key, one audit row per use. `tools/research/pull_server.py` reads the server address and the
+key from `.local/server-url` and `.local/data-key` (mode 600) and pulls the data into
+`.local/server-data/<date>/` with a manifest.
+
+**Checked** on the rebased tree, in a copy: build, typecheck, eslint (0 errors, the 190 warnings as
+before), `test:instruments` (396 + 19 + 8 + 4, none failed), `test:e2e` (227 of 227), the pull tool
+against a stub server (7 of 7), the account tests with the retry (24 unit, 26 e2e); web `tsc -b`,
+eslint, vitest (43 files, 264 tests), `vite build`. **Not checked:** a real sign-in, token renewal
+or restart with a saved account; the tool against the real server; the pages in a browser.
