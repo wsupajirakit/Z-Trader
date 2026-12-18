@@ -605,7 +605,7 @@ export function TradeLog() {
                   })}
                 </Box>
               ) : null}
-              <TradeExport range={range} symbol={symbol} />
+              <TradeExport range={range} days={days} symbol={symbol} />
             </Box>
           }
         />

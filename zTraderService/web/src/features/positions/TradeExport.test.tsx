@@ -6,6 +6,7 @@ import { baseRoutes } from '../../test/fixtures';
 import { json, stubFetch } from '../../test/fetchStub';
 import { renderCard } from '../../test/renderWithProviders';
 import { TradeExport } from './TradeExport';
+import { exportName } from './tradeExportName';
 import { TradeLog } from './TradeLog';
 
 // the browser's own "save" is not part of the page: what is handed to it is what is checked
@@ -41,22 +42,28 @@ async function pick(item: RegExp) {
 }
 
 describe('the Export button of the trade log', () => {
-  it('asks for the whole of the selected filter (days and symbols) and saves the file under the name of that filter', async () => {
+  it('asks for the whole of the selected filter (days and symbols) and saves the file under the days as they were picked', async () => {
     const calls = stubFetch({
       ...baseRoutes(),
+      // the server names its answer by UTC days: for a viewer at UTC+7 the first one is the day before
       [EXPORT]: () =>
         file(
           '{"trades":[]}',
           'application/json',
-          'ztrader-trades_2026-12-01_2026-12-07_EURUSD+XAUUSD.json',
+          'ztrader-trades_2026-11-30_2026-12-07_EURUSD+XAUUSD.json',
           254,
         ),
     });
-    const from = Date.parse('2026-12-01T00:00:00.000Z');
-    const to = Date.parse('2026-12-08T00:00:00.000Z');
+    // 1 to 7 December as a viewer at UTC+7 picks them: from local midnight to local midnight
+    const from = Date.parse('2026-12-01T00:00:00.000+07:00');
+    const to = Date.parse('2026-12-08T00:00:00.000+07:00');
     // a viewer reads the trade log, so a viewer may export it
     renderCard(
-      <TradeExport range={{ from, to }} symbol="EURUSD,XAUUSD" />,
+      <TradeExport
+        range={{ from, to }}
+        days={{ from: '2026-12-01', to: '2026-12-07' }}
+        symbol="EURUSD,XAUUSD"
+      />,
       'viewer',
     );
     await pick(/Full data \(JSON\)/);
@@ -86,6 +93,22 @@ describe('the Export button of the trade log', () => {
     ).toBeVisible();
   });
 
+  it('the file name follows the days and the instruments of the filter', () => {
+    expect(exportName({ from: '', to: '' }, '')).toBe(
+      'ztrader-trades_all-days_all-symbols',
+    );
+    expect(exportName({ from: '2026-12-01', to: '' }, 'XAUUSD')).toBe(
+      'ztrader-trades_2026-12-01_now_XAUUSD',
+    );
+    expect(exportName({ from: '', to: '2026-12-07' }, 'XAUUSD,EURUSD')).toBe(
+      'ztrader-trades_start_2026-12-07_EURUSD+XAUUSD',
+    );
+    // a name the ledger holds for a symbol without a profile: nothing that could leave the folder
+    expect(exportName({ from: '', to: '' }, '#3,../x')).toBe(
+      'ztrader-trades_all-days_3+..x',
+    );
+  });
+
   it('with no filter it asks for everything, and the spreadsheet form is CSV', async () => {
     const calls = stubFetch({
       ...baseRoutes(),
@@ -97,7 +120,10 @@ describe('the Export button of the trade log', () => {
           1,
         ),
     });
-    renderCard(<TradeExport range={{}} symbol="" />, 'viewer');
+    renderCard(
+      <TradeExport range={{}} days={{ from: '', to: '' }} symbol="" />,
+      'viewer',
+    );
     await pick(/Spreadsheet \(CSV\)/);
     await waitFor(() => {
       expect(saved).toHaveBeenCalledTimes(1);
@@ -126,7 +152,10 @@ describe('the Export button of the trade log', () => {
           true,
         ),
     });
-    renderCard(<TradeExport range={{}} symbol="" />, 'viewer');
+    renderCard(
+      <TradeExport range={{}} days={{ from: '', to: '' }} symbol="" />,
+      'viewer',
+    );
     await pick(/Full data \(JSON\)/);
     expect(
       await screen.findByText(
@@ -144,7 +173,10 @@ describe('the Export button of the trade log', () => {
           500,
         ),
     });
-    renderCard(<TradeExport range={{}} symbol="" />, 'viewer');
+    renderCard(
+      <TradeExport range={{}} days={{ from: '', to: '' }} symbol="" />,
+      'viewer',
+    );
     await pick(/Full data \(JSON\)/);
     expect(
       await screen.findByText(

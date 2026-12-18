@@ -8,6 +8,7 @@ import { describeError } from '../../api/client';
 import { dashboardApi } from '../../api/dashboard';
 import { useNotify } from '../../components/dialogs/context';
 import { saveFile } from '../../lib/saveFile';
+import { exportName } from './tradeExportName';
 
 type Format = 'json' | 'csv';
 
@@ -19,10 +20,13 @@ type Format = 'json' | 'csv';
  */
 export function TradeExport({
   range,
+  days,
   symbol,
 }: {
   /** the opening days of the filter as times (ms); a side left out is open */
   range: { from?: number; to?: number };
+  /** the same days as they were picked (`YYYY-MM-DD`, '' = open): the file is named after them */
+  days: { from: string; to: string };
   /** the instruments picked, comma separated; '' = every instrument */
   symbol: string;
 }) {
@@ -39,7 +43,7 @@ export function TradeExport({
         ...(range.to ? { to: range.to } : {}),
         ...(symbol ? { symbol } : {}),
       });
-      const name = file.filename ?? `ztrader-trades.${format}`;
+      const name = `${exportName(days, symbol)}.${format}`;
       saveFile(file.blob, name);
       const rows = file.headers.get('x-export-rows');
       const cut = file.headers.get('x-export-truncated') === 'true';
