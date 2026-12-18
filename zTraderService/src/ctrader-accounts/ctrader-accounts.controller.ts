@@ -11,6 +11,7 @@ import {
     ActivateCtraderAccountDto,
     CreateCtraderAccountDto,
     CtraderAccountIdParam,
+    CtraderTestTargetParam,
     UpdateCtraderAccountDto,
 } from './dto/ctrader-accounts.dto';
 
@@ -91,6 +92,35 @@ export class CtraderAccountsController {
         return this.act(s, req, 'ctrader_account.remove', before?.label ?? id, before ?? { label: id }, () =>
             this.accounts.remove(id),
         );
+    }
+
+    /**
+     * "Test connection": signs in as the account on a socket of its own, reads and closes. It
+     * changes nothing, so an operator may press it. `:id` = "environment" or a saved account.
+     */
+    @Post(':id/test')
+    @HttpCode(200)
+    @RequireRole('operator')
+    async test(@CurrentSession() s: SessionPrincipal, @Req() req: Request, @Param() { id }: CtraderTestTargetParam) {
+        const base = { actor: s.user, action: 'ctrader_account.test', ip: clientIp(req) };
+        try {
+            const result = await this.accounts.test(id);
+            // the result only: which step failed and the code, never what was sent
+            await this.audit.record({
+                ...base,
+                target: result.account.label,
+                success: result.ok,
+                detail: {
+                    mode: result.account.mode,
+                    ok: result.ok,
+                    ...(result.error ? { failedAt: result.error.step, code: result.error.code } : {}),
+                },
+            });
+            return result;
+        } catch (e) {
+            await this.audit.record({ ...base, target: id, success: false, detail: { error: errorMessage(e) } });
+            throw toHttpError(e, this.logger, 'ctrader_account.test');
+        }
     }
 
     /** selects the account the service signs in with; a LIVE account needs `confirm: "LIVE"` */

@@ -159,6 +159,16 @@ export class CtraderIdentityService implements OnModuleInit {
         return { available: !!id && !!secret, clientIdLast4: id.length >= 8 ? id.slice(-4) : null };
     }
 
+    /**
+     * The server's own application, for a sign-in made on the server (never for an answer of the
+     * API). null = APP_ID or APP_SECRET is not set.
+     */
+    serverApplicationCredentials(): OpenApiApplication | null {
+        const clientId = String(this.config.get<string>('APP_ID') ?? '').trim();
+        const clientSecret = String(this.config.get<string>('APP_SECRET') ?? '').trim();
+        return clientId && clientSecret ? { clientId, clientSecret } : null;
+    }
+
     /** true when `clientId` is the client id of the server's own application */
     isServerApplication(clientId: string): boolean {
         const id = String(this.config.get<string>('APP_ID') ?? '').trim();

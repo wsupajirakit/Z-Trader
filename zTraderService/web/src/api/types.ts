@@ -1338,3 +1338,27 @@ export interface DataKey {
 export interface CreatedDataKey extends DataKey {
   key: string;
 }
+
+/** one step of "Test connection": done, failed here, or not run (null) */
+export interface CtraderTestStep {
+  name: 'connect' | 'application' | 'token' | 'account' | 'trader';
+  ok: boolean | null;
+  ms: number | null;
+  detail: string | null;
+}
+
+/** the answer of "Test connection": no token, no secret, the account id by its last four digits */
+export interface CtraderTestResult {
+  ok: boolean;
+  account: { label: string; mode: string; accountId: string | null };
+  steps: CtraderTestStep[];
+  trader?: {
+    balance: number | null;
+    currency: string | null;
+    leverage: number | null;
+    broker: string | null;
+    live: boolean | null;
+  };
+  error?: { code: string; step: string; message: string; steps: string[] };
+  testedAt: string;
+}

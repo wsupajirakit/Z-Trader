@@ -5,6 +5,7 @@ import type {
   CtraderActivateResult,
   CtraderFollowUp,
   CtraderSavedAccount,
+  CtraderTestResult,
   SaveCtraderAccountRequest,
   UpdateCtraderAccountRequest,
 } from './types';
@@ -20,6 +21,8 @@ export const ctraderAccountsApi = {
   update: (id: string, body: UpdateCtraderAccountRequest) =>
     api.patch<CtraderSavedAccount & CtraderFollowUp>(one(id), body),
   remove: (id: string) => api.delete<{ removed: true; label: string }>(one(id)),
+  /** "Test connection": `id` = "environment" or a saved account; it changes nothing */
+  test: (id: string) => api.post<CtraderTestResult>(`${one(id)}/test`, {}),
   activate: (body: ActivateCtraderAccountRequest) =>
     api.post<CtraderActivateResult>(`${base}/activate`, body),
 };

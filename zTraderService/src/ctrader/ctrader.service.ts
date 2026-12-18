@@ -194,6 +194,24 @@ export class CtraderService implements OnModuleInit, OnModuleDestroy {
     }
 
     /**
+     * Where a test of an account of `mode` connects: the cTrader endpoint of that mode and no
+     * other. A test run alone may point it at a local stub (CTRADER_HOST), and must: null = nowhere.
+     */
+    public endpointFor(mode: string): { host: string; port: number; scheme: 'ws' | 'wss'; local: boolean } | null {
+        const test = this.configService.get<string>('NODE_ENV') === 'test';
+        const override = this.configService.get<string>('CTRADER_HOST');
+        if (test && !override) return null;
+        const host = test ? override! : mode === 'LIVE' ? 'live.ctraderapi.com' : 'demo.ctraderapi.com';
+        const local = host === '127.0.0.1' || host === 'localhost';
+        return {
+            host,
+            port: this.configService.get<number>('CTRADER_PORT', 5035),
+            scheme: local ? 'ws' : 'wss',
+            local,
+        };
+    }
+
+    /**
      * Where this process connects. The account of the environment: as before (CTRADER_HOST only
      * overrides the endpoint; tests point it at a closed local port). An account saved in the app
      * goes to the endpoint of its own mode and to no other: nothing typed in the app can send the

@@ -27,8 +27,19 @@ const START_STEP = 'Bot page: press Start. The loop stays off until you do.';
 const q = (label: string) => `"${label}"`;
 
 /** an HTTP refusal that carries its steps: `{ statusCode, error, message, steps, ...extra }` */
-export function refusal(status: 400 | 404 | 409, g: Guidance, extra: Record<string, unknown> = {}): HttpException {
-    const error = status === 400 ? 'Bad Request' : status === 404 ? 'Not Found' : 'Conflict';
+export function refusal(
+    status: 400 | 404 | 409 | 429,
+    g: Guidance,
+    extra: Record<string, unknown> = {},
+): HttpException {
+    const error =
+        status === 400
+            ? 'Bad Request'
+            : status === 404
+              ? 'Not Found'
+              : status === 429
+                ? 'Too Many Requests'
+                : 'Conflict';
     return new HttpException({ statusCode: status, error, message: g.message, steps: g.steps, ...extra }, status);
 }
 
@@ -407,5 +418,195 @@ export const blockedGuide = {
             RESTART_STEP,
             `${PANEL}: check which account says "in use".`,
         ],
+    }),
+};
+
+// ---------------- "Test connection" ----------------
+
+export interface ProbeContext {
+    label: string;
+    mode: string;
+    /** true = the account of the environment */
+    environment: boolean;
+    /** true = its own Open API application; false = the server's (APP_ID / APP_SECRET) */
+    ownApplication: boolean;
+    /** true = its own tokens; false = the server's */
+    ownTokens: boolean;
+    /** how many accounts the token grants, when that was read */
+    granted?: number;
+    /** the broker's own words about its error, when it gave any */
+    description?: string | null;
+}
+
+/** an error of the broker (or of the test itself) in words; unknown codes are named as they came */
+const PROBE_WORDS: Record<string, string> = {
+    CH_CLIENT_AUTH_FAILURE:
+        'cTrader did not accept the application: the client id or the client secret is wrong, or the application is not active',
+    CH_OA_CLIENT_NOT_FOUND: 'cTrader does not know this client id',
+    CH_CLIENT_NOT_AUTHENTICATED: 'cTrader did not accept the application',
+    CH_ACCESS_TOKEN_INVALID: 'the access token is expired or was revoked: renew it',
+    OA_AUTH_TOKEN_EXPIRED: 'the access token is expired: renew it',
+    CH_CTID_TRADER_ACCOUNT_NOT_FOUND: 'cTrader has no trading account with this account id here',
+    ACCOUNT_NOT_AUTHORIZED: 'cTrader did not sign in to the account',
+    CH_SERVER_NOT_REACHABLE: "the broker's trading service does not answer right now",
+    REQUEST_FREQUENCY_EXCEEDED: 'cTrader was asked too often: wait a minute',
+    BLOCKED_PAYLOAD_TYPE: 'cTrader was asked too often: wait a minute',
+};
+
+const applicationSteps = (c: ProbeContext): string[] =>
+    c.ownApplication
+        ? [
+              'cTrader Open API: open the application and compare its Client ID and Secret; check that the application is active.',
+              `${PANEL}: press "Change" on ${q(c.label)}, choose "Enter my own" and enter the Client id and Client secret again. Press "Save changes".`,
+              'Press "Test connection" again.',
+          ]
+        : [
+              'cTrader Open API: open the application and compare its Client ID and Secret with APP_ID and APP_SECRET of the service; check that the application is active.',
+              'Correct APP_ID / APP_SECRET in the environment of the service (Coolify: the service, Environment variables).',
+              RESTART_STEP,
+              'Press "Test connection" again.',
+          ];
+
+const tokenSteps = (c: ProbeContext): string[] =>
+    c.ownTokens
+        ? [
+              'This test never renews a token: a renewal replaces the saved pair.',
+              'If this is the account in use, the service renews its token by itself at its next sign-in. If it keeps failing, the refresh token is dead as well.',
+              'Then create a new access token and refresh token (cTrader Open API: the application, its tokens).',
+              `${PANEL}: press "Change" on ${q(c.label)}, enter both tokens, press "Save changes".`,
+              'Press "Test connection" again.',
+          ]
+        : [
+              'This test never renews a token: a renewal replaces the saved pair.',
+              "These are the server's tokens. The service renews them by itself when a sign-in is rejected; the System log says when it could not.",
+              'If the renewal keeps failing: create a new pair (cTrader Open API: the application, its tokens), set ACCESS_TOKEN and REFRESH_TOKEN in the environment of the service, and restart it.',
+              'Press "Test connection" again.',
+          ];
+
+/** what a failed test says, and what to do about it */
+export function probeGuide(code: string, c: ProbeContext): Guidance {
+    const mode = c.mode === 'LIVE' ? 'LIVE' : 'DEMO';
+    const other = mode === 'LIVE' ? 'DEMO' : 'LIVE';
+    switch (code) {
+        case 'NO_ACCOUNT_ID':
+            return {
+                message: 'no account id is set for this account',
+                steps: [
+                    `Set ${mode === 'LIVE' ? 'LIVE_ACCOUNT_ID' : 'DEMO_ACCOUNT_ID'} in the environment of the service (Coolify: the service, Environment variables).`,
+                    RESTART_STEP,
+                    'Press "Test connection" again.',
+                ],
+            };
+        case 'NO_APPLICATION':
+            return {
+                message: c.ownApplication
+                    ? 'the application saved with this account cannot be read'
+                    : 'the server has no application of its own (APP_ID / APP_SECRET are not set)',
+                steps: applicationSteps(c),
+            };
+        case 'NO_TOKEN':
+            return {
+                message: c.ownTokens
+                    ? 'the tokens saved with this account cannot be read, or there is none'
+                    : 'the server has no access token (ACCESS_TOKEN is not set)',
+                steps: c.ownTokens
+                    ? [
+                          `${PANEL}: press "Change" on ${q(c.label)} and enter its access token and refresh token. Press "Save changes".`,
+                          'Press "Test connection" again.',
+                      ]
+                    : [
+                          'Set ACCESS_TOKEN and REFRESH_TOKEN in the environment of the service (Coolify: the service, Environment variables).',
+                          RESTART_STEP,
+                          'Press "Test connection" again.',
+                      ],
+            };
+        case 'HOST_NOT_ALLOWED':
+            return {
+                message: `the test may only connect to the cTrader endpoint of a ${mode} account`,
+                steps: [
+                    'Nothing was sent. On a server this does not happen: the endpoint is chosen by the mode of the account.',
+                    'In a test run, point CTRADER_HOST at a local stub.',
+                ],
+            };
+        case 'CONNECT_FAILED':
+        case 'CLOSED':
+            return {
+                message:
+                    code === 'CLOSED'
+                        ? 'cTrader closed the connection before it answered'
+                        : `the cTrader endpoint for ${mode} accounts could not be reached`,
+                steps: [
+                    'Check that the server has internet access and may open outgoing connections to cTrader (port 5035).',
+                    'Wait a minute and press "Test connection" again: cTrader is closed for maintenance now and then.',
+                ],
+            };
+        case 'TIMEOUT':
+            return {
+                message: 'cTrader did not answer in time',
+                steps: [
+                    'Wait a minute and press "Test connection" again.',
+                    'If it keeps happening: check the connection of the server to cTrader, and the status page of the broker.',
+                ],
+            };
+        case 'CH_CLIENT_AUTH_FAILURE':
+        case 'CH_OA_CLIENT_NOT_FOUND':
+        case 'CH_CLIENT_NOT_AUTHENTICATED':
+            return { message: PROBE_WORDS[code], steps: applicationSteps(c) };
+        case 'CH_ACCESS_TOKEN_INVALID':
+        case 'OA_AUTH_TOKEN_EXPIRED':
+            return { message: PROBE_WORDS[code], steps: tokenSteps(c) };
+        case 'ACCOUNT_NOT_GRANTED':
+            return {
+                message:
+                    `the access token does not grant this account: it grants ${c.granted ?? 0} ` +
+                    `account${c.granted === 1 ? '' : 's'}, and this one is not among them`,
+                steps: c.environment
+                    ? [
+                          `Check the account id: ${mode === 'LIVE' ? 'LIVE_ACCOUNT_ID' : 'DEMO_ACCOUNT_ID'} must be the cTrader id of the trading account (ctidTraderAccountId), not its login number.`,
+                          'Or create the tokens again while signed in to the cTrader ID that owns the account, and tick this account when granting access.',
+                          'Set the corrected value in the environment of the service and restart it, then press "Test connection" again.',
+                      ]
+                    : [
+                          'Check the account id of the record: it must be the cTrader id of the trading account (ctidTraderAccountId), not its login number. A wrong id means: press "Remove" on it and "Add account" with the right one.',
+                          c.ownTokens
+                              ? `Or the tokens belong to another cTrader login: create them while signed in to the cTrader ID that owns the account, tick this account when granting access, then press "Change" on ${q(c.label)} and enter them.`
+                              : `Or the server's tokens belong to another cTrader login than this account: press "Change" on ${q(c.label)} and enter tokens of its own.`,
+                          'Press "Test connection" again.',
+                      ],
+            };
+        case 'WRONG_MODE':
+            return {
+                message: `cTrader says this account is ${other}, but it is saved as ${mode}`,
+                steps: c.environment
+                    ? [
+                          `Set CTRADER_ACCOUNT_MODE=${other} (and ${other === 'LIVE' ? 'LIVE_ACCOUNT_ID, with CTRADER_ALLOW_LIVE=true' : 'DEMO_ACCOUNT_ID'}) in the environment of the service, or put the id of a ${mode} account there.`,
+                          RESTART_STEP,
+                          'Press "Test connection" again.',
+                      ]
+                    : [
+                          `The mode of a saved account cannot be changed: ${PANEL}, press "Remove" on ${q(c.label)}.`,
+                          `Press "Add account" and save it again as ${other}.`,
+                          'Press "Test connection" on the new one.',
+                      ],
+            };
+        default:
+            return {
+                message: PROBE_WORDS[code] ?? `cTrader answered ${code}${c.description ? `: ${c.description}` : ''}`,
+                steps: [
+                    'Wait a minute and press "Test connection" again.',
+                    'If it stays: copy this result and compare the code with the cTrader Open API documentation (error codes).',
+                ],
+            };
+    }
+}
+
+export const probeRefusal = {
+    busy: (label: string): Guidance => ({
+        message: `A test of ${q(label)} is running already`,
+        steps: ['Wait for its result (at most half a minute), then press "Test connection" again.'],
+    }),
+    tooOften: (label: string, waitSec: number): Guidance => ({
+        message: `${q(label)} was tested six times in the last minute`,
+        steps: [`Wait ${waitSec} seconds, then press "Test connection" again.`],
     }),
 };

@@ -489,6 +489,16 @@ export class CtraderTokenService implements OnModuleInit, OnModuleDestroy {
     }
 
     /**
+     * The access token of the server's own chain (the store file, else ACCESS_TOKEN), whichever
+     * account runs, read without choosing or changing anything. For "Test connection" of an account
+     * that signs in with the server's tokens. '' = none.
+     */
+    serverAccessToken(): string {
+        if (!this.identity?.ownTokens) return this.current().accessToken;
+        return this.readStore(true)?.accessToken || trimmed(this.config.get('ACCESS_TOKEN'));
+    }
+
+    /**
      * True when `token` is one of the server's own tokens (ACCESS_TOKEN / REFRESH_TOKEN, or the pair
      * in the store file), whichever account runs. Asked before tokens are saved with an account in
      * the app: one token chain kept in two places breaks at its first renewal, which rotates it.

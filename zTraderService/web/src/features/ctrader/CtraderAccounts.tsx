@@ -33,6 +33,10 @@ import { useAction } from '../../data/useAction';
 import { dateTime } from '../../lib/format';
 import { useCan } from '../auth/session';
 import { guardAccountForm, guidanceOf, type Guidance } from './accountGuard';
+import {
+  ConnectionTestDialog,
+  type ConnectionTestState,
+} from './ConnectionTest';
 
 const ENVIRONMENT = 'environment';
 const INVALIDATE = [
@@ -513,6 +517,24 @@ export function CtraderAccounts() {
     n: number;
   } | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
+  const [testing, setTesting] = useState<ConnectionTestState | null>(null);
+  /** "Test connection": the window opens at once and shows the result, or why the test did not run */
+  const test = async (row: Row) => {
+    setTesting({ phase: 'running', label: row.label });
+    try {
+      const result = await ctraderAccountsApi.test(row.key);
+      setTesting({ phase: 'done', label: row.label, result });
+    } catch (e) {
+      setTesting({
+        phase: 'refused',
+        label: row.label,
+        refused: refusedBy(e) ?? {
+          message: e instanceof Error ? e.message : 'The server did not answer',
+          steps: [],
+        },
+      });
+    }
+  };
   /** a refusal of a selection or a removal: shown in a window with its steps, not in a toast that goes */
   const explain = async (title: string, e: unknown): Promise<boolean> => {
     const refused = refusedBy(e);
@@ -787,63 +809,74 @@ export function CtraderAccounts() {
               <td>{tokensText(row.saved)}</td>
               <td>{applicationText(row.saved, view.serverApplication)}</td>
               <td>
-                {canChange ? (
-                  <Box
-                    sx={{ display: 'flex', gap: 1, justifyContent: 'flex-end' }}
+                <Box
+                  sx={{ display: 'flex', gap: 1, justifyContent: 'flex-end' }}
+                >
+                  <Button
+                    size="small"
+                    color="inherit"
+                    disabled={testing?.phase === 'running'}
+                    onClick={() => void test(row)}
+                    aria-label={`Test connection of ${row.label}`}
                   >
-                    {row.selected ? null : (
-                      <Button
-                        size="small"
-                        variant="outlined"
-                        disabled={
-                          select.isPending ||
-                          (row.saved !== null && !row.saved.readable)
-                        }
-                        onClick={() => void use(row)}
-                        aria-label={`Use ${row.label}`}
-                      >
-                        Use this account
-                      </Button>
-                    )}
-                    {row.saved ? (
-                      <>
+                    Test connection
+                  </Button>
+                  {canChange ? (
+                    <>
+                      {row.selected ? null : (
                         <Button
                           size="small"
-                          color="inherit"
-                          onClick={() => {
-                            setDialog((d) => ({
-                              editing: row.saved,
-                              n: (d?.n ?? 0) + 1,
-                            }));
-                          }}
-                          aria-label={`Change ${row.label}`}
-                        >
-                          Change
-                        </Button>
-                        <Button
-                          size="small"
-                          color="error"
+                          variant="outlined"
                           disabled={
-                            row.selected || row.running || remove.isPending
+                            select.isPending ||
+                            (row.saved !== null && !row.saved.readable)
                           }
-                          onClick={async () => {
-                            const ok = await dialogs.confirm({
-                              title: `Remove "${row.label}"`,
-                              message:
-                                'The account and its saved tokens are removed from the app. Its trades stay in the trade log.',
-                              confirmLabel: 'Remove',
-                              tone: 'danger',
-                            });
-                            if (ok) remove.mutate({ row });
-                          }}
-                          aria-label={`Remove ${row.label}`}
+                          onClick={() => void use(row)}
+                          aria-label={`Use ${row.label}`}
                         >
-                          Remove
+                          Use this account
                         </Button>
-                      </>
-                    ) : null}
-                  </Box>
-                ) : null}
+                      )}
+                      {row.saved ? (
+                        <>
+                          <Button
+                            size="small"
+                            color="inherit"
+                            onClick={() => {
+                              setDialog((d) => ({
+                                editing: row.saved,
+                                n: (d?.n ?? 0) + 1,
+                              }));
+                            }}
+                            aria-label={`Change ${row.label}`}
+                          >
+                            Change
+                          </Button>
+                          <Button
+                            size="small"
+                            color="error"
+                            disabled={
+                              row.selected || row.running || remove.isPending
+                            }
+                            onClick={async () => {
+                              const ok = await dialogs.confirm({
+                                title: `Remove "${row.label}"`,
+                                message:
+                                  'The account and its saved tokens are removed from the app. Its trades stay in the trade log.',
+                                confirmLabel: 'Remove',
+                                tone: 'danger',
+                              });
+                              if (ok) remove.mutate({ row });
+                            }}
+                            aria-label={`Remove ${row.label}`}
+                          >
+                            Remove
+                          </Button>
+                        </>
+                      ) : null}
+                    </>
+                  ) : null}
+                </Box>
               </td>
             </tr>
           ))}
@@ -878,6 +911,14 @@ export function CtraderAccounts() {
           when the service is restarted.
         </Box>
       </Box>
+      {testing ? (
+        <ConnectionTestDialog
+          state={testing}
+          onClose={() => {
+            setTesting(null);
+          }}
+        />
+      ) : null}
       {dialog ? (
         <AccountDialog
           key={dialog.n}

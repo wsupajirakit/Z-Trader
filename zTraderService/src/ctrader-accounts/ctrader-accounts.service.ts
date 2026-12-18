@@ -4,7 +4,16 @@ import { Model, Types } from 'mongoose';
 import { ACTOR_NOT_CONFIGURED, ActorBridgeService } from '../actor-bridge/actor-bridge.service';
 import { demoContext } from '../common/demo/demo-context';
 import { errorMessage } from '../common/utils/errors';
-import { guide, next, refusal, stepsLine } from '../ctrader/account-guidance';
+import {
+    guide,
+    next,
+    probeGuide,
+    probeRefusal,
+    refusal,
+    stepsLine,
+    type ProbeContext,
+} from '../ctrader/account-guidance';
+import { PROBE_STEPS, runProbe, type ProbeStep, type ProbeTarget, type ProbeTrader } from '../ctrader/ctrader-probe';
 import { CtraderIdentityService, type SealedField } from '../ctrader/ctrader-identity.service';
 import { CtraderTokenService } from '../ctrader/ctrader-token.service';
 import { CtraderService, ENVIRONMENT_ACCOUNT_LABEL, type CtraderAccountStatus } from '../ctrader/ctrader.service';
@@ -113,6 +122,20 @@ type Num = number | { toString(): string } | null | undefined;
 const num = (v: Num) => (typeof v === 'number' ? v : Number(v?.toString?.() ?? v ?? 0));
 
 const SEALED = '+accessTokenSealed +refreshTokenSealed +clientIdSealed +clientSecretSealed';
+
+/** the result of "Test connection": what was tried, what came back, and what to do when it failed */
+export interface ConnectionTestResult {
+    ok: boolean;
+    /** the account id by its last four digits only */
+    account: { label: string; mode: string; accountId: string | null };
+    steps: ProbeStep[];
+    trader?: ProbeTrader;
+    error?: { code: string; step: string; message: string; steps: string[] };
+    testedAt: string;
+}
+
+/** tests of one account in a minute */
+export const TEST_RATE_PER_MIN = 6;
 
 /** what is left to do after a change that worked, in order; empty = nothing */
 export interface FollowUp {
@@ -486,6 +509,123 @@ export class CtraderAccountsService implements OnApplicationBootstrap {
         };
     }
 
+    // ---------------- "Test connection" ----------------
+
+    private readonly testing = new Set<string>();
+    private readonly tested = new Map<string, number[]>();
+    /** the clock and the waits of a test, replaced by the tests */
+    now: () => number = Date.now;
+    testTimeouts: { stepTimeoutMs?: number; totalTimeoutMs?: number } = {};
+
+    /**
+     * Signs in to cTrader as the account on a socket of its own, reads, and closes (ctrader-probe.ts).
+     * Nothing is changed and no token is renewed. One test of an account at a time, six in a minute.
+     * The result carries no token, no secret, and the account id by its last four digits only.
+     */
+    async test(target: string): Promise<ConnectionTestResult> {
+        const env = this.identity.environment();
+        let label = ENVIRONMENT_ACCOUNT_LABEL;
+        let mode: CtraderMode = env.mode;
+        let accountId: number | null = env.accountId;
+        let doc: SealedDoc | null = null;
+        if (target !== ENVIRONMENT_TARGET) {
+            doc = await this.accounts.findById(target).select(SEALED).lean().exec();
+            if (!doc) throw refusal(404, guide.notFound());
+            label = doc.label;
+            mode = doc.mode;
+            accountId = doc.accountId;
+        }
+        const ctx: ProbeContext = {
+            label,
+            mode,
+            environment: !doc,
+            ownApplication: !!doc && applicationOf(doc) === 'own',
+            ownTokens: !!doc && doc.tokens === 'own',
+        };
+        if (this.testing.has(target)) throw refusal(409, probeRefusal.busy(label));
+        const now = this.now();
+        const recent = (this.tested.get(target) ?? []).filter((t) => now - t < 60_000);
+        if (recent.length >= TEST_RATE_PER_MIN) {
+            const wait = Math.max(1, Math.ceil((recent[0] + 60_000 - now) / 1000));
+            throw refusal(429, probeRefusal.tooOften(label, wait), { retryAfterSec: wait });
+        }
+        this.tested.set(target, [...recent, now]);
+
+        const shown = { label, mode, accountId: accountId ? maskedId(accountId) : null };
+        const failed = (code: string, step: string, extra: Partial<ProbeContext> = {}, steps?: ProbeStep[]) => {
+            const g = probeGuide(code, { ...ctx, ...extra });
+            return {
+                ok: false,
+                account: shown,
+                steps: steps ?? PROBE_STEPS.map((name) => ({ name, ok: null, ms: null, detail: null })),
+                error: { code, step, message: g.message, steps: g.steps },
+                testedAt: new Date(this.now()).toISOString(),
+            } satisfies ConnectionTestResult;
+        };
+
+        // what it would sign in with: the same the service uses for this account
+        const id = doc ? String(doc._id) : null;
+        const runs = !!doc && this.identity.saved?.id === id && !this.identity.blocked;
+        const runsEnvironment = !doc && !this.identity.saved && !this.identity.blocked;
+        const application = ctx.ownApplication
+            ? runs
+                ? this.identity.ownApplication()
+                : this.openedApplication(id!, doc!)
+            : this.identity.serverApplicationCredentials();
+        const accessToken = ctx.ownTokens
+            ? runs
+                ? (this.identity.ownPair()?.accessToken ?? '')
+                : (this.opened(id!, 'access', doc!.accessTokenSealed) ?? '')
+            : this.tokens.serverAccessToken();
+        if (!accountId) return failed('NO_ACCOUNT_ID', 'connect');
+        if (!application) return failed('NO_APPLICATION', 'application');
+        if (!accessToken) return failed('NO_TOKEN', 'token');
+        const to = this.ctrader.endpointFor(mode);
+        if (!to) return failed('HOST_NOT_ALLOWED', 'connect');
+
+        const probe: ProbeTarget = { mode, accountId, ...application, accessToken };
+        this.testing.add(target);
+        try {
+            const res = await runProbe(probe, {
+                host: to.host,
+                port: to.port,
+                scheme: to.scheme,
+                allowLocal: to.local,
+                ...this.testTimeouts,
+                // the account the service is signed in to right now: a second sign-in to the same
+                // account could end the session of the bot, so the test stops before it
+                skipSession:
+                    (runs || runsEnvironment) && this.ctrader.isAuthorized
+                        ? 'not asked: the service is signed in to this account right now, and a second sign-in could end its session'
+                        : null,
+            });
+            if (!res.ok && res.failure) {
+                const f = res.failure;
+                // the broker's own words, without anything that was sent to it
+                let description = f.description;
+                for (const sent of [accessToken, application.clientSecret, application.clientId, String(accountId)]) {
+                    if (description && sent) description = description.split(sent).join('[hidden]');
+                }
+                return failed(f.code, f.step, { granted: f.granted, description }, res.steps);
+            }
+            return {
+                ok: true,
+                account: shown,
+                steps: res.steps,
+                ...(res.trader ? { trader: res.trader } : {}),
+                testedAt: new Date(this.now()).toISOString(),
+            };
+        } finally {
+            this.testing.delete(target);
+        }
+    }
+
+    private openedApplication(id: string, doc: SealedDoc): { clientId: string; clientSecret: string } | null {
+        const clientId = this.opened(id, 'clientId', doc.clientIdSealed);
+        const clientSecret = this.opened(id, 'clientSecret', doc.clientSecretSealed);
+        return clientId && clientSecret ? { clientId, clientSecret } : null;
+    }
+
     // ---------------- the rules ----------------
 
     /**
@@ -673,6 +813,11 @@ export class CtraderAccountsService implements OnApplicationBootstrap {
             running: running === id,
         };
     }
+}
+
+/** an account id by its last four digits: "•••4567" */
+export function maskedId(accountId: number): string {
+    return `•••${String(accountId).slice(-4)}`;
 }
 
 export function detailOf(d: {

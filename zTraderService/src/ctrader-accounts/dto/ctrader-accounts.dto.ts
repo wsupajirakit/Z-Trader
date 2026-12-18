@@ -154,3 +154,10 @@ export class CtraderAccountIdParam {
     @Matches(/^[a-f0-9]{24}$/, { message: 'invalid account id' })
     id!: string;
 }
+
+/** POST /api/ctrader-accounts/:id/test — "environment", or the id of a saved account */
+export class CtraderTestTargetParam {
+    @IsString()
+    @Matches(/^(environment|[a-f0-9]{24})$/, { message: 'the account is "environment" or the id of a saved account' })
+    id!: string;
+}

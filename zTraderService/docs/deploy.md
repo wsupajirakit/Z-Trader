@@ -419,6 +419,14 @@ there, the service signs in with the account of the environment exactly as befor
   read at start-up) the service does not sign in at all and says why. It never falls back to another
   account. The panel, the System log and the start-up log say what to do, step by step; an account whose
   tokens or application cannot be read is mended in place ("Change", enter them again, restart).
+- **Test connection.** Every row has a "Test connection" button (operator and admin). It signs in to cTrader
+  as that account on a connection of its own, to the endpoint of the account's mode and no other, reads
+  (the application sign-in, the accounts the token grants, the account sign-in, the account details) and
+  closes. It changes nothing, places no order and never renews a token: an expired token is reported as
+  expired, with what to do. The window shows success or failure, each step with the time it took, the
+  balance, currency, leverage and broker when it worked, and otherwise the reason in words with numbered
+  steps; the result can be copied as text and holds no secret. For the account the service is signed in
+  to, the test stops before a second sign-in (which could end the session of the bot) and says so.
 - **Every refusal says what to do.** A change the app refuses comes with numbered steps to get there (which
   tab, which button, when to restart, when to press Start), shown in the form or in a window that stays
   open. The form checks what it can before anything is sent. After a change that worked, the steps that
