@@ -172,3 +172,94 @@ test('rounding: money to the cent, rates to one decimal', () => {
     assert.equal(s.avg_win_usd, 0.33);
     assert.equal(s.profit_factor, 6);
 });
+
+// ---- more than luck? ----
+const { tUpperTail, luckOf, usdSide } = require(path.join(__dirname, '..', 'dist', 'trades/ledger-stats'));
+
+test("Student's t, upper tail: the values of the printed tables", () => {
+    const near = (a, b, tol = 0.0006) => assert.ok(Math.abs(a - b) <= tol, `${a} against ${b}`);
+    near(tUpperTail(0, 12), 0.5);
+    near(tUpperTail(1.782, 12), 0.05);
+    near(tUpperTail(2.179, 12), 0.025);
+    near(tUpperTail(3.055, 12), 0.005);
+    near(tUpperTail(6.314, 1), 0.05);
+    near(tUpperTail(2.132, 4), 0.05);
+    near(tUpperTail(2.92, 2), 0.05);
+    near(tUpperTail(1.645, 100000), 0.05);
+    near(tUpperTail(1.96, 100000), 0.025);
+    // the other side mirrors it
+    near(tUpperTail(-1.782, 12), 0.95);
+    near(tUpperTail(-2.179, 12) + tUpperTail(2.179, 12), 1, 1e-9);
+    // far out it goes to nothing, and never leaves 0..1
+    for (const [t, df] of [[50, 3], [-50, 3], [0.001, 2], [8, 200]]) {
+        const p = tUpperTail(t, df);
+        assert.ok(p >= 0 && p <= 1 && Number.isFinite(p), `${t} ${df}: ${p}`);
+    }
+    assert.ok(tUpperTail(50, 30) < 1e-12);
+});
+
+test('the test itself: the mean of a list of day results against zero', () => {
+    // 1..5: mean 3, spread 1.5811, t = 3 / (1.5811 / sqrt 5) = 4.24, four degrees of freedom
+    const a = luckOf([1, 2, 3, 4, 5]);
+    assert.equal(a.days, 5);
+    assert.equal(a.t, 4.24);
+    assert.ok(Math.abs(a.p - 0.0066) < 0.0005, String(a.p));
+    assert.equal(a.days_needed, 3, 'a mean of 1.9 spreads: three results reach 5% (t 3.29 against 2.92), two do not');
+    // the same as losses: the other tail, and no number of days makes a loss a profit
+    const b = luckOf([-1, -2, -3, -4, -5]);
+    assert.equal(b.t, -4.24);
+    assert.ok(Math.abs(b.p - 0.9934) < 0.0005, String(b.p));
+    assert.equal(b.days_needed, null);
+    // a mean of 1 with a spread of 10: a long run, (1.645 x 10 / 1)^2 = 270.6, and a little more for the t
+    const wide = [];
+    for (let i = 0; i < 50; i++) wide.push(1 + (i % 2 ? 10 : -10) * Math.sqrt(49 / 50));
+    const need = luckOf(wide).days_needed;
+    assert.ok(need >= 271 && need <= 274, String(need));
+    // nothing to test: one day, none, or every day the same
+    assert.deepEqual(luckOf([]), { days: 0, t: null, p: null, days_needed: null });
+    assert.deepEqual(luckOf([5]), { days: 1, t: null, p: null, days_needed: null });
+    assert.deepEqual(luckOf([3, 3, 3]), { days: 3, t: null, p: null, days_needed: null });
+});
+
+test('more than luck is asked by day, not by trade: ten trades of one move are not ten results', () => {
+    // the owner's own stretch of 14-16 Dec 2026: ten trades, eight winners, +110.73, on three opening days
+    const DAY = 1440;
+    const day1 = [15.22, 0.27, 34.5, 9.34, 4.42, 9.36].map((n, i) => trade(n, i * 10, 30, { symbol: 'EURUSD', side: 'SELL' }));
+    const day2 = [trade(-0.64, DAY + 10, 30, { symbol: 'GBPUSD', side: 'SELL' })];
+    const day3 = [-2.36, 29.32, 11.3].map((n, i) => trade(n, 2 * DAY + i * 10, 30, { symbol: i ? 'EURUSD' : 'USDJPY', side: i ? 'SELL' : 'BUY' }));
+    const s = ledgerStats([...day1, ...day2, ...day3]);
+    assert.equal(s.closed, 10);
+    assert.equal(s.net_usd, 110.73);
+    // three days: +73.11, -0.64, +38.26
+    assert.equal(s.luck.days, 3);
+    assert.equal(s.luck.t, 1.73);
+    assert.ok(s.luck.p > 0.1 && s.luck.p < 0.12, `by day it is about 11%: ${s.luck.p}`);
+    assert.equal(s.luck.days_needed, 5, 'at this mean and spread: five days (t 2.24 against 2.13), not the three there are');
+    // trade by trade the same money would have looked like 1%: that is what counting by day guards against
+    const naive = luckOf([15.22, 0.27, 34.5, 9.34, 4.42, 9.36, -0.64, -2.36, 29.32, 11.3]);
+    assert.ok(naive.p < 0.011, String(naive.p));
+    // and every one of the ten is the same bet on the dollar
+    assert.deepEqual(s.one_bet, { side: 'long USD', trades: 10, share: 100 });
+});
+
+test('which way a trade bets on the dollar', () => {
+    assert.equal(usdSide('EURUSD', 'SELL'), 'long USD');
+    assert.equal(usdSide('EURUSD', 'BUY'), 'short USD');
+    assert.equal(usdSide('USDJPY', 'BUY'), 'long USD');
+    assert.equal(usdSide('USDJPY', 'SELL'), 'short USD');
+    assert.equal(usdSide('XAUUSD', 'SELL'), 'long USD', 'gold is priced in dollars');
+    assert.equal(usdSide('eurusd', 'SELL'), 'long USD');
+    // no dollar in it, or not a pair
+    for (const sym of ['EURJPY', 'EURGBP', '#3', 'US500', 'DE40', 'USTEC', '']) assert.equal(usdSide(sym, 'BUY'), null, sym);
+    // the lean of a mixed set, and none at all
+    const mixed = ledgerStats([
+        trade(1, 0, 10, { symbol: 'EURUSD', side: 'BUY' }),
+        trade(1, 10, 10, { symbol: 'USDJPY', side: 'SELL' }),
+        trade(1, 20, 10, { symbol: 'GBPUSD', side: 'SELL' }),
+        trade(1, 30, 10, { symbol: 'EURJPY', side: 'BUY' }),
+    ]);
+    assert.deepEqual(mixed.one_bet, { side: 'short USD', trades: 2, share: 50 });
+    assert.equal(ledgerStats([trade(1, 0, 10, { symbol: 'EURJPY' })]).one_bet, null);
+    assert.equal(ledgerStats([]).one_bet, null);
+    assert.deepEqual(ledgerStats([]).luck, { days: 0, t: null, p: null, days_needed: null });
+});

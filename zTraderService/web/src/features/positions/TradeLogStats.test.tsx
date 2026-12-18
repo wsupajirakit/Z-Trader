@@ -13,7 +13,13 @@ import { json, stubFetch } from '../../test/fetchStub';
 import { renderCard } from '../../test/renderWithProviders';
 import { TradeLog } from './TradeLog';
 import { TradeStats } from './TradeStats';
-import { holdText, scopeText, symbolLabel } from './tradeStatsText';
+import {
+  holdText,
+  luckText,
+  oneBetText,
+  scopeText,
+  symbolLabel,
+} from './tradeStatsText';
 
 afterEach(() => {
   terminalStore.reset();
@@ -487,6 +493,139 @@ describe('the figures panel', () => {
     expect(
       figure('Net result').getByText('$0.00').closest('[aria-busy]'),
     ).toHaveAttribute('aria-busy', 'true');
+  });
+});
+
+describe('more than luck?', () => {
+  const summary: LedgerResponse['summary'] = {
+    open: 0,
+    closed: 10,
+    wins: 8,
+    net_usd: 110.73,
+    gross_usd: 114.6,
+  };
+  const rows = Array.from({ length: 10 }, (_, i) =>
+    trade(i + 1, 'EURUSD', 'SELL', i < 8 ? 14 : -1.5, '2026-12-14'),
+  );
+  const note = () => screen.getByRole('note', { name: 'More than luck?' });
+
+  it('a profit that luck explains as well says so by day, with how many days it would take, and that it is one bet', () => {
+    renderCard(
+      <TradeStats
+        summary={summary}
+        stats={{
+          ...statsOf(rows),
+          luck: { days: 3, t: 1.73, p: 0.1126, days_needed: 5 },
+          one_bet: { side: 'long USD', trades: 10, share: 100 },
+        }}
+        scope="Opened from 12 Dec 2026 · EURJPY, EURUSD, GBPUSD, USDJPY"
+      />,
+    );
+    expect(note()).toHaveTextContent(
+      'Not told apart from luck: 10 trades on 3 days, and trading with no edge shows days this good over 3 days 11% of the time (about 1 time in 9). At this average and spread it would take about 5 trading days to tell.',
+    );
+    expect(note()).toHaveTextContent(
+      'All 10 trades are the same bet: for the dollar. They win and lose together, so they count as far fewer results than their number.',
+    );
+    expect(note()).toHaveTextContent('(t 1.73)');
+    expect(note()).toHaveTextContent(
+      'By day, because the trades of one day rise and fall together.',
+    );
+  });
+
+  it('a result luck rarely gives says that, and that it is one filter among many', () => {
+    renderCard(
+      <TradeStats
+        summary={summary}
+        stats={{
+          ...statsOf(rows),
+          luck: { days: 40, t: 2.95, p: 0.0026, days_needed: 14 },
+          one_bet: { side: 'short USD', trades: 5, share: 50 },
+        }}
+        scope="All days · every instrument"
+      />,
+    );
+    expect(note()).toHaveTextContent(
+      'Unlikely to be luck alone: trading with no edge shows days this good over 40 days 0.3% of the time (about 1 time in 385).',
+    );
+    expect(note()).toHaveTextContent('one filter among many');
+    // half on each side of the dollar is no single bet
+    expect(note()).not.toHaveTextContent('the same bet');
+  });
+
+  it('one day is one result; a loss has nothing to explain; a server without the check says nothing', () => {
+    const one = renderCard(
+      <TradeStats
+        summary={summary}
+        stats={{
+          ...statsOf(rows),
+          luck: { days: 1, t: null, p: null, days_needed: null },
+        }}
+        scope="All days · every instrument"
+      />,
+    );
+    expect(note()).toHaveTextContent(
+      'Too soon to tell: 10 trades on 1 day. One day is one result, however many trades it holds.',
+    );
+    one.unmount();
+    const lost = renderCard(
+      <TradeStats
+        summary={summary}
+        stats={{
+          ...statsOf(rows),
+          luck: { days: 6, t: -0.8, p: 0.78, days_needed: null },
+        }}
+        scope="All days · every instrument"
+      />,
+    );
+    expect(note()).toHaveTextContent(
+      'The average day of these 6 is not above zero: there is no profit to explain.',
+    );
+    lost.unmount();
+    renderCard(
+      <TradeStats
+        summary={summary}
+        stats={statsOf(rows)}
+        scope="All days · every instrument"
+      />,
+    );
+    expect(screen.queryByRole('note', { name: 'More than luck?' })).toBeNull();
+  });
+
+  it('the wording of the edges', () => {
+    expect(
+      luckText({ days: 60, t: 6, p: 0.00002, days_needed: 5 }, 200)?.text,
+    ).toContain('less than 0.1% of the time.');
+    expect(
+      luckText({ days: 4, t: 0.5, p: 0.31, days_needed: 150 }, 13)?.text,
+    ).toBe(
+      'Not told apart from luck: 13 trades on 4 days, and trading with no edge shows days this good over 4 days 31% of the time (about 1 time in 3). At this average and spread it would take about 150 trading days to tell.',
+    );
+    // already as many days as it would take: no promise of more
+    expect(
+      luckText({ days: 12, t: 1.6, p: 0.06, days_needed: 12 }, 30)?.text,
+    ).toBe(
+      'Not told apart from luck: 30 trades on 12 days, and trading with no edge shows days this good over 12 days 6.0% of the time (about 1 time in 17).',
+    );
+    // every day the same (no spread to test), or nothing closed
+    expect(
+      luckText({ days: 3, t: null, p: null, days_needed: null }, 3),
+    ).toBeNull();
+    expect(
+      luckText({ days: 0, t: null, p: null, days_needed: null }, 0),
+    ).toBeNull();
+    // the one-bet line: from four trades, from 80%
+    expect(oneBetText({ side: 'short USD', trades: 8, share: 80 }, 10)).toBe(
+      '8 of the 10 trades are the same bet: against the dollar. They win and lose together, so they count as far fewer results than their number.',
+    );
+    expect(
+      oneBetText({ side: 'long USD', trades: 7, share: 70 }, 10),
+    ).toBeNull();
+    expect(
+      oneBetText({ side: 'long USD', trades: 3, share: 100 }, 3),
+    ).toBeNull();
+    expect(oneBetText(null, 10)).toBeNull();
+    expect(oneBetText(undefined, 10)).toBeNull();
   });
 });
 

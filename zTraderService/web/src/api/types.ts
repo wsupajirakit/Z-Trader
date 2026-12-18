@@ -884,6 +884,29 @@ export interface LedgerStats {
   max_drawdown_usd: number;
   /** the running net after each close, oldest first */
   curve: { t: number; v: number }[];
+  /**
+   * Is the net result more than luck? The mean net result of an opening day against zero
+   * (one-sided t-test, by day because the trades of one day rise and fall together): `days` =
+   * opening days with a closed trade; `p` = the chance that trading with no edge shows a mean day
+   * at least this good over as many days; `days_needed` = days it would take at this mean and
+   * spread for p to reach 0.05 (null when the mean is not above zero). Absent on an older server.
+   */
+  luck?: {
+    days: number;
+    t: number | null;
+    p: number | null;
+    days_needed: number | null;
+  };
+  /**
+   * How one-sided the trades are on the dollar: the side most take (selling EURUSD and buying
+   * USDJPY are both long the dollar), how many take it and their share in %. null = no trade with
+   * the dollar in its symbol. Absent on an older server.
+   */
+  one_bet?: {
+    side: 'long USD' | 'short USD';
+    trades: number;
+    share: number;
+  } | null;
   by_symbol: LedgerStatGroup[];
   by_side: LedgerStatGroup[];
   by_mode: LedgerStatGroup[];

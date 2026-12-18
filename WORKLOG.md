@@ -1939,3 +1939,56 @@ files, the ledger's end-to-end tests (16 of 16), `test:instruments` (395, none f
 positions tests (45 of 45) with `tsc -b` and eslint. Not run: the whole end-to-end and web suites
 (a small change). Not checked: the rename against the real broker (the service was not started);
 the page in a browser. Not committed and not pushed: the request did not say push.
+
+## 33. Update of 18 Dec 2026 (11:55): "is the result real or luck?" is answered in the trade log
+
+**What the owner asked for:** analyse the trading: is the result really good, or a fluke; for the
+symbols picked (EURJPY, EURUSD, GBPUSD, USDJPY) from 12 Dec to today. The trades are on the server,
+which cannot be read from here, so the owner exported the server's trade ledger (78 closed trades)
+and pasted it; it is kept outside git (`.local/server-trades.json`).
+
+**The answer: it cannot be told apart from luck, because the ten trades are one bet.**
+- The filter holds 10 trades: 8 won, 2 lost, +$110.73. All ten were long the dollar (EURUSD and
+  GBPUSD sold, USDJPY bought), opened on three days while EURUSD fell from 1.0766 to 1.0677.
+- By day (+$73.11, -$0.64, +$38.26) a result this good comes up with no edge about 11% of the time.
+  Trade by trade the same money would look like 1%: the trades of one day are not separate results.
+- Gold, left out by the filter, made -$39.83 in the same days (four sells, one winner, three closed
+  by a trade review). With gold: +$70.90 over 14 trades, 17% by day.
+- What is real: no trade on the pairs ran to its full first stop (six closed at a stop moved into
+  profit, two at the target). That is the lock and the trail doing their work in a market that kept
+  going one way.
+- The whole ledger: 78 trades, 33 won, -$3,166.36; the 61 trades before 8 Dec (up to 2 lots, not
+  linked to a bot order) carry -$3,252.75 of it. The 17 trades linked to a bot order since 8 Dec:
+  +$86.39, 16 of them long the dollar.
+- In the nine-year replay the same rules make about zero a trade; 15% (intraday) and 28% (swing)
+  of all 13-trade stretches have nine or more winners, and 48% end above zero.
+- Report: `zTraderService/docs/backtests/2026-12-18-live-trades-luck-or-skill.md`.
+
+**Built: "More than luck?" in the totals of the trade log**, so the log answers this itself for any
+filter. The service adds to the figures:
+- `luck { days, t, p, days_needed }`: a one-sided t-test of the net result of each opening day
+  (UTC) against zero (Student's t, worked out in `src/trades/ledger-stats.ts` with no library). By
+  day, as the research judges its replays: found necessary on these very trades.
+- `one_bet { side, trades, share }`: the side of the dollar most of the trades take (selling EURUSD
+  and buying USDJPY are both long the dollar; gold counts as a pair against the dollar).
+The panel says it in words: a profit luck explains as well (how often, and how many trading days it
+would take), a result luck rarely gives (with the warning that it is one filter among many), one
+day ("one day is one result, however many trades it holds"), or no profit to explain; and, when
+four or more trades are 80% or more on one side, that they are the same bet.
+
+**Files.** `src/trades/ledger-stats.ts`, `web/src/features/positions/TradeStats.tsx`,
+`tradeStatsText.ts`, `web/src/api/types.ts`, `docs/api.md`, the report. Tests:
+`test/ledger-stats.test.js` (the t distribution against the printed tables, the test by day on the
+owner's own ten trades, the side of the dollar), `TradeLogStats.test.tsx` (the wording of each case).
+
+**Checked**, on a build of a copy of the tree: build, typecheck, eslint and prettier on the changed
+files, `test/ledger-stats.test.js` (13 of 13), the ledger's end-to-end tests (16 of 16), the web's
+positions tests (49 of 49) with `tsc -b` and eslint. Not run: the whole suites. Not checked: the
+page in a browser; where prices went after each close (the bar history here ends on 27 Nov); the
+order records (only the ledger was exported, so the analysis is in dollars and pips, not in R).
+Not committed and not pushed.
+
+**Also started that day, in a separate worktree by a separate agent** (the owner's two requests):
+cTrader accounts chosen in the Settings page, and an export of the full data of the trade log's
+filter. Tag `before-ctrader-accounts-2026-12-18` marks the state before it; nothing of it is in
+this tree yet.

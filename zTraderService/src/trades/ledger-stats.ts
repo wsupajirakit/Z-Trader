@@ -66,6 +66,26 @@ export interface LedgerStats {
     max_drawdown_usd: number;
     /** the running net result after each close, oldest first, at most CURVE_POINTS of them */
     curve: Array<{ t: number; v: number }>;
+    /**
+     * Is the net result more than luck? The mean net result of a DAY against zero (a one-sided
+     * t-test on the money of each opening day, UTC). By day, not by trade: the trades of one day
+     * rise and fall together (the same move, often the same side), so ten trades of one move are
+     * not ten results. The research judges its replays the same way.
+     *   days          opening days with a closed trade
+     *   t             mean / (spread / sqrt(days)); null under two days or when every day is the same
+     *   p             the chance that trading with no edge shows a mean day at least this good over
+     *                 as many days (Student's t, one side); null as t
+     *   days_needed   days it would take, at this mean and spread, for p to reach 0.05; null when
+     *                 the mean is not above zero
+     * A figure picked out of many filters is more often lucky than its p says.
+     */
+    luck: { days: number; t: number | null; p: number | null; days_needed: number | null };
+    /**
+     * How one-sided the trades are on the dollar: the side most of them take (a sale of EURUSD and
+     * a purchase of USDJPY are both long the dollar), how many take it and their share in %. null
+     * when no trade has the dollar in its symbol. A set that is all one side is one bet many times.
+     */
+    one_bet: { side: 'long USD' | 'short USD'; trades: number; share: number } | null;
     by_symbol: StatGroup[];
     by_side: StatGroup[];
     by_mode: StatGroup[];
@@ -73,6 +93,94 @@ export interface LedgerStats {
 }
 
 export const CURVE_POINTS = 160;
+
+// ---- Student's t, upper tail (no library: the service has none for it) ----
+/** ln of the gamma function (Lanczos) */
+function lnGamma(x: number): number {
+    const c = [
+        76.18009172947146, -86.50532032941678, 24.01409824083091, -1.231739572450155, 0.001208650973866179,
+        -0.000005395239384953,
+    ];
+    let y = x;
+    const tmp = x + 5.5 - (x + 0.5) * Math.log(x + 5.5);
+    let ser = 1.000000000190015;
+    for (const k of c) ser += k / ++y;
+    return -tmp + Math.log((2.5066282746310007 * ser) / x);
+}
+/** the regularized incomplete beta function I_x(a, b), by its continued fraction */
+function betaInc(x: number, a: number, b: number): number {
+    if (x <= 0) return 0;
+    if (x >= 1) return 1;
+    const front = Math.exp(lnGamma(a + b) - lnGamma(a) - lnGamma(b) + a * Math.log(x) + b * Math.log(1 - x));
+    const cf = (xx: number, aa: number, bb: number) => {
+        const tiny = 1e-300;
+        let c = 1;
+        let d = 1 - ((aa + bb) * xx) / (aa + 1);
+        d = Math.abs(d) < tiny ? 1 / tiny : 1 / d;
+        let h = d;
+        for (let m = 1; m <= 300; m++) {
+            const m2 = 2 * m;
+            let num = (m * (bb - m) * xx) / ((aa + m2 - 1) * (aa + m2));
+            d = 1 + num * d;
+            d = Math.abs(d) < tiny ? 1 / tiny : 1 / d;
+            c = 1 + num / c;
+            if (Math.abs(c) < tiny) c = tiny;
+            h *= d * c;
+            num = (-(aa + m) * (aa + bb + m) * xx) / ((aa + m2) * (aa + m2 + 1));
+            d = 1 + num * d;
+            d = Math.abs(d) < tiny ? 1 / tiny : 1 / d;
+            c = 1 + num / c;
+            if (Math.abs(c) < tiny) c = tiny;
+            const step = d * c;
+            h *= step;
+            if (Math.abs(step - 1) < 1e-12) break;
+        }
+        return h;
+    };
+    // the fraction converges fast on one side of the mean of the distribution; the other side by symmetry
+    return x < (a + 1) / (a + b + 2) ? (front * cf(x, a, b)) / a : 1 - (front * cf(1 - x, b, a)) / b;
+}
+/** P(T >= t) for Student's t with `df` degrees of freedom */
+export function tUpperTail(t: number, df: number): number {
+    const half = 0.5 * betaInc(df / (df + t * t), df / 2, 0.5);
+    return t >= 0 ? half : 1 - half;
+}
+/**
+ * How many results it takes for a mean of `ratio` spreads to reach p = 0.05 (one side): the least n
+ * with P(T >= ratio * sqrt(n)) <= 0.05 at n - 1 degrees of freedom. A long run needs
+ * (1.645 / ratio)^2; a short one needs a few more, because its spread is itself uncertain.
+ */
+function daysFor(ratio: number): number {
+    let n = Math.max(2, Math.ceil((1.645 / ratio) ** 2));
+    for (let i = 0; i < 200 && tUpperTail(ratio * Math.sqrt(n), n - 1) > 0.05; i++) n++;
+    return n;
+}
+
+/** the one-sided test of the mean of `xs` (one figure a day) against zero */
+export function luckOf(xs: readonly number[]): LedgerStats['luck'] {
+    const n = xs.length;
+    const none = { days: n, t: null, p: null, days_needed: null };
+    if (n < 2) return none;
+    const mean = xs.reduce((a, b) => a + b, 0) / n;
+    const sd = Math.sqrt(xs.reduce((a, b) => a + (b - mean) ** 2, 0) / (n - 1));
+    if (!(sd > 0)) return none;
+    const t = mean / (sd / Math.sqrt(n));
+    return {
+        days: n,
+        t: Math.round(t * 100) / 100,
+        p: Math.round(tUpperTail(t, n - 1) * 10000) / 10000,
+        days_needed: mean > 0 ? daysFor(mean / sd) : null,
+    };
+}
+
+/** which way a trade bets on the dollar, read from a six-letter pair or a metal quoted in dollars; null = no dollar in it */
+export function usdSide(symbol: string, side: 'BUY' | 'SELL'): 'long USD' | 'short USD' | null {
+    const s = symbol.toUpperCase();
+    if (!/^[A-Z]{6}$/.test(s)) return null;
+    if (s.startsWith('USD')) return side === 'BUY' ? 'long USD' : 'short USD';
+    if (s.endsWith('USD')) return side === 'SELL' ? 'long USD' : 'short USD';
+    return null;
+}
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 const round1 = (n: number) => Math.round(n * 10) / 10;
@@ -158,6 +266,19 @@ export function ledgerStats(input: readonly StatRow[]): LedgerStats {
         if (Number.isFinite(t)) curve.push({ t, v: round2(net) });
     }
     const closed = rows.length;
+    // the net result of each opening day (UTC), and which way the trades lean on the dollar
+    const byDay = new Map<string, number>();
+    const sides = { 'long USD': 0, 'short USD': 0 };
+    for (const r of rows) {
+        const day = new Date(r.openedAt).toISOString().slice(0, 10);
+        byDay.set(day, (byDay.get(day) ?? 0) + r.netUsd);
+        const side = usdSide(r.symbol, r.side);
+        if (side) sides[side]++;
+    }
+    const lean = sides['long USD'] >= sides['short USD'] ? ('long USD' as const) : ('short USD' as const);
+    const oneBet = sides[lean]
+        ? { side: lean, trades: sides[lean], share: round1((sides[lean] / closed) * 100) }
+        : null;
     const sortedHolds = [...holds].sort((a, b) => a - b);
     const mid = Math.floor(sortedHolds.length / 2);
     const median = sortedHolds.length
@@ -194,6 +315,8 @@ export function ledgerStats(input: readonly StatRow[]): LedgerStats {
         current_streak: run,
         max_drawdown_usd: round2(drawdown),
         curve: thin(curve, CURVE_POINTS),
+        luck: luckOf([...byDay.values()]),
+        one_bet: oneBet,
         by_symbol: groups(rows, (r) => r.symbol),
         by_side: groups(rows, (r) => r.side),
         by_mode: groups(rows, (r) => (r.mode ? String(r.mode).toLowerCase() : 'none')),

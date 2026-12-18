@@ -8,7 +8,7 @@ import type {
 } from '../../api/types';
 import { fmtUsd } from '../../lib/pnl';
 import { capsLabel } from '../../theme/theme';
-import { holdText, symbolLabel } from './tradeStatsText';
+import { holdText, luckText, oneBetText, symbolLabel } from './tradeStatsText';
 
 const UP = 'terminal.up';
 const DOWN = 'terminal.down';
@@ -297,6 +297,8 @@ export function TradeStats({
 }) {
   const s = stats;
   const infinite = s != null && s.profit_factor == null && s.wins > 0;
+  const luck = s?.luck ? luckText(s.luck, s.closed) : null;
+  const oneBet = s ? oneBetText(s.one_bet, s.closed) : null;
   const costs = s ? s.commission_usd + s.swap_usd : 0;
   return (
     <Box
@@ -436,6 +438,33 @@ export function TradeStats({
 
           {s.closed ? (
             <>
+              {luck ? (
+                <Box
+                  role="note"
+                  aria-label="More than luck?"
+                  sx={{
+                    borderLeft: 3,
+                    borderColor:
+                      luck.tone === 'good'
+                        ? UP
+                        : luck.tone === 'wait'
+                          ? 'warning.main'
+                          : 'divider',
+                    pl: 1.25,
+                    py: 0.25,
+                    fontSize: 12,
+                  }}
+                >
+                  <Box sx={label}>More than luck?</Box>
+                  <Box>{luck.text}</Box>
+                  {oneBet ? <Box sx={{ mt: 0.25 }}>{oneBet}</Box> : null}
+                  <Box sx={{ color: 'text.secondary', fontSize: 11 }}>
+                    A t-test of the net result of each opening day against zero
+                    {s.luck?.t != null ? ` (t ${s.luck.t.toFixed(2)})` : ''}. By
+                    day, because the trades of one day rise and fall together.
+                  </Box>
+                </Box>
+              ) : null}
               <Box
                 sx={{
                   display: 'grid',
